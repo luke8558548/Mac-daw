@@ -176,10 +176,6 @@ private:
     juce::Label      qStrengthLabel    { {}, "Strength" };
     juce::Label      qStrengthValLabel { {}, "100%" };
     juce::Slider     qStrengthSlider;
-    juce::TextButton qStr25Btn         { "25%" };
-    juce::TextButton qStr50Btn         { "50%" };
-    juce::TextButton qStr75Btn         { "75%" };
-    juce::TextButton qStr100Btn        { "100%" };
     juce::Label      qSwingLabel       { {}, "Swing" };
     juce::Label      qSwingValLabel    { {}, "50%" };
     juce::Slider     qSwingSlider;

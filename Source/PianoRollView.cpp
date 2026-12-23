@@ -208,16 +208,8 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     {
         const int pct = static_cast<int> (std::round (qStrengthSlider.getValue()));
         qStrengthValLabel.setText (juce::String (pct) + "%", juce::dontSendNotification);
-        updateToolbarColours();
     };
     addAndMakeVisible (qStrengthSlider);
-
-    qStr25Btn.onClick  = [this] { setQuantizeStrength (25.0); };
-    qStr50Btn.onClick  = [this] { setQuantizeStrength (50.0); };
-    qStr75Btn.onClick  = [this] { setQuantizeStrength (75.0); };
-    qStr100Btn.onClick = [this] { setQuantizeStrength (100.0); };
-    for (auto* b : { &qStr25Btn, &qStr50Btn, &qStr75Btn, &qStr100Btn })
-        addAndMakeVisible (*b);
 
     qSwingLabel.setFont (TabLogicTheme::uiFont (9.5f, false));
     qSwingLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
@@ -284,12 +276,6 @@ void PianoRollView::updateToolbarColours()
     mark (catchBtn,      catchPlayhead,      TabLogicTheme::kAmberTape.darker (0.25f));
     mark (laneToggleBtn, showControllerLane, TabLogicTheme::kForestAccent.darker (0.12f));
     mark (foldBtn,       scaleFoldEnabled,   TabLogicTheme::kForestAccent);
-
-    const int curPct = static_cast<int> (std::round (qStrengthSlider.getValue()));
-    mark (qStr25Btn,  curPct == 25,  TabLogicTheme::kAmberTape.darker (0.28f));
-    mark (qStr50Btn,  curPct == 50,  TabLogicTheme::kAmberTape.darker (0.28f));
-    mark (qStr75Btn,  curPct == 75,  TabLogicTheme::kAmberTape.darker (0.28f));
-    mark (qStr100Btn, curPct == 100, TabLogicTheme::kAmberTape.darker (0.28f));
 }
 
 void PianoRollView::setTrackIndex (int idx)
@@ -1481,7 +1467,6 @@ void PianoRollView::resized()
     // Left Piano Roll Inspector controls
     for (auto* c : std::initializer_list<juce::Component*> {
              &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthValLabel, &qStrengthSlider,
-             &qStr25Btn, &qStr50Btn, &qStr75Btn, &qStr100Btn,
              &qSwingLabel, &qSwingValLabel, &qSwingSlider, &qApplyBtn,
              &scaleTitleLabel, &scaleBox, &scaleApplyBtn, &noteInfoLabel })
     {
@@ -1492,37 +1477,26 @@ void PianoRollView::resized()
     {
         auto insp = getLocalBounds().withTrimmedTop (static_cast<int> (kTopBarH))
                                     .removeFromLeft (static_cast<int> (kLocalInspW))
-                                    .reduced (8, 5);
+                                    .reduced (8, 6);
 
-        qTitleLabel.setBounds (insp.removeFromTop (13));
-        insp.removeFromTop (2);
-        qGridBox.setBounds (insp.removeFromTop (21));
+        qTitleLabel.setBounds (insp.removeFromTop (14));
         insp.removeFromTop (3);
+        qGridBox.setBounds (insp.removeFromTop (22));
+        insp.removeFromTop (6);
 
-        auto strHdr = insp.removeFromTop (13);
+        auto strHdr = insp.removeFromTop (14);
         qStrengthLabel.setBounds (strHdr.removeFromLeft (64));
         qStrengthValLabel.setBounds (strHdr);
-        qStrengthSlider.setBounds (insp.removeFromTop (16));
-        insp.removeFromTop (2);
+        qStrengthSlider.setBounds (insp.removeFromTop (18));
+        insp.removeFromTop (6);
 
-        auto pctRow = insp.removeFromTop (17);
-        const int pw = (pctRow.getWidth() - 6) / 4;
-        qStr25Btn.setBounds  (pctRow.removeFromLeft (pw));
-        pctRow.removeFromLeft (2);
-        qStr50Btn.setBounds  (pctRow.removeFromLeft (pw));
-        pctRow.removeFromLeft (2);
-        qStr75Btn.setBounds  (pctRow.removeFromLeft (pw));
-        pctRow.removeFromLeft (2);
-        qStr100Btn.setBounds (pctRow);
-        insp.removeFromTop (3);
-
-        auto swgHdr = insp.removeFromTop (13);
+        auto swgHdr = insp.removeFromTop (14);
         qSwingLabel.setBounds (swgHdr.removeFromLeft (64));
         qSwingValLabel.setBounds (swgHdr);
-        qSwingSlider.setBounds (insp.removeFromTop (16));
-        insp.removeFromTop (3);
+        qSwingSlider.setBounds (insp.removeFromTop (18));
+        insp.removeFromTop (6);
 
-        qApplyBtn.setBounds (insp.removeFromTop (21));
+        qApplyBtn.setBounds (insp.removeFromTop (22));
 
         insp.removeFromTop (6);
         scaleTitleLabel.setBounds (insp.removeFromTop (13));
