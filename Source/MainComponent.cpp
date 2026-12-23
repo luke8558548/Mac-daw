@@ -79,10 +79,6 @@ namespace
         kTransCycle,
         kTransClick,
         kTransClickSettings,
-        kTransClickRateBase = 530, // 530..534
-        kTransClickToneBase = 540, // 540..545
-        kTransClickAccentBase = 550, // 550..553
-        kTransClickRecOnly = 558,
         kTransCountIn = 560,
         kTransCountInOff,
         kTransCountIn1Beat,
@@ -243,57 +239,7 @@ MainComponent::MainComponent()
     clickBtn.onClick = [this] { toggleClick(); };
     clickBtn.onRightClick = [this]
     {
-        auto* metro = TabLogicClick::getOrCreateMetronome (*edit);
-        const auto s = metro != nullptr ? metro->getSettings() : TabLogicClickSettings::load();
-
-        juce::PopupMenu m;
-        m.addSectionHeader ("METRONOME / CLICK OPTIONS");
-        m.addItem (1, "Open Metronome / Click Settings...");
-        m.addSeparator();
-
-        juce::PopupMenu rateMenu;
-        for (int i = 0; i < 5; ++i)
-            rateMenu.addItem (10 + i, TabLogicClickSettings::rateName (static_cast<TabLogicClickSettings::Rate> (i)),
-                              true, static_cast<int> (s.rate) == i);
-        m.addSubMenu ("Click Rate / Subdivision", rateMenu);
-
-        juce::PopupMenu toneMenu;
-        for (int i = 0; i < 6; ++i)
-            toneMenu.addItem (20 + i, TabLogicClickSettings::toneName (static_cast<TabLogicClickSettings::Tone> (i)),
-                              true, static_cast<int> (s.tone) == i);
-        m.addSubMenu ("Click Tone", toneMenu);
-
-        juce::PopupMenu accMenu;
-        for (int i = 0; i < 4; ++i)
-            accMenu.addItem (30 + i, TabLogicClickSettings::accentName (static_cast<TabLogicClickSettings::AccentPattern> (i)),
-                              true, static_cast<int> (s.accentPattern) == i);
-        m.addSubMenu ("Accent Pattern", accMenu);
-
-        m.addSeparator();
-        m.addItem (40, "Click Only While Recording", true, s.onlyWhileRecording);
-
-        juce::Component::SafePointer<MainComponent> safeThis (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clickBtn), [safeThis] (int id)
-        {
-            if (safeThis == nullptr || id == 0) return;
-            auto* mt = TabLogicClick::getOrCreateMetronome (*safeThis->edit);
-            if (mt == nullptr) return;
-            if (id == 1)
-            {
-                TabLogicClick::openSettingsDialog (*safeThis->edit, [safeThis] { if (safeThis) safeThis->menuItemsChanged(); });
-                return;
-            }
-            auto ns = mt->getSettings();
-            if (id >= 10 && id < 15)      ns.rate = static_cast<TabLogicClickSettings::Rate> (id - 10);
-            else if (id >= 20 && id < 26) ns.tone = static_cast<TabLogicClickSettings::Tone> (id - 20);
-            else if (id >= 30 && id < 34) ns.accentPattern = static_cast<TabLogicClickSettings::AccentPattern> (id - 30);
-            else if (id == 40)            ns.onlyWhileRecording = ! ns.onlyWhileRecording;
-            mt->applySettings (ns, true);
-            if (id >= 20 && id < 26) mt->triggerAudition();
-            safeThis->syncStatusLabel.setText ("Click: " + juce::String (TabLogicClickSettings::rateName (ns.rate))
-                                               + " | " + TabLogicClickSettings::toneName (ns.tone), juce::dontSendNotification);
-            safeThis->menuItemsChanged();
-        });
+        TabLogicClick::openSettingsDialog (*edit, [this] { menuItemsChanged(); });
     };
     addAndMakeVisible (clickBtn);
 
@@ -885,28 +831,6 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTransClick,         "Metronome Click   K",              true, cs.enabled);
         m.addItem (kTransClickSettings, "Metronome / Click Settings...");
 
-        juce::PopupMenu rateSub;
-        for (int i = 0; i < 5; ++i)
-            rateSub.addItem (kTransClickRateBase + i,
-                             TabLogicClickSettings::rateName (static_cast<TabLogicClickSettings::Rate> (i)),
-                             true, static_cast<int> (cs.rate) == i);
-        m.addSubMenu ("Click Rate / Double-Time", rateSub);
-
-        juce::PopupMenu toneSub;
-        for (int i = 0; i < 6; ++i)
-            toneSub.addItem (kTransClickToneBase + i,
-                             TabLogicClickSettings::toneName (static_cast<TabLogicClickSettings::Tone> (i)),
-                             true, static_cast<int> (cs.tone) == i);
-        m.addSubMenu ("Click Tone", toneSub);
-
-        juce::PopupMenu accSub;
-        for (int i = 0; i < 4; ++i)
-            accSub.addItem (kTransClickAccentBase + i,
-                            TabLogicClickSettings::accentName (static_cast<TabLogicClickSettings::AccentPattern> (i)),
-                            true, static_cast<int> (cs.accentPattern) == i);
-        m.addSubMenu ("Click Accents", accSub);
-        m.addItem (kTransClickRecOnly, "Click Only While Recording", true, cs.onlyWhileRecording);
-
         // Logic Pro–style Count-In submenu right inside Transport!
         const auto curCi = edit->getCountInMode();
         juce::PopupMenu ciMenu;
@@ -941,44 +865,6 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
 {
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     te::AudioTrack* curTrack = tracks.isEmpty() ? nullptr : tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
-
-    if (id >= kTransClickRateBase && id < kTransClickRateBase + 5)
-    {
-        if (auto* mt = TabLogicClick::getOrCreateMetronome (*edit))
-        {
-            auto ns = mt->getSettings();
-            ns.rate = static_cast<TabLogicClickSettings::Rate> (id - kTransClickRateBase);
-            mt->applySettings (ns, true);
-            syncStatusLabel.setText ("Click Rate: " + juce::String (TabLogicClickSettings::rateName (ns.rate)), juce::dontSendNotification);
-            menuItemsChanged();
-        }
-        return;
-    }
-    if (id >= kTransClickToneBase && id < kTransClickToneBase + 6)
-    {
-        if (auto* mt = TabLogicClick::getOrCreateMetronome (*edit))
-        {
-            auto ns = mt->getSettings();
-            ns.tone = static_cast<TabLogicClickSettings::Tone> (id - kTransClickToneBase);
-            mt->applySettings (ns, true);
-            mt->triggerAudition();
-            syncStatusLabel.setText ("Click Tone: " + juce::String (TabLogicClickSettings::toneName (ns.tone)), juce::dontSendNotification);
-            menuItemsChanged();
-        }
-        return;
-    }
-    if (id >= kTransClickAccentBase && id < kTransClickAccentBase + 4)
-    {
-        if (auto* mt = TabLogicClick::getOrCreateMetronome (*edit))
-        {
-            auto ns = mt->getSettings();
-            ns.accentPattern = static_cast<TabLogicClickSettings::AccentPattern> (id - kTransClickAccentBase);
-            mt->applySettings (ns, true);
-            syncStatusLabel.setText ("Click Accents: " + juce::String (TabLogicClickSettings::accentName (ns.accentPattern)), juce::dontSendNotification);
-            menuItemsChanged();
-        }
-        return;
-    }
 
     if (id >= kFileRecentBase && id < kFileRecentBase + 60)
     {
@@ -1081,15 +967,6 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTransClick:         toggleClick(); break;
         case kTransClickSettings:
             TabLogicClick::openSettingsDialog (*edit, [this] { menuItemsChanged(); });
-            break;
-        case kTransClickRecOnly:
-            if (auto* mt = TabLogicClick::getOrCreateMetronome (*edit))
-            {
-                auto ns = mt->getSettings();
-                ns.onlyWhileRecording = ! ns.onlyWhileRecording;
-                mt->applySettings (ns, true);
-                menuItemsChanged();
-            }
             break;
         case kTransCountIn:       toggleCountIn(); break;
         case kTransCountInOff:    setCountInMode (te::Edit::CountIn::none);    break;
