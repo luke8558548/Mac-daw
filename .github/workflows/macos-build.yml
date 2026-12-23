@@ -1,0 +1,29 @@
+name: Build macOS DAW
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout mac-daw
+        uses: actions/checkout@v4
+
+      - name: Clone Tracktion Engine + matched JUCE submodule
+        run: |
+          git -c url."https://github.com/".insteadOf="git@github.com:" clone --branch develop --depth 1 --recurse-submodules --shallow-submodules https://github.com/Tracktion/tracktion_engine.git
+
+      - name: Configure CMake (Apple Silicon arm64)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build TabLogicDAW.app
+        run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+
+      - name: Upload TabLogicDAW.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: TabLogicDAW-macOS-arm64
+          path: build/TabLogicDAW_artefacts/Release/TabLogicDAW.app

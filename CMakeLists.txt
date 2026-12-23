@@ -1,0 +1,80 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(TabLogicDAW VERSION 0.1.0 LANGUAGES C CXX)
+
+if (APPLE)
+    if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
+    endif()
+    if (NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Target macOS arch")
+    endif()
+endif()
+
+option(JUCE_ENABLE_MODULE_SOURCE_GROUPS "Enable Module Source Groups" ON)
+
+add_subdirectory(tracktion_engine/modules/juce ./cmake_build_juce)
+add_subdirectory(tracktion_engine/modules ./cmake_build_tracktion)
+
+juce_add_gui_app(TabLogicDAW
+    PRODUCT_NAME "TabLogicDAW"
+    COMPANY_NAME "Activate Music"
+    BUNDLE_ID "nz.activatemusic.tablogicdaw"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "TabLogicDAW needs audio input access to record tracks."
+)
+
+target_sources(TabLogicDAW PRIVATE
+    Source/Main.cpp
+    Source/MainComponent.h
+    Source/MainComponent.cpp
+    Source/TabLogicLookAndFeel.h
+    Source/PluginHostView.h
+    Source/PluginHostView.cpp
+    Source/TimelineView.h
+    Source/TimelineView.cpp
+    Source/PlayView.h
+    Source/PlayView.cpp
+    Source/PianoRollView.h
+    Source/PianoRollView.cpp
+    Source/MixerView.h
+    Source/MixerView.cpp
+    Source/LibraryView.h
+    Source/LibraryView.cpp
+    Source/EqWindow.h
+    Source/EqWindow.cpp
+    Source/TunerCard.h
+    Source/SessionSync.h
+    Source/SessionSync.cpp
+    Source/SampleProject.h
+)
+
+target_compile_features(TabLogicDAW PRIVATE cxx_std_20)
+
+target_compile_definitions(TabLogicDAW PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:TabLogicDAW,JUCE_PRODUCT_NAME>"
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:TabLogicDAW,JUCE_VERSION>"
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_STRICT_REFCOUNTEDPOINTER=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_LADSPA=0
+    JUCE_PLUGINHOST_LV2=0
+)
+
+if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
+    target_compile_options(TabLogicDAW PRIVATE -fno-aligned-allocation)
+endif()
+
+target_link_libraries(TabLogicDAW PRIVATE
+    tracktion::tracktion_core
+    tracktion::tracktion_engine
+    tracktion::tracktion_graph
+    juce::juce_audio_utils
+    juce::juce_cryptography
+    juce::juce_recommended_warning_flags
+)
+
+juce_generate_juce_header(TabLogicDAW)

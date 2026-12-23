@@ -1,0 +1,14 @@
+# Build artifacts
+build/
+cmake-build-*/
+
+# Cloned dependency (fetched by build.sh and CI)
+tracktion_engine/
+
+# macOS & IDE files
+.DS_Store
+.vscode/
+.idea/
+*.xcodeproj/
+*.xcworkspace/
+*.user
