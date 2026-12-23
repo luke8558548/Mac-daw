@@ -359,15 +359,15 @@ int TimelineView::findMarkerAt (juce::Point<float> pos, float gridX, float gridW
         const int endBar = ArrangementMarkers::getSectionEndBar (markers, i, 4);
         const float mx1 = timeToX (static_cast<double> (markers[static_cast<size_t> (i)].bar - 1) * secPerBar, gridX, gridW);
         const float mx2 = timeToX (static_cast<double> (endBar - 1) * secPerBar, gridX, gridW);
-        const float rightEdge = juce::jmax (mx1 + 36.0f, mx2);
-        if (pos.x >= mx1 - 4.0f && pos.x <= rightEdge + 5.0f)
+        const float rightEdge = juce::jmax (mx1 + 42.0f, mx2);
+        if (pos.x >= mx1 - 5.0f && pos.x <= rightEdge + 6.0f)
         {
             if (outZone != nullptr)
             {
-                const float edgeW = juce::jmin (10.0f, juce::jmax (6.0f, (rightEdge - mx1) * 0.22f));
-                if (pos.x >= rightEdge - edgeW)
+                const float gripW = juce::jlimit (10.0f, 15.0f, (rightEdge - mx1) * 0.28f);
+                if (pos.x >= rightEdge - gripW)
                     *outZone = MarkerHitZone::RightEdge;
-                else if (pos.x <= mx1 + edgeW)
+                else if (pos.x <= mx1 + gripW)
                     *outZone = MarkerHitZone::LeftEdge;
                 else
                     *outZone = MarkerHitZone::Body;
@@ -1673,40 +1673,55 @@ void TimelineView::paint (juce::Graphics& g)
             // Subtle vertical section guide line down through the Arrangement grid
             g.setColour (col.withAlpha (isActiveDrag ? 0.85f : 0.24f));
             g.drawVerticalLine (static_cast<int> (mx1), tracksY, bounds.getHeight());
-            if (isActiveDrag && dragMode == DragMode::ResizeMarkerRight)
+            if (isActiveDrag && (dragMode == DragMode::ResizeMarkerRight || dragMode == DragMode::ResizeMarkerLeft))
             {
                 g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
-                g.drawVerticalLine (static_cast<int> (mx2), tracksY, bounds.getHeight());
+                g.drawVerticalLine (static_cast<int> (dragMode == DragMode::ResizeMarkerRight ? mx2 : mx1),
+                                    tracksY, bounds.getHeight());
             }
 
             juce::Rectangle<float> block (mx1 + 1.0f, markerY + 2.0f, blockW - 2.0f, kMarkerH - 4.0f);
             g.setColour (col.withAlpha (isActiveDrag ? 0.56f : (isSel ? 0.44f : (isHov ? 0.38f : 0.26f))));
             g.fillRoundedRectangle (block, 3.5f);
 
-            // Crisp top accent bar + left start flag + hover resize edge grabbers!
+            // Dedicated always-visible Left & Right Resize Handle Zones (easy to spot & grab!)
+            const float gripCapW = juce::jlimit (9.0f, 13.0f, block.getWidth() * 0.24f);
+            const bool hovL = (isHov && hoveredMarkerZone == MarkerHitZone::LeftEdge)  || (isActiveDrag && dragMode == DragMode::ResizeMarkerLeft);
+            const bool hovR = (isHov && hoveredMarkerZone == MarkerHitZone::RightEdge) || (isActiveDrag && dragMode == DragMode::ResizeMarkerRight);
+
+            juce::Rectangle<float> leftGrip  (block.getX(), block.getY(), gripCapW, block.getHeight());
+            juce::Rectangle<float> rightGrip (block.getRight() - gripCapW, block.getY(), gripCapW, block.getHeight());
+
+            g.setColour (hovL ? TabLogicTheme::kAmberTape.withAlpha (0.85f) : col.withAlpha (0.48f));
+            g.fillRoundedRectangle (leftGrip, 3.0f);
+            g.setColour (hovR ? TabLogicTheme::kAmberTape.withAlpha (0.85f) : col.withAlpha (0.48f));
+            g.fillRoundedRectangle (rightGrip, 3.0f);
+
+            // Crisp tactile double-tick grip bars ("||") on both ends
+            auto drawGripTicks = [&g] (juce::Rectangle<float> gr, bool lit)
+            {
+                g.setColour (lit ? TabLogicTheme::kForestBg.darker (0.25f) : TabLogicTheme::kCreamText.withAlpha (0.72f));
+                const float cx = gr.getCentreX();
+                g.fillRect (cx - 1.8f, gr.getY() + 4.0f, 1.2f, gr.getHeight() - 8.0f);
+                g.fillRect (cx + 0.8f, gr.getY() + 4.0f, 1.2f, gr.getHeight() - 8.0f);
+            };
+            drawGripTicks (leftGrip,  hovL);
+            drawGripTicks (rightGrip, hovR);
+
+            // Crisp top accent bar
             g.setColour (col.withAlpha (0.95f));
             g.fillRoundedRectangle (block.withHeight (2.5f), 1.5f);
-            g.fillRect (block.getX(), block.getY(), 2.5f, block.getHeight());
 
-            if (isHov || isSel || isActiveDrag)
-            {
-                const bool hovR = (isHov && hoveredMarkerZone == MarkerHitZone::RightEdge) || (isActiveDrag && dragMode == DragMode::ResizeMarkerRight);
-                const bool hovL = (isHov && hoveredMarkerZone == MarkerHitZone::LeftEdge)  || (isActiveDrag && dragMode == DragMode::ResizeMarkerLeft);
-                g.setColour (hovR ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.55f));
-                g.fillRect (block.getRight() - 4.0f, block.getY() + 4.0f, 1.8f, block.getHeight() - 8.0f);
-                g.setColour (hovL ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.45f));
-                g.fillRect (block.getX() + 3.5f, block.getY() + 4.0f, 1.5f, block.getHeight() - 8.0f);
-            }
-
-            g.setColour (isSel || isActiveDrag ? TabLogicTheme::kAmberTape : col.withAlpha (0.62f));
+            g.setColour (isSel || isActiveDrag ? TabLogicTheme::kAmberTape : col.withAlpha (0.68f));
             g.drawRoundedRectangle (block, 3.5f, (isSel || isActiveDrag) ? 1.2f : 0.75f);
 
-            // Marker title + live bar/length badge
-            auto txtArea = block.toNearestInt().reduced (7, 0);
-            if (block.getWidth() >= 76.0f)
+            // Marker title + live bar/length badge cleanly centered between left & right resize grips
+            auto txtArea = block.toNearestInt().withTrimmedLeft (static_cast<int> (gripCapW) + 4)
+                                               .withTrimmedRight (static_cast<int> (gripCapW) + 4);
+            if (txtArea.getWidth() >= 64)
             {
-                auto barBadge = txtArea.removeFromRight (32);
-                g.setColour (isActiveDrag ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.62f));
+                auto barBadge = txtArea.removeFromRight (34);
+                g.setColour (isActiveDrag ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.68f));
                 g.setFont (TabLogicTheme::lcdFont (8.2f));
                 const juce::String badgeTxt = isActiveDrag
                                                   ? (juce::String (displayLen) + "b")
@@ -3069,9 +3084,13 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     else if (dragMode == DragMode::ResizeMarkerRight && draggedMarkerIdx >= 0)
     {
         const double secPerBar = secPerBeat * 4.0;
+        const auto markers = ArrangementMarkers::loadFromEdit (edit);
+        int maxLen = 128;
+        if (draggedMarkerIdx + 1 < static_cast<int> (markers.size()))
+            maxLen = juce::jmax (1, markers[static_cast<size_t> (draggedMarkerIdx + 1)].bar - draggedMarkerOrigBar);
         const int targetEndBar = juce::jmax (draggedMarkerOrigBar + 1,
                                              static_cast<int> (std::round ((xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0)));
-        const int newLen = juce::jlimit (1, 128, targetEndBar - draggedMarkerOrigBar);
+        const int newLen = juce::jlimit (1, maxLen, targetEndBar - draggedMarkerOrigBar);
         if (newLen != draggedMarkerPreviewLen)
         {
             markerHasDragged = true;
@@ -3082,8 +3101,12 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     else if (dragMode == DragMode::ResizeMarkerLeft && draggedMarkerIdx >= 0)
     {
         const double secPerBar = secPerBeat * 4.0;
+        const auto markers = ArrangementMarkers::loadFromEdit (edit);
         const int origEndBar = draggedMarkerOrigBar + draggedMarkerOrigLen;
-        const int targetStart = juce::jlimit (1, juce::jmax (1, origEndBar - 1),
+        const int minBar = (draggedMarkerIdx > 0)
+                               ? ArrangementMarkers::getSectionEndBar (markers, draggedMarkerIdx - 1, 1)
+                               : 1;
+        const int targetStart = juce::jlimit (minBar, juce::jmax (minBar, origEndBar - 1),
                                               static_cast<int> (std::round ((xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0)));
         if (targetStart != draggedMarkerPreviewBar)
         {
