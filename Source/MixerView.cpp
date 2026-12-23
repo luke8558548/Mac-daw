@@ -395,7 +395,7 @@ void MixerView::Strip::resized()
     }
 
     // Centered Logic Pro Pan Knob sitting right ABOVE the Volume Fader!
-    panWheel.setBounds (a.removeFromTop (34));
+    panWheel.setBounds (a.removeFromTop (42));
     a.removeFromTop (2);
 
     // Bottom M / S / R / I + dB Readout

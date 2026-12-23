@@ -808,11 +808,11 @@ void InspectorView::resized()
     leftStrip.removeFromBottom (3);
     trackDbLabel.setBounds (leftStrip.removeFromBottom (14));
     leftStrip.removeFromBottom (2);
-    // Keep fader sleek & proportional like Logic Pro, with Centered Pan Knob sitting directly above the Volume Fader!
-    if (leftStrip.getHeight() > 298)
-        leftStrip.removeFromTop (leftStrip.getHeight() - 298);
-    trackPanWheel.setBounds (leftStrip.removeFromTop (34));
-    leftStrip.removeFromTop (3);
+    // Generous, longer Console Volume Fader with larger Centered Pan Knob sitting directly above it!
+    if (leftStrip.getHeight() > 364)
+        leftStrip.removeFromTop (leftStrip.getHeight() - 364);
+    trackPanWheel.setBounds (leftStrip.removeFromTop (44));
+    leftStrip.removeFromTop (4);
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 3));
     trackFader.setBounds (leftStrip);
 
@@ -877,14 +877,14 @@ void InspectorView::resized()
     rightStrip.removeFromBottom (2);
     if (showingAux)
     {
-        if (rightStrip.getHeight() > 298)
-            rightStrip.removeFromTop (rightStrip.getHeight() - 298);
-        auxPanWheel.setBounds (rightStrip.removeFromTop (34));
-        rightStrip.removeFromTop (3);
+        if (rightStrip.getHeight() > 364)
+            rightStrip.removeFromTop (rightStrip.getHeight() - 364);
+        auxPanWheel.setBounds (rightStrip.removeFromTop (44));
+        rightStrip.removeFromTop (4);
     }
-    else if (rightStrip.getHeight() > 260)
+    else if (rightStrip.getHeight() > 316)
     {
-        rightStrip.removeFromTop (rightStrip.getHeight() - 260);
+        rightStrip.removeFromTop (rightStrip.getHeight() - 316);
     }
     masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 3));
     masterFader.setBounds (rightStrip);
