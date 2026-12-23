@@ -2025,11 +2025,11 @@ void MainComponent::mouseDown (const juce::MouseEvent& e)
     // Logic Pro Bottom Dock Tab Strip clicks!
     if (activeBottomPane != BottomPane::None && dockHeaderBounds.contains (e.getPosition()))
     {
-        static const BottomPane kTabPanes[6] = {
+        static const BottomPane kTabPanes[5] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::Plugins, BottomPane::AiStudio
+            BottomPane::Play, BottomPane::AiStudio
         };
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             if (dockTabRects[static_cast<size_t> (i)].contains (e.getPosition()))
             {
@@ -2464,13 +2464,13 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[6] = { "Piano Roll", "Smart Controls", "Mixer", "MIDI", "Plugins", "AI Studio" };
-        static const BottomPane kTabPanes[6] = {
+        static const char* kTabLabels[5] = { "Piano Roll", "Smart Controls", "Mixer", "MIDI", "AI Studio" };
+        static const BottomPane kTabPanes[5] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::Plugins, BottomPane::AiStudio
+            BottomPane::Play, BottomPane::AiStudio
         };
 
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             const auto& r = dockTabRects[static_cast<size_t> (i)];
             const bool isAct = (activeBottomPane == kTabPanes[i]);
@@ -2560,9 +2560,9 @@ void MainComponent::resized()
         dockHideBtn.setBounds (dh.removeFromRight (26));
         dh.removeFromRight (6);
 
-        // Compute 6 sleek clickable tab bounds on left of dock header
-        static const int kTabWidths[6] = { 74, 96, 52, 44, 60, 72 };
-        for (int i = 0; i < 6; ++i)
+        // Compute 5 sleek clickable tab bounds on left of dock header
+        static const int kTabWidths[5] = { 76, 98, 54, 46, 74 };
+        for (int i = 0; i < 5; ++i)
         {
             dockTabRects[static_cast<size_t> (i)] = dh.removeFromLeft (kTabWidths[i]);
             dh.removeFromLeft (3);

@@ -360,9 +360,9 @@ private:
     TunerCard tunerCard;
     juce::TextButton saveSyncBtn { "Sync" };
 
-    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | MIDI | Plugins | AI Studio)
+    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | MIDI | AI Studio)
     juce::Rectangle<int> dockHeaderBounds;
-    std::array<juce::Rectangle<int>, 6> dockTabRects;
+    std::array<juce::Rectangle<int>, 5> dockTabRects;
     juce::Label dockTitleLabel;
     juce::TextButton dockHideBtn { "X" };
     DockSplitter dockSplitter;
