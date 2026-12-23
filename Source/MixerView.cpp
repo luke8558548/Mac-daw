@@ -90,11 +90,16 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     };
     addAndMakeVisible (midiFxSlot);
 
-    // Purple Instrument slot
+    // Purple Instrument slot OR Teal Audio Input slot (adapts automatically to track type!)
     instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
     instSlot.onOpenGui = [this]
     {
         if (! isAuxBus && onSelect) onSelect (trackIndex);
+        if (TabLogicPluginSlots::isAudioTrack (*track))
+        {
+            if (instSlot.onOpenMenu) instSlot.onOpenMenu();
+            return;
+        }
         if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
         {
             inst->showWindowExplicitly();
@@ -104,16 +109,26 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     };
     instSlot.onToggleBypass = [this]
     {
-        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
-        {
-            inst->setEnabled (! inst->isEnabled());
-            refreshPluginSlots();
-            if (onChange) onChange();
-        }
+        if (! TabLogicPluginSlots::isAudioTrack (*track))
+            if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
+            {
+                inst->setEnabled (! inst->isEnabled());
+                refreshPluginSlots();
+                if (onChange) onChange();
+            }
     };
     instSlot.onOpenMenu = [this]
     {
         if (! isAuxBus && onSelect) onSelect (trackIndex);
+        if (TabLogicPluginSlots::isAudioTrack (*track))
+        {
+            TabLogicPluginSlots::showAudioInputMenu (&instSlot, edit, *track, [this]
+            {
+                refreshPluginSlots();
+                if (onChange) onChange();
+            });
+            return;
+        }
         TabLogicPluginSlots::showPluginSlotMenu (
             &instSlot, edit, *track, TabLogicPluginSlots::SlotKind::Instrument,
             TabLogicPluginSlots::getTrackInstrument (*track),
@@ -122,8 +137,8 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     };
     addAndMakeVisible (instSlot);
 
-    // 3 Dynamic Audio FX slots (shows filled + 1 empty!)
-    for (int s = 0; s < 3; ++s)
+    // 5 Dynamic Audio FX slots with direct vertical Drag-to-Reorder!
+    for (int s = 0; s < 5; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
         slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
@@ -144,6 +159,14 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
             if (s < fxs.size())
             {
                 fxs[s]->setEnabled (! fxs[s]->isEnabled());
+                refreshPluginSlots();
+                if (onChange) onChange();
+            }
+        };
+        slot.onReorderDelta = [this, s] (int delta)
+        {
+            if (TabLogicPluginSlots::reorderTrackAudioFx (edit, *track, s, delta))
+            {
                 refreshPluginSlots();
                 if (onChange) onChange();
             }
@@ -284,14 +307,24 @@ void MixerView::Strip::refreshPluginSlots()
     else
         midiFxSlot.setSlotState ("+ MIDI FX", false, false);
 
-    if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
-        instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
+    if (! isAuxBus && TabLogicPluginSlots::isAudioTrack (*track))
+    {
+        instSlot.kind = TabLogicPluginSlots::SlotKind::AudioInput;
+        const auto inLbl = TabLogicPluginSlots::getTrackAudioInputLabel (edit, *track);
+        instSlot.setSlotState (inLbl, ! inLbl.contains ("None"), false);
+    }
     else
-        instSlot.setSlotState ("+ Inst", false, false);
+    {
+        instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
+        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
+            instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
+        else
+            instSlot.setSlotState ("+ Inst", false, false);
+    }
 
     auto fxs = TabLogicPluginSlots::getTrackAudioFx (*track);
-    visibleFxSlots = juce::jlimit (1, 3, fxs.size() + 1);
-    for (int s = 0; s < 3; ++s)
+    visibleFxSlots = juce::jlimit (1, 5, fxs.size() + 1);
+    for (int s = 0; s < 5; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
         if (s < fxs.size())
@@ -308,20 +341,33 @@ void MixerView::Strip::refreshPluginSlots()
 void MixerView::Strip::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    g.setColour (isAuxBus ? TabLogicTheme::kPanelDark.brighter (0.02f)
-                          : (isSelected ? TabLogicTheme::kHeaderBg.brighter (0.04f) : TabLogicTheme::kPanelBg));
-    g.fillRoundedRectangle (b, 7.0f);
-
-    g.setColour (accent);
-    g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
+    if (isAuxBus)
+    {
+        // Visually distinct Aux Bus Chassis (deep slate-indigo + bright Bus header rail!)
+        juce::ColourGradient bg (juce::Colour (0xff1d2430), b.getX(), b.getY(),
+                                 juce::Colour (0xff131822), b.getX(), b.getBottom(), false);
+        g.setGradientFill (bg);
+        g.fillRoundedRectangle (b, 7.0f);
+        g.setColour (accent.withAlpha (0.90f));
+        g.fillRoundedRectangle (b.removeFromTop (6.0f), 2.5f);
+        g.setColour (accent.withAlpha (0.14f));
+        g.fillRect (b.getX() + 1.0f, 6.0f, b.getWidth() - 2.0f, 34.0f);
+    }
+    else
+    {
+        g.setColour (isSelected ? TabLogicTheme::kHeaderBg.brighter (0.04f) : TabLogicTheme::kPanelBg);
+        g.fillRoundedRectangle (b, 7.0f);
+        g.setColour (accent);
+        g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
+    }
 
     if (! eqThumbBounds.isEmpty() && track != nullptr)
         TabLogicProQ4::drawEqThumbnail (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track),
                                         TabLogicPluginSlots::getTrackProQ4 (*track), false);
 
     g.setColour (isSelected ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
-                            : (isAuxBus ? accent.withAlpha (0.55f) : TabLogicTheme::kWalnutEdge));
-    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 7.0f, isSelected ? 1.5f : 1.0f);
+                            : (isAuxBus ? accent.withAlpha (0.72f) : TabLogicTheme::kWalnutEdge));
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 7.0f, isSelected ? 1.5f : (isAuxBus ? 1.25f : 1.0f));
 }
 
 void MixerView::Strip::resized()
@@ -368,8 +414,8 @@ void MixerView::Strip::resized()
         a.removeFromTop (3);
     }
 
-    // Dynamic Audio FX expansion: only show filled FX + 1 empty "+ FX" slot!
-    for (int s = 0; s < 3; ++s)
+    // Dynamic Audio FX expansion: show filled FX + 1 empty "+ FX" slot (up to 5, drag-to-reorder!)
+    for (int s = 0; s < 5; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
         const bool show = (s < visibleFxSlots);
@@ -381,7 +427,7 @@ void MixerView::Strip::resized()
         }
     }
 
-    // Output Routing pill -> Colour-Coded Bus Send Knobs -> Pan Wheel directly above Volume Fader!
+    // Output Routing pill -> Colour-Coded Bus Send Knobs (2 or 4) -> Pan Wheel directly above Volume Fader!
     const bool showSends = ! isAuxBus;
     outputRow.setVisible (showSends);
     busKnobBank.setVisible (showSends);
@@ -390,7 +436,7 @@ void MixerView::Strip::resized()
         a.removeFromTop (1);
         outputRow.setBounds (a.removeFromTop (16));
         a.removeFromTop (3);
-        busKnobBank.setBounds (a.removeFromTop (40));
+        busKnobBank.setBounds (a.removeFromTop (busKnobBank.getPreferredHeight()));
         a.removeFromTop (3);
     }
 
@@ -479,20 +525,23 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     addAuxBtn.onClick = [this]
     {
         juce::PopupMenu m;
-        m.addSectionHeader ("CREATE EMPTY AUX BUS");
-        static const char* kAuxLabels[4] = {
-            "Bus 1  (Cyan - Empty Aux)",
-            "Bus 2  (Violet - Empty Aux)",
-            "Bus 3  (Coral - Empty Aux)",
-            "Bus 4  (Gold - Empty Aux)"
-        };
-        for (int b = 0; b < TrackSendsState::kNumBuses; ++b)
+        m.addSectionHeader ("CREATE EMPTY AUX BUS (1 - 16)");
+        for (int b = 0; b < 8; ++b)
         {
-            juce::PopupMenu::Item item (kAuxLabels[b]);
+            juce::PopupMenu::Item item ("Bus " + juce::String (b + 1) + "  (Empty Aux)");
             item.itemID = 1 + b;
             item.image = TrackSendsState::makeBusSwatchIcon (b, 10);
             m.addItem (std::move (item));
         }
+        juce::PopupMenu moreBuses;
+        for (int b = 8; b < TrackSendsState::kNumBuses; ++b)
+        {
+            juce::PopupMenu::Item item ("Bus " + juce::String (b + 1) + "  (Empty Aux)");
+            item.itemID = 1 + b;
+            item.image = TrackSendsState::makeBusSwatchIcon (b, 10);
+            moreBuses.addItem (std::move (item));
+        }
+        m.addSubMenu ("Bus 9 - 16...", moreBuses);
         m.addSeparator();
         m.addSectionHeader ("GO-TO REVERB / DELAY PRESETS");
         auto addPre = [&m] (int id, int busIdx, const char* title)
@@ -502,11 +551,11 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
             item.image = TrackSendsState::makeBusSwatchIcon (busIdx, 10);
             m.addItem (std::move (item));
         };
-        addPre (20, 0, "Bus 1: Valhalla VintageVerb");
-        addPre (21, 0, "Bus 1: UADx Capitol Chambers");
-        addPre (22, 0, "Bus 1: Arturia Rev PLATE-140");
-        addPre (23, 1, "Bus 2: Soundtoys EchoBoy Jr");
-        addPre (24, 1, "Bus 2: UADx Galaxy Tape Echo");
+        addPre (120, 0, "Bus 1: Valhalla VintageVerb");
+        addPre (121, 0, "Bus 1: UADx Capitol Chambers");
+        addPre (122, 0, "Bus 1: Arturia Rev PLATE-140");
+        addPre (123, 1, "Bus 2: Soundtoys EchoBoy Jr");
+        addPre (124, 1, "Bus 2: UADx Galaxy Tape Echo");
 
         juce::Component::SafePointer<MasterStrip> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addAuxBtn), [safeThis] (int id)
@@ -517,7 +566,7 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
                 TrackSendsState::ensureAuxBusTrack (safeThis->edit, id - 1);
                 safeThis->edit.restartPlayback();
             }
-            else if (id >= 20 && id <= 24)
+            else if (id >= 120 && id <= 124)
             {
                 struct BusPreset { int bus; const char* shortNm; const char* needle; };
                 static const BusPreset kPresets[5] = {
@@ -527,7 +576,7 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
                     { 1, "EchoBoy Jr",  "EchoBoy Jr" },
                     { 1, "Galaxy Echo", "UADx Galaxy Tape" }
                 };
-                const auto& pr = kPresets[id - 20];
+                const auto& pr = kPresets[id - 120];
                 TrackSendsState::ensureAuxBusWithPreset (safeThis->edit, pr.bus, pr.shortNm, pr.needle);
             }
             if (safeThis->onAuxAdded) safeThis->onAuxAdded();
@@ -664,6 +713,20 @@ void MixerView::MasterStrip::resized()
 MixerView::MixerView (te::Edit& editToUse)
     : edit (editToUse)
 {
+    auto setupFilterBtn = [this] (juce::TextButton& b, ViewFilter f)
+    {
+        b.onClick = [this, f] { setViewFilter (f); };
+        addAndMakeVisible (b);
+    };
+    setupFilterBtn (filterAllBtn,    ViewFilter::All);
+    setupFilterBtn (filterTracksBtn, ViewFilter::TracksOnly);
+    setupFilterBtn (filterBusesBtn,  ViewFilter::BusesOnly);
+
+    popOutBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    popOutBtn.setTooltip ("Open Mixer in a separate window for dual-monitor setups (Cmd+2)");
+    popOutBtn.onClick = [this] { if (onPopOutMixer) onPopOutMixer(); };
+    addAndMakeVisible (popOutBtn);
+
     viewport.setViewedComponent (&stripContainer, false);
     viewport.setScrollBarsShown (true, true);
     viewport.setScrollBarThickness (7);
@@ -677,8 +740,17 @@ MixerView::MixerView (te::Edit& editToUse)
     masterStrip->onMasterFxChanged = [this] { if (onMixChanged) onMixChanged(); };
     addAndMakeVisible (*masterStrip);
 
-    rebuildStrips();
+    setViewFilter (ViewFilter::All);
     startTimerHz (15);
+}
+
+void MixerView::setViewFilter (ViewFilter f)
+{
+    viewFilter = f;
+    filterAllBtn.setColour    (juce::TextButton::buttonColourId, viewFilter == ViewFilter::All        ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark);
+    filterTracksBtn.setColour (juce::TextButton::buttonColourId, viewFilter == ViewFilter::TracksOnly ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark);
+    filterBusesBtn.setColour  (juce::TextButton::buttonColourId, viewFilter == ViewFilter::BusesOnly  ? juce::Colour (0xff275d73)  : TabLogicTheme::kPanelDark);
+    rebuildStrips();
 }
 
 MixerView::~MixerView()
@@ -772,10 +844,12 @@ void MixerView::rebuildStrips()
         stripContainer.addAndMakeVisible (s);
     };
 
-    for (int i = 0; i < musical.size(); ++i)
-        addStrip (musical[i], i);
-    for (int i = 0; i < auxBuses.size(); ++i)
-        addStrip (auxBuses[i], musical.size() + i);
+    if (viewFilter != ViewFilter::BusesOnly)
+        for (int i = 0; i < musical.size(); ++i)
+            addStrip (musical[i], i);
+    if (viewFilter != ViewFilter::TracksOnly)
+        for (int i = 0; i < auxBuses.size(); ++i)
+            addStrip (auxBuses[i], musical.size() + i);
 
     resized();
 }
@@ -788,6 +862,17 @@ void MixerView::paint (juce::Graphics& g)
 void MixerView::resized()
 {
     auto a = getLocalBounds();
+    auto topBar = a.removeFromTop (24).reduced (4, 2);
+    filterAllBtn.setBounds    (topBar.removeFromLeft (44));
+    topBar.removeFromLeft (4);
+    filterTracksBtn.setBounds (topBar.removeFromLeft (56));
+    topBar.removeFromLeft (4);
+    filterBusesBtn.setBounds  (topBar.removeFromLeft (56));
+    popOutBtn.setVisible (onPopOutMixer != nullptr);
+    if (onPopOutMixer != nullptr)
+        popOutBtn.setBounds (topBar.removeFromRight (74));
+
+    a.removeFromTop (2);
     masterStrip->setBounds (a.removeFromRight (118));
     a.removeFromRight (8);
     viewport.setBounds (a);

@@ -81,8 +81,11 @@ public:
     void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override;
     bool keyPressed (const juce::KeyPress& key) override;
 
+    std::function<void ()> onMixChanged;
+    std::function<void (const juce::String&)> onStatusMessage;
+
 private:
-    enum class LaneMode { Velocity, Sustain, Mod };
+    enum class LaneMode { Velocity, Sustain, Mod, Pan, TrackVolume, PluginParam };
     enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, BrushDraw, VelocityDrag, EraseDrag, MarqueeSelect, EditVelocity, EditCC };
 
     void timerCallback() override;
@@ -90,6 +93,9 @@ private:
     void updateSelectedNoteReadout();
     te::AudioTrack* getSelectedTrack() const;
     te::MidiClip* getOrCreateMidiClip() const;
+    te::AutomatableParameter* getActiveAutoParam() const;
+    void openPluginParamPicker();
+    void openMelodyneForSelectedTrack();
     bool isNoteInSelectedScale (int midiNote) const;
     int  snapNoteToSelectedScale (int midiNote) const;
     std::vector<int> getVisiblePitchRows() const;
@@ -174,7 +180,7 @@ private:
     juce::Label  vZoomLabel { {}, "V" };
     juce::Slider vZoomSlider;
 
-    // Left Piano Roll Inspector controls (Time Quantize + Strength/Swing %, Scale Quantize, Transpose, Readout)
+    // Left Editor Inspector controls (Time Quantize + Strength/Swing %, Practical Pro Tools, Live Write, Melodyne, Velocity)
     juce::Label      qTitleLabel       { {}, "TIME QUANTIZE" };
     juce::ComboBox   qGridBox;
     juce::Label      qStrengthLabel    { {}, "Strength" };
@@ -185,9 +191,16 @@ private:
     juce::Slider     qSwingSlider;
     juce::TextButton qApplyBtn         { "Quantize (Q)" };
 
-    juce::Label      scaleTitleLabel { {}, "SCALE QUANTIZE" };
-    juce::ComboBox   scaleBox;
-    juce::TextButton scaleApplyBtn   { "Snap Scale" };
+    // Practical Pro Editor Tools (replaces Scale Quantize clutter!)
+    juce::Label      proToolsTitle     { {}, "EDITOR TOOLS" };
+    juce::TextButton legatoBtn         { "Legato" };
+    juce::TextButton humanizeBtn       { "Humanize" };
+    juce::TextButton autoWriteBtn      { "Write Auto" };
+    juce::TextButton melodyneBtn       { "Melodyne Pitch" };
+    juce::ComboBox   scaleBox; // kept hidden internally for API/test compatibility
+
+    te::AutomatableParameter::Ptr customAutoParam;
+    juce::String customAutoParamLabel;
 
     // Logic Pro Direct Velocity Slider & Live Colour Readout (no need to open Velocity lane!)
     juce::Label      velTitleLabel   { {}, "VELOCITY" };

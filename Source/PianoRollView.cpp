@@ -1,6 +1,7 @@
 #include "PianoRollView.h"
 #include "TabLogicLookAndFeel.h"
 #include "TrackSends.h"
+#include "PluginSlotMenu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -86,14 +87,29 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     laneToggleBtn.onClick = [this] { setControllerLaneVisible (! showControllerLane); };
     addAndMakeVisible (laneToggleBtn);
 
-    laneModeBox.addItem ("Velocity",       1);
-    laneModeBox.addItem ("Sustain (CC64)", 2);
-    laneModeBox.addItem ("Mod (CC1)",      3);
+    laneModeBox.addItem ("Velocity",        1);
+    laneModeBox.addItem ("Sustain (CC64)",  2);
+    laneModeBox.addItem ("Mod (CC1)",       3);
+    laneModeBox.addSeparator();
+    laneModeBox.addItem ("Pan Automation",  4);
+    laneModeBox.addItem ("Volume Auto",     5);
+    laneModeBox.addItem ("Plugin Param...", 6);
     laneModeBox.setSelectedId (1, juce::dontSendNotification);
     laneModeBox.onChange = [this]
     {
         const int id = laneModeBox.getSelectedId();
-        laneMode = (id == 2) ? LaneMode::Sustain : (id == 3 ? LaneMode::Mod : LaneMode::Velocity);
+        if (id == 6)
+        {
+            openPluginParamPicker();
+            return;
+        }
+        laneMode = (id == 2) ? LaneMode::Sustain
+                 : (id == 3) ? LaneMode::Mod
+                 : (id == 4) ? LaneMode::Pan
+                 : (id == 5) ? LaneMode::TrackVolume
+                             : LaneMode::Velocity;
+        if (laneMode == LaneMode::Pan || laneMode == LaneMode::TrackVolume)
+            edit.getAutomationRecordManager().setReadingAutomation (true);
         repaint();
     };
     addAndMakeVisible (laneModeBox);
@@ -176,9 +192,9 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
         l.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
     };
     styleSectionTitle (qTitleLabel);
-    styleSectionTitle (scaleTitleLabel);
+    styleSectionTitle (proToolsTitle);
     addAndMakeVisible (qTitleLabel);
-    addAndMakeVisible (scaleTitleLabel);
+    addAndMakeVisible (proToolsTitle);
 
     qGridBox.addSectionHeading ("Straight");
     qGridBox.addItem ("1/1 Note (Whole)",  1);
@@ -251,6 +267,7 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     qApplyBtn.onClick = [this] { applyTimeQuantize(); };
     addAndMakeVisible (qApplyBtn);
 
+    // Hidden scaleBox kept solely for API/test compatibility
     scaleBox.addItem ("Chromatic",    1);
     scaleBox.addItem ("G Major",      2);
     scaleBox.addItem ("C Major",      3);
@@ -258,12 +275,39 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     scaleBox.addItem ("A Minor",      5);
     scaleBox.addItem ("D Major",      6);
     scaleBox.addItem ("G Pentatonic", 7);
-    scaleBox.setSelectedId (2, juce::dontSendNotification); // Matches default G maj session
-    scaleBox.onChange = [this] { repaint(); };
-    addAndMakeVisible (scaleBox);
+    scaleBox.setSelectedId (2, juce::dontSendNotification);
+    addChildComponent (scaleBox);
 
-    scaleApplyBtn.onClick = [this] { applyScaleQuantize(); };
-    addAndMakeVisible (scaleApplyBtn);
+    // Practical Pro Editor Tools (replaces Scale Quantize clutter!)
+    legatoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    legatoBtn.setTooltip ("Force Legato: extend each note seamlessly to the next note");
+    legatoBtn.onClick = [this] { applyForceLegato(); };
+    addAndMakeVisible (legatoBtn);
+
+    humanizeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    humanizeBtn.setTooltip ("Subtle natural velocity humanization on notes");
+    humanizeBtn.onClick = [this] { applyHumanizeVelocity(); };
+    addAndMakeVisible (humanizeBtn);
+
+    autoWriteBtn.setClickingTogglesState (true);
+    autoWriteBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    autoWriteBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kRecordRed.darker (0.15f));
+    autoWriteBtn.setTooltip ("Write Automation live while playing or recording (Pan, Volume, Instrument & FX)");
+    autoWriteBtn.onClick = [this]
+    {
+        const bool writing = autoWriteBtn.getToggleState();
+        edit.getAutomationRecordManager().setReadingAutomation (true);
+        edit.getAutomationRecordManager().setWritingAutomation (writing);
+        if (onStatusMessage)
+            onStatusMessage (writing ? "Automation WRITE enabled - move Pan, Fader, or Plugin knobs while recording!"
+                                     : "Automation Write OFF (Read mode active)");
+    };
+    addAndMakeVisible (autoWriteBtn);
+
+    melodyneBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff8a5a26));
+    melodyneBtn.setTooltip ("Open Melodyne Pitch Editor on this track (Pro Tools / ARA style inside Editor)");
+    melodyneBtn.onClick = [this] { openMelodyneForSelectedTrack(); };
+    addAndMakeVisible (melodyneBtn);
 
     // Logic Pro Left Inspector Velocity Slider (adjusts selected note(s) directly without opening Vel lane!)
     velTitleLabel.setFont (TabLogicTheme::uiFont (9.2f, true));
@@ -1071,17 +1115,131 @@ te::MidiNote* PianoRollView::findNoteAt (te::MidiClip& mc, juce::Point<float> po
     return nullptr;
 }
 
+te::AutomatableParameter* PianoRollView::getActiveAutoParam() const
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return nullptr;
+    if (laneMode == LaneMode::Pan)
+        return t->getVolumePlugin() != nullptr ? t->getVolumePlugin()->panParam.get() : nullptr;
+    if (laneMode == LaneMode::TrackVolume)
+        return t->getVolumePlugin() != nullptr ? t->getVolumePlugin()->volParam.get() : nullptr;
+    if (laneMode == LaneMode::PluginParam)
+        return customAutoParam.get();
+    return nullptr;
+}
+
+void PianoRollView::openPluginParamPicker()
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("AUTOMATE INSTRUMENT / FX PARAMETER");
+    std::vector<te::AutomatableParameter::Ptr> flatParams;
+    std::vector<juce::String> flatNames;
+
+    int addedPlugs = 0;
+    for (auto* p : t->pluginList)
+    {
+        auto* ext = dynamic_cast<te::ExternalPlugin*> (p);
+        if (ext == nullptr) continue;
+        juce::PopupMenu sub;
+        const auto params = ext->getAutomatableParameters();
+        const int cap = juce::jmin (40, params.size());
+        for (int i = 0; i < cap; ++i)
+        {
+            const int id = 100 + static_cast<int> (flatParams.size());
+            flatParams.push_back (params[i]);
+            flatNames.push_back (ext->getName() + ": " + params[i]->getParameterName());
+            sub.addItem (id, params[i]->getParameterName());
+        }
+        if (cap > 0)
+        {
+            m.addSubMenu (ext->getName(), sub);
+            ++addedPlugs;
+        }
+    }
+    if (addedPlugs == 0)
+        m.addItem (9999, "Load an Instrument or FX plugin on this track first", false);
+
+    juce::Component::SafePointer<PianoRollView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&laneModeBox),
+                     [safeThis, flatParams, flatNames] (int id)
+    {
+        if (safeThis == nullptr) return;
+        const int idx = id - 100;
+        if (idx >= 0 && idx < static_cast<int> (flatParams.size()))
+        {
+            safeThis->customAutoParam = flatParams[static_cast<size_t> (idx)];
+            safeThis->customAutoParamLabel = flatNames[static_cast<size_t> (idx)];
+            safeThis->laneMode = LaneMode::PluginParam;
+            safeThis->edit.getAutomationRecordManager().setReadingAutomation (true);
+            safeThis->repaint();
+        }
+        else
+        {
+            safeThis->laneModeBox.setSelectedId (1, juce::dontSendNotification);
+            safeThis->laneMode = LaneMode::Velocity;
+        }
+    });
+}
+
+void PianoRollView::openMelodyneForSelectedTrack()
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+    juce::String err;
+    if (auto* mel = TabLogicPluginSlots::openOrInsertMelodyne (edit, *t, true, &err))
+    {
+        if (onMixChanged) onMixChanged();
+        if (onStatusMessage)
+            onStatusMessage ("Opened " + mel->getName() + " Pitch Editor on " + t->getName());
+    }
+    else if (onStatusMessage)
+    {
+        onStatusMessage (err.isNotEmpty() ? err : "Melodyne plugin not found.");
+    }
+}
+
 void PianoRollView::applyLaneEditAt (juce::Point<float> pos, bool eraseMode)
 {
-    auto* mc = getOrCreateMidiClip();
-    if (mc == nullptr)
-        return;
-
     auto lane = getLaneRect();
     const float topPad = 8.0f;
     const float botPad = 8.0f;
     const float usableH = juce::jmax (10.0f, lane.getHeight() - topPad - botPad);
     const float normY = juce::jlimit (0.0f, 1.0f, 1.0f - (pos.y - (lane.getY() + topPad)) / usableH);
+
+    // Track Pan / Volume / Instrument & FX Plugin Parameter Automation Curve Editing!
+    if (laneMode == LaneMode::Pan || laneMode == LaneMode::TrackVolume || laneMode == LaneMode::PluginParam)
+    {
+        auto* param = getActiveAutoParam();
+        if (param == nullptr) return;
+        const double rawBeat = juce::jmax (0.0, xToBeat (pos.x));
+        const double snappedBeat = std::round (rawBeat * 4.0) * 0.25;
+        const auto tPos = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (snappedBeat));
+        auto& curve = param->getCurve();
+        const auto range = param->getValueRange();
+        const float val = range.getStart() + normY * range.getLength();
+
+        // Remove nearby point within ~1/8 beat so dragging updates smoothly
+        const double tolSec = 0.08;
+        for (int i = curve.getNumPoints(); --i >= 0;)
+        {
+            if (std::abs (curve.getPointTime (i).inSeconds() - tPos.inSeconds()) < tolSec)
+                curve.removePoint (i, nullptr);
+        }
+        if (! eraseMode)
+            curve.addPoint (tPos, val, 0.0f, nullptr);
+
+        edit.getAutomationRecordManager().setReadingAutomation (true);
+        repaint();
+        return;
+    }
+
+    auto* mc = getOrCreateMidiClip();
+    if (mc == nullptr)
+        return;
+
     const int val7 = juce::jlimit (0, 127, juce::roundToInt (normY * 127.0f));
 
     if (laneMode == LaneMode::Velocity)
@@ -1442,14 +1600,81 @@ void PianoRollView::paint (juce::Graphics& g)
     g.drawHorizontalLine (static_cast<int> (lane.getY()), getLeftOriginX(), bounds.getWidth());
 
     g.setColour (TabLogicTheme::kMutedCream);
-    g.setFont (TabLogicTheme::uiFont (10.5f, true));
-    const char* laneTitle = laneMode == LaneMode::Velocity ? "VEL"
-                           : laneMode == LaneMode::Sustain ? "CC64"
-                                                           : "CC1";
+    g.setFont (TabLogicTheme::uiFont (10.0f, true));
+    const juce::String laneTitle = laneMode == LaneMode::Velocity    ? "VEL"
+                                 : laneMode == LaneMode::Sustain     ? "CC64"
+                                 : laneMode == LaneMode::Mod         ? "CC1"
+                                 : laneMode == LaneMode::Pan         ? "PAN"
+                                 : laneMode == LaneMode::TrackVolume ? "VOL"
+                                                                     : "FX";
     g.drawText (laneTitle, static_cast<int> (getLeftOriginX()) + 6, static_cast<int> (lane.getY()) + 8,
                 static_cast<int> (kKeyColW) - 10, 18, juce::Justification::centredLeft);
 
-    if (auto* mc = getOrCreateMidiClip())
+    if (laneMode == LaneMode::Pan || laneMode == LaneMode::TrackVolume || laneMode == LaneMode::PluginParam)
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (lane.toNearestInt());
+
+        const float topPad = 8.0f, botPad = 8.0f;
+        const float usableH = kLaneH - topPad - botPad;
+        const float baseY = lane.getBottom() - botPad;
+
+        g.setColour (TabLogicTheme::kGridSub);
+        g.drawHorizontalLine (static_cast<int> (baseY - 0.5f * usableH), lane.getX(), lane.getRight());
+
+        if (laneMode == LaneMode::PluginParam && customAutoParamLabel.isNotEmpty())
+        {
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+            g.setFont (TabLogicTheme::uiFont (9.2f, true));
+            g.drawText (customAutoParamLabel, lane.toNearestInt().reduced (6, 2).withHeight (14), juce::Justification::centredLeft, true);
+        }
+
+        if (auto* param = getActiveAutoParam())
+        {
+            const auto& curve = param->getCurve();
+            const auto range = param->getValueRange();
+            const juce::Colour lineCol = (laneMode == LaneMode::Pan)         ? juce::Colour (0xff36c9b8)
+                                       : (laneMode == LaneMode::TrackVolume) ? TabLogicTheme::kAmberTape
+                                                                             : juce::Colour (0xffb56ef5);
+            auto normToY = [baseY, usableH] (float n) { return baseY - juce::jlimit (0.0f, 1.0f, n) * usableH; };
+
+            auto valToNorm = [&range] (float v)
+            {
+                const float len = range.getLength();
+                return (len > 1e-5f) ? juce::jlimit (0.0f, 1.0f, (v - range.getStart()) / len) : 0.5f;
+            };
+
+            if (curve.getNumPoints() > 0)
+            {
+                juce::Path stroke;
+                for (int i = 0; i < curve.getNumPoints(); ++i)
+                {
+                    const double b = edit.tempoSequence.toBeats (curve.getPointTime (i)).inBeats();
+                    const float px = beatToX (b);
+                    const float py = normToY (valToNorm (curve.getPointValue (i)));
+                    if (i == 0) stroke.startNewSubPath (px, py);
+                    else        stroke.lineTo (px, py);
+                }
+                g.setColour (lineCol);
+                g.strokePath (stroke, juce::PathStrokeType (2.0f));
+                for (int i = 0; i < curve.getNumPoints(); ++i)
+                {
+                    const double b = edit.tempoSequence.toBeats (curve.getPointTime (i)).inBeats();
+                    const float px = beatToX (b);
+                    const float py = normToY (valToNorm (curve.getPointValue (i)));
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.fillEllipse (px - 3.5f, py - 3.5f, 7.0f, 7.0f);
+                }
+            }
+            else
+            {
+                const float yCur = normToY (valToNorm (param->getCurrentValue()));
+                g.setColour (lineCol.withAlpha (0.65f));
+                g.drawHorizontalLine (static_cast<int> (yCur), lane.getX(), lane.getRight());
+            }
+        }
+    }
+    else if (auto* mc = getOrCreateMidiClip())
     {
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (lane.toNearestInt());
@@ -1597,11 +1822,11 @@ void PianoRollView::resized()
     hZoomSlider.setBounds (bar.removeFromRight (84));
     hZoomLabel.setBounds (bar.removeFromRight (16));
 
-    // Left Piano Roll Inspector controls
+    // Left Editor Inspector controls
     for (auto* c : std::initializer_list<juce::Component*> {
              &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthValLabel, &qStrengthSlider,
              &qSwingLabel, &qSwingValLabel, &qSwingSlider, &qApplyBtn,
-             &scaleTitleLabel, &scaleBox, &scaleApplyBtn,
+             &proToolsTitle, &legatoBtn, &humanizeBtn, &autoWriteBtn, &melodyneBtn,
              &velTitleLabel, &velValLabel, &velSlider, &noteInfoLabel })
     {
         c->setVisible (showLocalInspector);
@@ -1633,12 +1858,19 @@ void PianoRollView::resized()
 
         qApplyBtn.setBounds (insp.removeFromTop (20));
 
-        insp.removeFromTop (5);
-        scaleTitleLabel.setBounds (insp.removeFromTop (12));
-        insp.removeFromTop (2);
-        scaleBox.setBounds (insp.removeFromTop (20));
+        // Practical Pro Editor Tools (Legato, Humanize, Live Auto Write, Melodyne Pitch!)
+        insp.removeFromTop (6);
+        proToolsTitle.setBounds (insp.removeFromTop (12));
         insp.removeFromTop (3);
-        scaleApplyBtn.setBounds (insp.removeFromTop (20));
+        auto tRow = insp.removeFromTop (19);
+        const int halfW = (tRow.getWidth() - 4) / 2;
+        legatoBtn.setBounds (tRow.removeFromLeft (halfW));
+        tRow.removeFromLeft (4);
+        humanizeBtn.setBounds (tRow);
+        insp.removeFromTop (4);
+        autoWriteBtn.setBounds (insp.removeFromTop (20));
+        insp.removeFromTop (4);
+        melodyneBtn.setBounds (insp.removeFromTop (20));
 
         // Direct Logic Pro Velocity Slider + Colour Spectrum Legend Bar!
         insp.removeFromTop (6);

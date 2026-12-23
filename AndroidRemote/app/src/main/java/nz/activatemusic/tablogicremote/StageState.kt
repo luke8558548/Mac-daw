@@ -1,0 +1,83 @@
+package nz.activatemusic.tablogicremote
+
+import org.json.JSONObject
+
+data class StageState(
+    val songTitle: String = "Prosody Stage",
+    val songKey: String = "G major",
+    val bpm: Int = 120,
+    val playing: Boolean = false,
+    val clickOn: Boolean = false,
+    val loopOn: Boolean = false,
+    val sceneMode: Int = 0, // 0=Scene A, 1=Scene B, 2=BOTH A+B
+    val droneOn: Boolean = false,
+    val droneKey: Int = 7,
+    val songIdx: Int = 0,
+    val songs: List<String> = listOf("Sunday Opener"),
+    val sections: List<String> = listOf("Intro", "Verse", "Chorus", "Bridge"),
+    val activeSec: Int = 0,
+    val layerOn: List<Boolean> = listOf(true, false, false, false),
+    val layerVols: List<Int> = listOf(91, 85, 85, 85),
+    val layerNames: List<String> = listOf("1. MAIN PIANO", "2. WARM PAD", "3. SYNTH LEAD", "4. SUB / BASS"),
+    val fxOn: List<Boolean> = listOf(false, false, true, false, true, true),
+    val fxNames: List<String> = listOf("Nord: Chorus", "Nord: Warm Tube", "Nord: Stage EQ", "Nord: 1/4 Delay", "Nord: Hall", "Nord: Comp"),
+    val fxVals: List<Int> = listOf(35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32),
+    val macros: List<Int> = listOf(55, 85, 45, 25, 40, 24, 30, 65)
+) {
+    companion object {
+        fun fromJson(raw: String, fallback: StageState): StageState {
+            return try {
+                val o = JSONObject(raw)
+                fun boolArr(key: String, size: Int, def: List<Boolean>): List<Boolean> {
+                    val a = o.optJSONArray(key) ?: return def
+                    return List(size) { i -> if (i < a.length()) a.optBoolean(i, def.getOrElse(i) { false }) else def.getOrElse(i) { false } }
+                }
+                fun intArr(key: String, size: Int, def: List<Int>): List<Int> {
+                    val a = o.optJSONArray(key) ?: return def
+                    return List(size) { i -> if (i < a.length()) a.optInt(i, def.getOrElse(i) { 50 }) else def.getOrElse(i) { 50 } }
+                }
+                fun strArr(key: String, def: List<String>): List<String> {
+                    val a = o.optJSONArray(key) ?: return def
+                    if (a.length() == 0) return def
+                    return List(a.length()) { i -> a.optString(i, "") }
+                }
+
+                StageState(
+                    songTitle = o.optString("song", fallback.songTitle),
+                    songKey = o.optString("key", fallback.songKey),
+                    bpm = o.optInt("bpm", fallback.bpm),
+                    playing = o.optBoolean("playing", fallback.playing),
+                    clickOn = o.optBoolean("click", fallback.clickOn),
+                    loopOn = o.optBoolean("loop", fallback.loopOn),
+                    sceneMode = o.optInt("scene", fallback.sceneMode),
+                    droneOn = o.optBoolean("droneOn", fallback.droneOn),
+                    droneKey = o.optInt("droneKey", fallback.droneKey),
+                    songIdx = o.optInt("songIdx", fallback.songIdx),
+                    songs = strArr("songs", fallback.songs),
+                    sections = strArr("sections", fallback.sections),
+                    activeSec = o.optInt("activeSec", fallback.activeSec),
+                    layerOn = boolArr("layers", 4, fallback.layerOn),
+                    layerVols = intArr("layerVols", 4, fallback.layerVols),
+                    layerNames = strArr("layerNames", fallback.layerNames).let { if (it.size >= 4) it.take(4) else fallback.layerNames },
+                    fxOn = boolArr("fxOn", 6, fallback.fxOn),
+                    fxNames = strArr("fxNames", fallback.fxNames).let { if (it.size >= 6) it.take(6) else fallback.fxNames },
+                    fxVals = intArr("fxVals", 12, fallback.fxVals),
+                    macros = intArr("macros", 8, fallback.macros)
+                )
+            } catch (_: Exception) {
+                fallback
+            }
+        }
+    }
+}
+
+enum class TransportMode {
+    BLUETOOTH_BLE,
+    USB_OR_WIFI_HTTP
+}
+
+data class DiscoveredBleMac(
+    val name: String,
+    val address: String,
+    val rssi: Int
+)

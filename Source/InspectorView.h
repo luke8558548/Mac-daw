@@ -65,10 +65,10 @@ private:
     juce::Rectangle<int> eqThumbBounds;
     juce::Rectangle<int> dynBadgeBounds;
 
-    // Logic Pro MIDI FX + Instrument + Dynamic Audio FX insert slots
+    // Logic Pro MIDI FX + Instrument/Audio Input + Dynamic Audio FX insert slots (up to 5, drag-to-reorder!)
     TabLogicPluginSlots::SlotButton midiFxSlot;
     TabLogicPluginSlots::SlotButton instSlot;
-    std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
+    std::array<TabLogicPluginSlots::SlotButton, 5> fxSlots;
 
     // Track Output Routing (above channel strips)
     TabLogicOutputRow   outputRow;

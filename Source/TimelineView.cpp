@@ -4,6 +4,7 @@
 #include "TrackSends.h"
 #include "AudioTakesAndFades.h"
 #include "FlexWarpEngine.h"
+#include "TrackFreezeEngine.h"
 #include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
 
@@ -47,13 +48,13 @@ TimelineView::TimelineView (te::Edit& editToUse)
     };
     addAndMakeVisible (autoModeBtn);
 
-    flexBtn.setTooltip ("Toggle Flex Time & Warp Markers View (Cmd+F) - Signalsmith Stretch");
+    flexBtn.setTooltip ("Toggle Flex Time & Rhythm on Audio Tracks (Cmd+F) - Signalsmith Stretch");
     flexBtn.onClick = [this] { toggleFlexView(); };
     addAndMakeVisible (flexBtn);
 
-    melodyneBtn.setTooltip ("Open Pitch Editor (Melodyne) at Slot 1 of Selected Track");
+    // Melodyne now lives inside the Editor (Pro Tools / ARA style) rather than cluttering the grid bar!
     melodyneBtn.onClick = [this] { openMelodyneOnSelectedTrack(); };
-    addAndMakeVisible (melodyneBtn);
+    addChildComponent (melodyneBtn);
 
     tempoBtn.setTooltip ("Show Global Tempo Track (G) - Add tempo changes & ramps throughout the song");
     tempoBtn.onClick = [this] { toggleTempoTrack(); };
@@ -1441,6 +1442,72 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, Cl
     return nullptr;
 }
 
+bool TimelineView::reverseClip (te::Clip& clip)
+{
+    if (auto* mc = dynamic_cast<te::MidiClip*> (&clip))
+    {
+        auto& seq = mc->getSequence();
+        const double clipBeats = edit.tempoSequence.toBeats (clip.getPosition().getEnd()).inBeats()
+                                 - edit.tempoSequence.toBeats (clip.getPosition().getStart()).inBeats();
+        if (clipBeats <= 0.01 || seq.getNotes().isEmpty()) return false;
+        struct NoteCopy { int note; double startB; double lenB; int vel; int col; };
+        std::vector<NoteCopy> rev;
+        for (auto* n : seq.getNotes())
+        {
+            const double newStart = juce::jmax (0.0, clipBeats - n->getEndBeat().inBeats());
+            rev.push_back ({ n->getNoteNumber(), newStart, n->getLengthBeats().inBeats(), n->getVelocity(), n->getColour() });
+        }
+        seq.clear (nullptr);
+        for (const auto& r : rev)
+            seq.addNote (r.note, te::BeatPosition::fromBeats (r.startB), te::BeatDuration::fromBeats (r.lenB), r.vel, r.col, nullptr);
+        if (onStatusMessage) onStatusMessage ("Reversed MIDI region '" + clip.getName() + "'");
+        repaint();
+        return true;
+    }
+
+    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (&clip))
+    {
+        const auto srcFile = wc->getCurrentSourceFile();
+        if (! srcFile.existsAsFile()) return false;
+        std::unique_ptr<juce::AudioFormatReader> reader (waveformFormatMgr.createReaderFor (srcFile));
+        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000LL * 600LL)
+            return false;
+
+        const int numCh = juce::jmax (1, static_cast<int> (reader->numChannels));
+        const int numSamp = static_cast<int> (reader->lengthInSamples);
+        juce::AudioBuffer<float> buf (numCh, numSamp);
+        reader->read (&buf, 0, numSamp, 0, true, true);
+        for (int ch = 0; ch < numCh; ++ch)
+            buf.reverse (ch, 0, numSamp);
+
+        auto revDir = srcFile.getParentDirectory();
+        if (! revDir.hasWriteAccess())
+            revDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ProsodyStudio_Reversed");
+        revDir.createDirectory();
+        auto revFile = revDir.getNonexistentChildFile (srcFile.getFileNameWithoutExtension() + "_rev", ".wav", false);
+
+        juce::WavAudioFormat wavFmt;
+        std::unique_ptr<juce::OutputStream> os (revFile.createOutputStream());
+        if (os == nullptr) return false;
+        auto opts = juce::AudioFormatWriterOptions{}
+                        .withSampleRate (reader->sampleRate)
+                        .withNumChannels (numCh)
+                        .withBitsPerSample (32)
+                        .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+        if (auto writer = wavFmt.createWriterFor (os, opts))
+            writer->writeFromAudioSampleBuffer (buf, 0, numSamp);
+        else
+            return false;
+
+        wc->getSourceFileReference().setToFile (revFile, te::SourceFileReference::PathStyle::chooseBest, false);
+        waveformPeaksCache.erase (revFile.getFullPathName());
+        if (onStatusMessage) onStatusMessage ("Reversed Audio region '" + clip.getName() + "'");
+        repaint();
+        return true;
+    }
+    return false;
+}
+
 void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
 {
     selectedClip = &clip;
@@ -1450,10 +1517,11 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
 
     juce::PopupMenu m;
     if (! isWave)
-        m.addItem (1, "Open in Piano Roll");
+        m.addItem (1, "Open in Editor");
     m.addItem (2, clip.isLooping() ? "Disable Region Loop   L" : "Loop Region   L");
     m.addItem (3, "Duplicate Region   Opt+Drag");
     m.addItem (4, "Split at Playhead   Cmd+T");
+    m.addItem (95, isWave ? "Reverse Audio Region" : "Reverse MIDI Region");
 
     if (isWave)
     {
@@ -1560,6 +1628,12 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
         mfm.addSeparator();
         mfm.addItem (89, "Clear MIDI Fades (Restore Velocities)");
         m.addSeparator();
+        juce::PopupMenu mg;
+        mg.addItem (90, "Velocity Gain +20");
+        mg.addItem (91, "Velocity Gain +10");
+        mg.addItem (92, "Velocity Gain -10");
+        mg.addItem (93, "Velocity Gain -20");
+        m.addSubMenu ("MIDI Region Gain (Velocity)", mg);
         m.addSubMenu ("MIDI Fades (Velocity + CC11)", mfm);
     }
 
@@ -1603,6 +1677,21 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 break;
             case 7:
                 safeThis->deleteSelectedClip();
+                break;
+            case 90: case 91: case 92: case 93:
+                if (mc != nullptr)
+                {
+                    static constexpr int kDeltas[4] = { 20, 10, -10, -20 };
+                    const int d = kDeltas[id - 90];
+                    for (auto* n : mc->getSequence().getNotes())
+                        n->setVelocity (juce::jlimit (1, 127, n->getVelocity() + d), nullptr);
+                    if (safeThis->onStatusMessage)
+                        safeThis->onStatusMessage ("Adjusted MIDI region velocity by " + juce::String (d > 0 ? "+" : "") + juce::String (d));
+                    safeThis->repaint();
+                }
+                break;
+            case 95:
+                safeThis->reverseClip (*safeThis->selectedClip);
                 break;
             case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27:
                 if (wc != nullptr)
@@ -1804,8 +1893,15 @@ void TimelineView::paint (juce::Graphics& g)
     g.drawText ("MARKERS", 10, static_cast<int> (markerY), static_cast<int> (kHeaderW) - 42,
                 static_cast<int> (kMarkerH), juce::Justification::centredLeft);
 
-    // Crisp '+' Add Marker button in the Arrangement Marker header
+    // Crisp 'Bar' / 'Free' Snap Toggle + '+' Add Marker button in the Arrangement Marker header
     {
+        const auto snapR = getMarkerSnapBtnBounds();
+        g.setColour (markerSnapToBar ? TabLogicTheme::kMenuActive : juce::Colour (0xff275d73));
+        g.fillRoundedRectangle (snapR, 3.5f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::lcdFont (8.2f));
+        g.drawText (markerSnapToBar ? "Bar" : "Free", snapR.toNearestInt(), juce::Justification::centred);
+
         const auto plusR = getAddMarkerBtnBounds();
         g.setColour (addMarkerBtnHovered ? TabLogicTheme::kForestAccent.brighter (0.15f)
                                          : TabLogicTheme::kForestAccent.darker (0.15f));
@@ -1919,15 +2015,15 @@ void TimelineView::paint (juce::Graphics& g)
                                         || dragMode == DragMode::ResizeMarkerLeft
                                         || dragMode == DragMode::ResizeMarkerRight)
                                        && draggedMarkerIdx == mi);
-            const int displayBar = (isActiveDrag && draggedMarkerPreviewBar >= 1) ? draggedMarkerPreviewBar : mk.bar;
-            const int naturalEnd = ArrangementMarkers::getSectionEndBar (markers, mi, 4);
-            const int displayLen = (isActiveDrag && draggedMarkerPreviewLen >= 1)
-                                       ? draggedMarkerPreviewLen
-                                       : juce::jmax (1, naturalEnd - mk.bar);
-            const int displayEnd = displayBar + displayLen;
+            const double displayBar = (isActiveDrag && draggedMarkerPreviewBar >= 1.0) ? draggedMarkerPreviewBar : mk.getStartBar();
+            const double naturalEnd = ArrangementMarkers::getSectionEndBarExact (markers, mi, 4.0);
+            const double displayLen = (isActiveDrag && draggedMarkerPreviewLen >= 0.25)
+                                          ? draggedMarkerPreviewLen
+                                          : juce::jmax (0.25, naturalEnd - mk.getStartBar());
+            const double displayEnd = displayBar + displayLen;
 
-            const float mx1 = timeToX (static_cast<double> (displayBar - 1) * secPerBar, gridX, gridW);
-            const float mx2 = timeToX (static_cast<double> (displayEnd - 1) * secPerBar, gridX, gridW);
+            const float mx1 = timeToX ((displayBar - 1.0) * secPerBar, gridX, gridW);
+            const float mx2 = timeToX ((displayEnd - 1.0) * secPerBar, gridX, gridW);
             const float blockW = juce::jmax (36.0f, mx2 - mx1);
             if (mx1 + blockW < gridX || mx1 > bounds.getWidth())
                 continue;
@@ -2293,10 +2389,28 @@ void TimelineView::paint (juce::Graphics& g)
             g.drawText (panValTxt, txtX, static_cast<int> (pb.getY()) + 12, txtW, 14, juce::Justification::centredRight);
         }
 
-        // Mini M / S / R buttons + horizontal volume bar
+        // Per-Track Flex Rhythm pill directly on Audio Track headers when Flex mode is enabled!
+        const bool isAudTr = TabLogicPluginSlots::isAudioTrack (*track);
+        if (showFlexView && isAudTr)
+        {
+            bool anyFlexOn = false;
+            for (auto* c : track->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    if (TabLogicFlexWarp::isFlexEnabled (*wc)) { anyFlexOn = true; break; }
+            juce::Rectangle<float> flxR (114.0f, y + 22.0f, 44.0f, 15.0f);
+            g.setColour (anyFlexOn ? juce::Colour (0xff36c9b8).darker (0.35f) : TabLogicTheme::kPanelDark);
+            g.fillRoundedRectangle (flxR, 3.0f);
+            g.setColour (anyFlexOn ? juce::Colour (0xff36c9b8) : TabLogicTheme::kWalnutEdge);
+            g.drawRoundedRectangle (flxR, 3.0f, 0.9f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::lcdFont (8.0f));
+            g.drawText (anyFlexOn ? "FLEX ON" : "FLEX", flxR.toNearestInt(), juce::Justification::centred);
+        }
+
+        // Compact M / S / R / I (Input Monitor) / * (Freeze CPU Saver) + horizontal volume bar
         const float btnY = y + 41.0f;
         const float btnH = 19.0f;
-        const float btnW = 22.0f;
+        const float btnW = 18.0f;
 
         auto drawMiniBtn = [&g] (float bx, float by, float bw, float bh, const char* txt, bool active, juce::Colour onCol)
         {
@@ -2305,22 +2419,26 @@ void TimelineView::paint (juce::Graphics& g)
             g.fillRoundedRectangle (r, 3.0f);
             g.setColour (TabLogicTheme::kCreamText.withAlpha (active ? 0.95f : 0.45f));
             g.drawRoundedRectangle (r, 3.0f, 0.8f);
-            g.setFont (TabLogicTheme::uiFont (9.5f, true));
+            g.setFont (TabLogicTheme::uiFont (9.0f, true));
             g.drawText (txt, r.toNearestInt(), juce::Justification::centred);
         };
 
         bool isArmed = false;
         for (auto* inDev : edit.getAllInputDevices())
             if (inDev->isRecordingEnabled (track->itemID)) { isArmed = true; break; }
+        const bool isMonOn = static_cast<bool> (track->state.getProperty ("inputMonitoring", false));
+        const bool isFrozen = TabLogicTrackFreeze::isTrackFrozen (*track);
 
         drawMiniBtn (10.0f, btnY, btnW, btnH, "M", track->isMuted (false), TabLogicTheme::kAmberTape.darker (0.2f));
-        drawMiniBtn (35.0f, btnY, btnW, btnH, "S", track->isSolo (false),  TabLogicTheme::kPurplePlay);
-        drawMiniBtn (60.0f, btnY, btnW, btnH, "R", isArmed,                TabLogicTheme::kRecordRed);
+        drawMiniBtn (30.0f, btnY, btnW, btnH, "S", track->isSolo (false),  TabLogicTheme::kPurplePlay);
+        drawMiniBtn (50.0f, btnY, btnW, btnH, "R", isArmed,                TabLogicTheme::kRecordRed);
+        drawMiniBtn (70.0f, btnY, btnW, btnH, "I", isMonOn,                juce::Colour (0xffd97b29));
+        drawMiniBtn (90.0f, btnY, btnW, btnH, "*", isFrozen,               juce::Colour (0xff4ea6d8));
 
         // Pro Logic-style Horizontal Track Volume Fader + Sculpted Thumb + Live dB Readout!
-        const float volX = 88.0f;
-        const float dbW  = 42.0f;
-        const float volW = juce::jmax (44.0f, kHeaderW - volX - dbW - 10.0f);
+        const float volX = 112.0f;
+        const float dbW  = 38.0f;
+        const float volW = juce::jmax (38.0f, kHeaderW - volX - dbW - 8.0f);
         juce::Rectangle<float> volTrack (volX, btnY + 5.5f, volW, 8.0f);
 
         // Recessed dark trough
@@ -2954,8 +3072,6 @@ void TimelineView::resized()
     }
     flexBtn.setBounds (bar.removeFromLeft (44));
     bar.removeFromLeft (4);
-    melodyneBtn.setBounds (bar.removeFromLeft (64));
-    bar.removeFromLeft (4);
     tempoBtn.setBounds (bar.removeFromLeft (50));
     bar.removeFromLeft (6);
 
@@ -3097,7 +3213,16 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     const float gridX   = kHeaderW;
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
 
-    // 0. '+' Add Marker button in Arrangement Markers header & '+' Add Tempo button in Tempo Track header
+    // 0. 'Bar'/'Free' Marker Snap toggle + '+' Add Marker button + '+' Add Tempo button
+    if (getMarkerSnapBtnBounds().contains (e.position))
+    {
+        markerSnapToBar = ! markerSnapToBar;
+        if (onStatusMessage)
+            onStatusMessage (markerSnapToBar ? "Arrangement Markers: Snap to Bar lines"
+                                             : "Arrangement Markers: Free positioning enabled");
+        repaint();
+        return;
+    }
     if (getAddMarkerBtnBounds().contains (e.position))
     {
         addMarkerAtPlayhead();
@@ -3180,13 +3305,13 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             if (hitMk < static_cast<int> (markers.size()))
             {
                 const auto& mk = markers[static_cast<size_t> (hitMk)];
-                const int endBar = ArrangementMarkers::getSectionEndBar (markers, hitMk, 4);
+                const double endBar = ArrangementMarkers::getSectionEndBarExact (markers, hitMk, 4.0);
                 draggedMarkerIdx = hitMk;
-                draggedMarkerOrigBar = mk.bar;
-                draggedMarkerOrigLen = juce::jmax (1, endBar - mk.bar);
-                draggedMarkerPreviewBar = mk.bar;
+                draggedMarkerOrigBar = mk.getStartBar();
+                draggedMarkerOrigLen = juce::jmax (0.25, endBar - mk.getStartBar());
+                draggedMarkerPreviewBar = draggedMarkerOrigBar;
                 draggedMarkerPreviewLen = draggedMarkerOrigLen;
-                draggedMarkerClickOffsetBars = clickBarFloat - static_cast<double> (mk.bar);
+                draggedMarkerClickOffsetBars = clickBarFloat - mk.getStartBar();
                 markerHasDragged = false;
 
                 if (mkZone == MarkerHitZone::RightEdge)
@@ -3201,7 +3326,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 {
                     dragMode = DragMode::MoveMarker;
                     edit.getTransport().setPosition (
-                        te::TimePosition::fromSeconds (static_cast<double> (mk.bar - 1) * secPerBar));
+                        te::TimePosition::fromSeconds ((mk.getStartBar() - 1.0) * secPerBar));
                 }
             }
             repaint();
@@ -3308,23 +3433,42 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 return;
             }
 
+            // Per-Track Flex Toggle pill click on Audio Tracks when Flex view is ON!
+            if (showFlexView && TabLogicPluginSlots::isAudioTrack (*track)
+                && localY >= 20.0f && localY <= 38.0f && e.position.x >= 112.0f && e.position.x <= 160.0f)
+            {
+                bool anyOn = false;
+                for (auto* c : track->getClips())
+                    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                        if (TabLogicFlexWarp::isFlexEnabled (*wc)) { anyOn = true; break; }
+                const bool next = ! anyOn;
+                for (auto* c : track->getClips())
+                    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                        TabLogicFlexWarp::enableFlex (*wc, next);
+                if (onStatusMessage)
+                    onStatusMessage (next ? ("Enabled Flex Rhythm on '" + track->getName() + "'")
+                                          : ("Disabled Flex Rhythm on '" + track->getName() + "'"));
+                repaint();
+                return;
+            }
+
             if (localY >= 38.0f && localY <= 64.0f)
             {
-                if (e.position.x >= 10.0f && e.position.x <= 32.0f)
+                if (e.position.x >= 10.0f && e.position.x <= 28.0f)
                 {
                     track->setMute (! track->isMuted (false));
                     if (onMixChanged) onMixChanged();
                     repaint();
                     return;
                 }
-                if (e.position.x >= 35.0f && e.position.x <= 57.0f)
+                if (e.position.x >= 30.0f && e.position.x <= 48.0f)
                 {
                     track->setSolo (! track->isSolo (false));
                     if (onMixChanged) onMixChanged();
                     repaint();
                     return;
                 }
-                if (e.position.x >= 60.0f && e.position.x <= 82.0f)
+                if (e.position.x >= 50.0f && e.position.x <= 68.0f)
                 {
                     const bool armed = TabLogicAudioRecording::isTrackArmed (edit, *track);
                     TabLogicAudioRecording::setTrackArmed (edit, *track, ! armed);
@@ -3332,8 +3476,30 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                     repaint();
                     return;
                 }
-                const float volX = 88.0f;
-                const float volW = juce::jmax (44.0f, kHeaderW - volX - 52.0f);
+                if (e.position.x >= 70.0f && e.position.x <= 88.0f)
+                {
+                    const bool nextMon = ! static_cast<bool> (track->state.getProperty ("inputMonitoring", false));
+                    track->state.setProperty ("inputMonitoring", nextMon, nullptr);
+                    if (auto* ctx = edit.getCurrentPlaybackContext())
+                        for (auto* inInst : ctx->getAllInputs())
+                            if (inInst->getTargets().contains (track->itemID))
+                                inInst->getInputDevice().setMonitorMode (nextMon ? te::InputDevice::MonitorMode::on
+                                                                                 : te::InputDevice::MonitorMode::automatic);
+                    if (onMixChanged) onMixChanged();
+                    repaint();
+                    return;
+                }
+                if (e.position.x >= 90.0f && e.position.x <= 108.0f)
+                {
+                    juce::String fmsg;
+                    TabLogicTrackFreeze::freezeTrack (edit, *track, &fmsg);
+                    if (onMixChanged) onMixChanged();
+                    if (onStatusMessage && fmsg.isNotEmpty()) onStatusMessage (fmsg);
+                    repaint();
+                    return;
+                }
+                const float volX = 112.0f;
+                const float volW = juce::jmax (38.0f, kHeaderW - volX - 46.0f);
                 if (e.position.x >= volX - 4.0f && e.position.x <= volX + volW + 6.0f)
                 {
                     dragMode = DragMode::HeaderVolume;
@@ -3632,8 +3798,9 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     {
         const double secPerBar = secPerBeat * 4.0;
         const double curBarFloat = (xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0;
-        const int targetBar = juce::jmax (1, static_cast<int> (std::round (curBarFloat - draggedMarkerClickOffsetBars)));
-        if (targetBar != draggedMarkerPreviewBar)
+        const double rawTarget = juce::jmax (1.0, curBarFloat - draggedMarkerClickOffsetBars);
+        const double targetBar = markerSnapToBar ? std::round (rawTarget) : (std::round (rawTarget * 16.0) / 16.0);
+        if (std::abs (targetBar - draggedMarkerPreviewBar) > 0.005)
         {
             markerHasDragged = true;
             draggedMarkerPreviewBar = targetBar;
@@ -3644,13 +3811,14 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     {
         const double secPerBar = secPerBeat * 4.0;
         const auto markers = ArrangementMarkers::loadFromEdit (edit);
-        int maxLen = 128;
+        double maxLen = 128.0;
         if (draggedMarkerIdx + 1 < static_cast<int> (markers.size()))
-            maxLen = juce::jmax (1, markers[static_cast<size_t> (draggedMarkerIdx + 1)].bar - draggedMarkerOrigBar);
-        const int targetEndBar = juce::jmax (draggedMarkerOrigBar + 1,
-                                             static_cast<int> (std::round ((xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0)));
-        const int newLen = juce::jlimit (1, maxLen, targetEndBar - draggedMarkerOrigBar);
-        if (newLen != draggedMarkerPreviewLen)
+            maxLen = juce::jmax (0.25, markers[static_cast<size_t> (draggedMarkerIdx + 1)].getStartBar() - draggedMarkerOrigBar);
+        const double rawEnd = (xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0;
+        const double targetEndBar = markerSnapToBar ? juce::jmax (draggedMarkerOrigBar + 1.0, std::round (rawEnd))
+                                                    : juce::jmax (draggedMarkerOrigBar + 0.25, std::round (rawEnd * 16.0) / 16.0);
+        const double newLen = juce::jlimit (markerSnapToBar ? 1.0 : 0.25, maxLen, targetEndBar - draggedMarkerOrigBar);
+        if (std::abs (newLen - draggedMarkerPreviewLen) > 0.005)
         {
             markerHasDragged = true;
             draggedMarkerPreviewLen = newLen;
@@ -3661,17 +3829,19 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     {
         const double secPerBar = secPerBeat * 4.0;
         const auto markers = ArrangementMarkers::loadFromEdit (edit);
-        const int origEndBar = draggedMarkerOrigBar + draggedMarkerOrigLen;
-        const int minBar = (draggedMarkerIdx > 0)
-                               ? ArrangementMarkers::getSectionEndBar (markers, draggedMarkerIdx - 1, 1)
-                               : 1;
-        const int targetStart = juce::jlimit (minBar, juce::jmax (minBar, origEndBar - 1),
-                                              static_cast<int> (std::round ((xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0)));
-        if (targetStart != draggedMarkerPreviewBar)
+        const double origEndBar = draggedMarkerOrigBar + draggedMarkerOrigLen;
+        const double minBar = (draggedMarkerIdx > 0)
+                                  ? ArrangementMarkers::getSectionEndBarExact (markers, draggedMarkerIdx - 1, 1.0)
+                                  : 1.0;
+        const double rawStart = (xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0;
+        const double snapped = markerSnapToBar ? std::round (rawStart) : (std::round (rawStart * 16.0) / 16.0);
+        const double minStep = markerSnapToBar ? 1.0 : 0.25;
+        const double targetStart = juce::jlimit (minBar, juce::jmax (minBar, origEndBar - minStep), snapped);
+        if (std::abs (targetStart - draggedMarkerPreviewBar) > 0.005)
         {
             markerHasDragged = true;
             draggedMarkerPreviewBar = targetStart;
-            draggedMarkerPreviewLen = juce::jmax (1, origEndBar - targetStart);
+            draggedMarkerPreviewLen = juce::jmax (minStep, origEndBar - targetStart);
             repaint();
         }
     }
@@ -3740,8 +3910,8 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         auto tracks = TrackSendsState::getMusicalTracks (edit);
         if (draggedTrackIdx < tracks.size())
         {
-            const float volX = 88.0f;
-            const float volW = juce::jmax (44.0f, kHeaderW - volX - 52.0f);
+            const float volX = 112.0f;
+            const float volW = juce::jmax (38.0f, kHeaderW - volX - 46.0f);
             const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - volX) / volW);
             if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
                 vp->setVolumeDb (-60.0f + norm * 66.0f);
@@ -3832,16 +4002,16 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
     {
         if (markerHasDragged)
         {
-            if (dragMode == DragMode::MoveMarker && draggedMarkerPreviewBar >= 1)
-                selectedMarkerIdx = ArrangementMarkers::moveMarkerToBar (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
-            else if (dragMode == DragMode::ResizeMarkerRight && draggedMarkerPreviewLen >= 1)
-                ArrangementMarkers::resizeMarkerLength (edit, draggedMarkerIdx, draggedMarkerPreviewLen);
-            else if (dragMode == DragMode::ResizeMarkerLeft && draggedMarkerPreviewBar >= 1)
-                selectedMarkerIdx = ArrangementMarkers::trimMarkerStart (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
+            if (dragMode == DragMode::MoveMarker && draggedMarkerPreviewBar >= 1.0)
+                selectedMarkerIdx = ArrangementMarkers::moveMarkerExact (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
+            else if (dragMode == DragMode::ResizeMarkerRight && draggedMarkerPreviewLen >= 0.25)
+                ArrangementMarkers::resizeMarkerLengthExact (edit, draggedMarkerIdx, draggedMarkerPreviewLen);
+            else if (dragMode == DragMode::ResizeMarkerLeft && draggedMarkerPreviewBar >= 1.0)
+                selectedMarkerIdx = ArrangementMarkers::trimMarkerStartExact (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
         }
         draggedMarkerIdx = -1;
-        draggedMarkerPreviewBar = -1;
-        draggedMarkerPreviewLen = -1;
+        draggedMarkerPreviewBar = -1.0;
+        draggedMarkerPreviewLen = -1.0;
         markerHasDragged = false;
     }
 

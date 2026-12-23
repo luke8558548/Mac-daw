@@ -25,7 +25,7 @@ namespace te = tracktion;
  */
 namespace TabLogicPluginSlots
 {
-    enum class SlotKind { MidiFx, Instrument, AudioFx };
+    enum class SlotKind { MidiFx, Instrument, AudioInput, AudioFx };
 
     struct SlotButton : public juce::Component
     {
@@ -34,10 +34,14 @@ namespace TabLogicPluginSlots
         bool hasPlugin = false;
         bool isBypassed = false;
         bool isHovered = false;
+        int  dragDeltaSteps = 0;
+        int  dragStartY = 0;
+        bool didDragReorder = false;
 
         std::function<void ()> onOpenGui;
         std::function<void ()> onToggleBypass;
         std::function<void ()> onOpenMenu;
+        std::function<void (int deltaSteps)> onReorderDelta;
 
         void setSlotState (const juce::String& text, bool occupied, bool bypassed)
         {
@@ -51,7 +55,43 @@ namespace TabLogicPluginSlots
         {
             auto b = getLocalBounds().toFloat().reduced (0.5f);
             const bool isInst = (kind == SlotKind::Instrument);
+            const bool isAudIn = (kind == SlotKind::AudioInput);
             const juce::Colour instAccent (0xffb56ef5); // Luminous orchid-violet for flagship Instrument slot!
+
+            if (isAudIn)
+            {
+                const juce::Colour inAccent (0xff36c9b8);
+                juce::Colour topCol = hasPlugin ? juce::Colour (0xff1d5c5c) : juce::Colour (0xff1b3333);
+                juce::Colour botCol = hasPlugin ? juce::Colour (0xff133d40) : juce::Colour (0xff142424);
+                if (isHovered) { topCol = topCol.brighter (0.14f); botCol = botCol.brighter (0.10f); }
+                juce::ColourGradient ig (topCol, b.getX(), b.getY(), botCol, b.getX(), b.getBottom(), false);
+                g.setGradientFill (ig);
+                g.fillRoundedRectangle (b, 4.5f);
+                g.setColour (inAccent);
+                g.fillRoundedRectangle (b.getX() + 1.0f, b.getY() + 2.0f, 3.0f, b.getHeight() - 4.0f, 1.5f);
+
+                auto textArea = getLocalBounds().reduced (6, 0);
+                textArea.removeFromLeft (4);
+                // Crisp audio-input circle/jack glyph
+                const float jx = static_cast<float> (textArea.getX()) + 4.0f;
+                const float jy = b.getCentreY();
+                g.setColour (inAccent.brighter (0.2f));
+                g.drawEllipse (jx - 4.0f, jy - 4.0f, 8.0f, 8.0f, 1.4f);
+                if (hasPlugin) g.fillEllipse (jx - 1.8f, jy - 1.8f, 3.6f, 3.6f);
+                textArea.removeFromLeft (12);
+
+                auto arrowArea = textArea.removeFromRight (14);
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.96f : 0.65f));
+                g.setFont (TabLogicTheme::uiFont (8.2f, true));
+                g.drawText ("v", arrowArea, juce::Justification::centred);
+
+                g.setColour (TabLogicTheme::kCreamText);
+                g.setFont (TabLogicTheme::uiFont (9.8f, true));
+                g.drawText (labelText, textArea, juce::Justification::centredLeft, true);
+                g.setColour (inAccent.withAlpha (hasPlugin ? 0.80f : 0.45f));
+                g.drawRoundedRectangle (b, 4.5f, 1.0f);
+                return;
+            }
 
             if (isInst)
             {
@@ -174,15 +214,62 @@ namespace TabLogicPluginSlots
             g.setColour (hasPlugin ? TabLogicTheme::kWalnutRail.withAlpha (0.78f)
                                    : TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
             g.drawRoundedRectangle (b, 4.0f, 0.9f);
+
+            // Drag-to-reorder visual indicator on Audio FX slots!
+            if (didDragReorder && dragDeltaSteps != 0)
+            {
+                g.setColour (TabLogicTheme::kAmberTape);
+                const float lineY = (dragDeltaSteps < 0) ? (b.getY() + 1.0f) : (b.getBottom() - 1.0f);
+                g.fillRect (b.getX() + 2.0f, lineY - 1.0f, b.getWidth() - 4.0f, 2.5f);
+            }
         }
 
         void mouseEnter (const juce::MouseEvent&) override { isHovered = true; repaint(); }
         void mouseExit  (const juce::MouseEvent&) override { isHovered = false; repaint(); }
 
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            dragStartY = e.y;
+            dragDeltaSteps = 0;
+            didDragReorder = false;
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (kind == SlotKind::AudioFx && hasPlugin && onReorderDelta != nullptr)
+            {
+                const int dy = e.y - dragStartY;
+                if (std::abs (dy) >= 12)
+                {
+                    didDragReorder = true;
+                    dragDeltaSteps = (dy < 0) ? -1 : 1;
+                    repaint();
+                }
+            }
+        }
+
         void mouseUp (const juce::MouseEvent& e) override
         {
+            if (didDragReorder && dragDeltaSteps != 0 && onReorderDelta != nullptr)
+            {
+                const int steps = dragDeltaSteps;
+                didDragReorder = false;
+                dragDeltaSteps = 0;
+                repaint();
+                onReorderDelta (steps);
+                return;
+            }
+            didDragReorder = false;
+            dragDeltaSteps = 0;
+
             if (! getLocalBounds().contains (e.getPosition()))
                 return;
+
+            if (kind == SlotKind::AudioInput)
+            {
+                if (onOpenMenu) onOpenMenu();
+                return;
+            }
 
             if (! hasPlugin)
             {
@@ -1308,6 +1395,131 @@ namespace TabLogicPluginSlots
         auto anchor = targetButton != nullptr ? targetButton->getScreenBounds()
                                               : juce::Rectangle<int> (200, 200, 40, 24);
         juce::CallOutBox::launchAsynchronously (std::move (content), anchor, nullptr);
+    }
+
+    /** Returns true when this track is an Audio track (rather than Software Instrument / MIDI). */
+    inline bool isAudioTrack (te::AudioTrack& track)
+    {
+        if (track.state.getProperty ("trackKind").toString().equalsIgnoreCase ("audio"))
+            return true;
+        if (track.state.getProperty ("trackKind").toString().equalsIgnoreCase ("software")
+            || track.state.getProperty ("trackKind").toString().equalsIgnoreCase ("midi"))
+            return false;
+        if (getTrackInstrument (track) != nullptr)
+            return false;
+        bool hasWave = false, hasMidi = false;
+        for (auto* c : track.getClips())
+        {
+            if (dynamic_cast<te::WaveAudioClip*> (c) != nullptr) hasWave = true;
+            if (dynamic_cast<te::MidiClip*> (c) != nullptr)      hasMidi = true;
+        }
+        if (hasWave && ! hasMidi) return true;
+        const auto nm = track.getName().toLowerCase();
+        return nm.contains ("vocal") || nm.contains ("vox") || nm.contains ("guitar")
+               || nm.contains ("audio") || nm.contains ("mic");
+    }
+
+    /** Returns the active hardware audio input label assigned to this track (e.g. "In 1", "No Input"). */
+    inline juce::String getTrackAudioInputLabel (te::Edit& edit, te::AudioTrack& track)
+    {
+        if (auto* ctx = edit.getCurrentPlaybackContext())
+        {
+            for (auto* inInst : ctx->getAllInputs())
+                if (inInst->getInputDevice().getDeviceType() == te::InputDevice::waveDevice && inInst->getTargets().contains (track.itemID))
+                    return "In: " + inInst->getInputDevice().getName();
+        }
+        const auto saved = track.state.getProperty ("audioInputName").toString();
+        return saved.isNotEmpty() ? ("In: " + saved) : "Input: None";
+    }
+
+    /** Shows Logic-style hardware Audio Input selector menu on an Audio track's Input slot! */
+    inline void showAudioInputMenu (juce::Component* anchor,
+                                    te::Edit& edit,
+                                    te::AudioTrack& track,
+                                    std::function<void ()> onChanged)
+    {
+        edit.getTransport().ensureContextAllocated();
+        juce::PopupMenu m;
+        m.addSectionHeader ("AUDIO INPUT SOURCE");
+
+        juce::Array<te::InputDeviceInstance*> waveInputs;
+        te::InputDeviceInstance* currentIn = nullptr;
+        if (auto* ctx = edit.getCurrentPlaybackContext())
+        {
+            for (auto* inInst : ctx->getAllInputs())
+            {
+                if (inInst->getInputDevice().getDeviceType() == te::InputDevice::waveDevice)
+                {
+                    waveInputs.add (inInst);
+                    if (inInst->getTargets().contains (track.itemID))
+                        currentIn = inInst;
+                }
+            }
+        }
+
+        m.addItem (1, "No Input", true, currentIn == nullptr);
+        m.addSeparator();
+        for (int i = 0; i < waveInputs.size(); ++i)
+        {
+            auto* inInst = waveInputs[i];
+            m.addItem (10 + i, inInst->getInputDevice().getName(), true, inInst == currentIn);
+        }
+        if (waveInputs.isEmpty())
+            m.addItem (999, "No Audio Inputs Enabled (Check Audio Settings)", false);
+
+        auto safeTrack = te::AudioTrack::Ptr (&track);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
+                         [&edit, safeTrack, onChanged] (int id)
+        {
+            if (safeTrack == nullptr || id <= 0) return;
+            if (auto* ctx = edit.getCurrentPlaybackContext())
+            {
+                // Clear previous wave input targets for this track
+                juce::Array<te::InputDeviceInstance*> waveIns;
+                for (auto* inInst : ctx->getAllInputs())
+                {
+                    if (inInst->getInputDevice().getDeviceType() == te::InputDevice::waveDevice)
+                    {
+                        waveIns.add (inInst);
+                        if (inInst->getTargets().contains (safeTrack->itemID))
+                            (void) inInst->removeTarget (safeTrack->itemID, &edit.getUndoManager());
+                    }
+                }
+                if (id == 1)
+                {
+                    safeTrack->state.removeProperty ("audioInputName", nullptr);
+                }
+                else if (id >= 10 && (id - 10) < waveIns.size())
+                {
+                    auto* chosen = waveIns[id - 10];
+                    (void) chosen->setTarget (safeTrack->itemID, true, &edit.getUndoManager(), 0);
+                    safeTrack->state.setProperty ("audioInputName", chosen->getInputDevice().getName(), nullptr);
+                }
+            }
+            if (onChanged) onChanged();
+        });
+    }
+
+    /** Reorders an Audio FX plugin up (-1) or down (+1) in the channel strip, never touching the Instrument! */
+    inline bool reorderTrackAudioFx (te::Edit& edit, te::AudioTrack& track, int fxSlotIdx, int deltaSteps)
+    {
+        auto fxs = getTrackAudioFx (track);
+        if (fxSlotIdx < 0 || fxSlotIdx >= fxs.size())
+            return false;
+        const int targetSlot = juce::jlimit (0, fxs.size() - 1, fxSlotIdx + deltaSteps);
+        if (targetSlot == fxSlotIdx)
+            return false;
+
+        auto* srcPlug = fxs[fxSlotIdx];
+        auto* dstPlug = fxs[targetSlot];
+        const int srcListIdx = track.pluginList.indexOf (srcPlug);
+        const int dstListIdx = track.pluginList.indexOf (dstPlug);
+        if (srcListIdx < 0 || dstListIdx < 0)
+            return false;
+
+        track.pluginList.state.moveChild (srcListIdx, dstListIdx, &edit.getUndoManager());
+        edit.restartPlayback();
+        return true;
     }
 
     /** Launches the Search Plug-ins popover targeting Stereo Out (Master Bus Audio FX)! */

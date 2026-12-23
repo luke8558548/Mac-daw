@@ -26,6 +26,7 @@ namespace te = tracktion;
 class MainComponent : public juce::Component,
                       public juce::MenuBarModel,
                       private juce::AudioIODeviceCallback,
+                      private juce::MidiInputCallback,
                       private juce::Timer
 {
 public:
@@ -84,7 +85,7 @@ private:
     /** Crisp vector icon button for Logic Pro–grade Control Bar & Transport. */
     struct StudioIconButton : public juce::Button
     {
-        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, MidiDin, AiSparkle, Rewind, Play, Record, Cycle, CountIn, Metronome };
+        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, MidiDin, AiSparkle, Rewind, Play, Record, CaptureMidi, Cycle, CountIn, Metronome };
 
         Icon icon;
         juce::Colour activeColour = TabLogicTheme::kMenuActive;
@@ -247,6 +248,16 @@ private:
                     g.fillPath (arr);
                     break;
                 }
+                case Icon::CaptureMidi:
+                {
+                    // Iconic Logic Pro Capture MIDI symbol (pulsing ring + center dot inside brackets!)
+                    const auto col = active ? TabLogicTheme::kAmberTape : fg;
+                    g.setColour (col);
+                    g.drawEllipse (cx - 5.5f, cy - 5.5f, 11.0f, 11.0f, 1.4f);
+                    g.setColour (active ? TabLogicTheme::kRecordRed.brighter (0.15f) : col);
+                    g.fillEllipse (cx - 2.3f, cy - 2.3f, 4.6f, 4.6f);
+                    break;
+                }
                 case Icon::Metronome:
                 {
                     g.setColour (fg);
@@ -305,6 +316,8 @@ private:
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
 
+    void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
+    void openDetachedMixerWindow();
     void timerCallback() override;
     void routeMidiInputsToSelectedTrack();
     void releaseAllMusicalTypingNotes();
@@ -340,19 +353,20 @@ private:
 
     // Flagship Vector Control Bar (Logic Pro segmented trays!)
     StudioIconButton inspToggleBtn  { "Inspector (I)",             StudioIconButton::Icon::Inspector,     TabLogicTheme::kMenuActive };
-    StudioIconButton editToggleBtn  { "Piano Roll (E)",            StudioIconButton::Icon::PianoRoll,     TabLogicTheme::kMenuActive };
+    StudioIconButton editToggleBtn  { "Editor (E)",                StudioIconButton::Icon::PianoRoll,     TabLogicTheme::kMenuActive };
     StudioIconButton smartToggleBtn { "Smart Controls (B)",        StudioIconButton::Icon::SmartControls, TabLogicTheme::kMenuActive };
     StudioIconButton mixToggleBtn   { "Mixer Console (X)",         StudioIconButton::Icon::Mixer,         TabLogicTheme::kMenuActive };
     StudioIconButton playToggleBtn  { "MIDI Keys, Pedals & Learn", StudioIconButton::Icon::MidiDin,       TabLogicTheme::kPlaySurfaceBdr };
     StudioIconButton aiToggleBtn    { "AI Studio & Ozone 12 Master", StudioIconButton::Icon::AiSparkle,   juce::Colour (0xff275d73) };
 
-    // Center Hardware Transport + 3-Zone Studio LCD (Logic Pro exact order: Rew | Play | Rec | Cycle | 1234 Count-In | Click)
-    StudioIconButton rewindBtn  { "Return to Bar 1 (Return)",                      StudioIconButton::Icon::Rewind,    TabLogicTheme::kMenuActive };
-    StudioIconButton playBtn    { "Play / Stop (Space)",                           StudioIconButton::Icon::Play,      TabLogicTheme::kPlayBtnTop };
-    StudioIconButton recBtn     { "Record (R)",                                    StudioIconButton::Icon::Record,    TabLogicTheme::kRecordRed };
-    StudioIconButton cycleBtn   { "Cycle / Loop (C)",                              StudioIconButton::Icon::Cycle,     TabLogicTheme::kAmberTape };
-    StudioIconButton countInBtn { "Count-In 1234 (Shift+K, right-click for bars)", StudioIconButton::Icon::CountIn,   TabLogicTheme::kPlaySurfaceBdr };
-    StudioIconButton clickBtn   { "Metronome Click (K) - Right-click for Click Settings", StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
+    // Center Hardware Transport + 3-Zone Studio LCD (Rew | Play | Rec | Capture MIDI | Cycle | 1234 | Click)
+    StudioIconButton rewindBtn      { "Return to Bar 1 (Return)",                      StudioIconButton::Icon::Rewind,      TabLogicTheme::kMenuActive };
+    StudioIconButton playBtn        { "Play / Stop (Space)",                           StudioIconButton::Icon::Play,        TabLogicTheme::kPlayBtnTop };
+    StudioIconButton recBtn         { "Record (R)",                                    StudioIconButton::Icon::Record,      TabLogicTheme::kRecordRed };
+    StudioIconButton captureMidiBtn { "Capture Recent MIDI (Shift+R) - Always Listening!", StudioIconButton::Icon::CaptureMidi, TabLogicTheme::kAmberTape.darker (0.25f) };
+    StudioIconButton cycleBtn       { "Cycle / Loop (C)",                              StudioIconButton::Icon::Cycle,       TabLogicTheme::kAmberTape };
+    StudioIconButton countInBtn     { "Count-In 1234 (Shift+K, right-click for bars)", StudioIconButton::Icon::CountIn,     TabLogicTheme::kPlaySurfaceBdr };
+    StudioIconButton clickBtn       { "Metronome Click (K) - Right-click for Click Settings", StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
     juce::Rectangle<int> leftTrayBounds, transportTrayBounds, lcdBounds;
     te::Edit::CountIn preferredCountIn = te::Edit::CountIn::oneBar;
 
@@ -383,16 +397,19 @@ private:
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;
 
-    // Musical Typing & Capture Recording state (Logic Pro Cmd+K & Shift+R)
+    // Musical Typing & Always-On Hardware Capture Recording state (Logic Pro Cmd+K & Shift+R)
     struct CapturedMidiNote { int note; int velocity; double timeSec; };
     bool musicalTypingEnabled = false;
     int  musicalTypingOctave = 4; // C4 = MIDI 60
     int  musicalTypingVelocity = 104;
     std::set<int> heldTypingNotes;
     std::vector<CapturedMidiNote> recentLiveNotes;
+    juce::SpinLock hwCaptureLock;
+    std::vector<CapturedMidiNote> hwCapturePending;
     te::MPESourceID typingMidiSourceId = te::createUniqueMPESourceID();
     juce::String selectedMidiInputName = "All MIDI Ins";
     std::unique_ptr<MusicalTypingWindow> musicalTypingWindow;
+    std::unique_ptr<juce::DocumentWindow> detachedMixerWindow;
 
     // Logic Pro LCD drag-tempo / drag-playhead / inline BPM edit state
     enum class LcdDragMode { None, DragBpm, DragPlayhead };

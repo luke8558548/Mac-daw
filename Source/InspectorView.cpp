@@ -81,32 +81,49 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (midiFxSlot);
 
-    // Purple Instrument slot
+    // Purple Instrument slot OR Teal Audio Input slot (automatically adapts to Track Type!)
     instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
     instSlot.onOpenGui = [this]
     {
         if (auto* t = getSelectedTrack())
+        {
+            if (TabLogicPluginSlots::isAudioTrack (*t))
+            {
+                if (instSlot.onOpenMenu) instSlot.onOpenMenu();
+                return;
+            }
             if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
             {
                 inst->showWindowExplicitly();
                 if (inst->windowState != nullptr && inst->windowState->pluginWindow != nullptr)
                     inst->windowState->pluginWindow->toFront (true);
             }
+        }
     };
     instSlot.onToggleBypass = [this]
     {
         if (auto* t = getSelectedTrack())
-            if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
-            {
-                inst->setEnabled (! inst->isEnabled());
-                refreshFromEdit();
-                if (onMixChanged) onMixChanged();
-            }
+            if (! TabLogicPluginSlots::isAudioTrack (*t))
+                if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
+                {
+                    inst->setEnabled (! inst->isEnabled());
+                    refreshFromEdit();
+                    if (onMixChanged) onMixChanged();
+                }
     };
     instSlot.onOpenMenu = [this]
     {
         if (auto* t = getSelectedTrack())
         {
+            if (TabLogicPluginSlots::isAudioTrack (*t))
+            {
+                TabLogicPluginSlots::showAudioInputMenu (&instSlot, edit, *t, [this]
+                {
+                    refreshFromEdit();
+                    if (onMixChanged) onMixChanged();
+                });
+                return;
+            }
             TabLogicPluginSlots::showPluginSlotMenu (
                 &instSlot, edit, *t, TabLogicPluginSlots::SlotKind::Instrument,
                 TabLogicPluginSlots::getTrackInstrument (*t),
@@ -116,8 +133,8 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (instSlot);
 
-    // 3 Dynamic Audio FX slots (shows filled + 1 empty slot like Logic Pro!)
-    for (int s = 0; s < 3; ++s)
+    // 5 Dynamic Audio FX slots with direct vertical Drag-to-Reorder (Instrument locked at top!)
+    for (int s = 0; s < 5; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
         slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
@@ -146,6 +163,15 @@ InspectorView::InspectorView (te::Edit& editToUse)
                     if (onMixChanged) onMixChanged();
                 }
             }
+        };
+        slot.onReorderDelta = [this, s] (int delta)
+        {
+            if (auto* t = getSelectedTrack())
+                if (TabLogicPluginSlots::reorderTrackAudioFx (edit, *t, s, delta))
+                {
+                    refreshFromEdit();
+                    if (onMixChanged) onMixChanged();
+                }
         };
         slot.onOpenMenu = [this, s, &slot]
         {
@@ -671,6 +697,9 @@ void InspectorView::setFocusedAuxBus (int busIndex)
 void InspectorView::setSelectedTrackIndex (int idx)
 {
     selectedTrackIdx = juce::jmax (0, idx);
+    // Clicking any track immediately shows Stereo Out on the right strip;
+    // Aux Bus only opens when you explicitly click a Bus send knob!
+    focusedAuxBusIdx = -1;
     refreshFromEdit();
 }
 
@@ -734,14 +763,24 @@ void InspectorView::refreshFromEdit()
         else
             midiFxSlot.setSlotState ("+ MIDI FX", false, false);
 
-        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
-            instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
+        if (TabLogicPluginSlots::isAudioTrack (*t))
+        {
+            instSlot.kind = TabLogicPluginSlots::SlotKind::AudioInput;
+            const auto inLbl = TabLogicPluginSlots::getTrackAudioInputLabel (edit, *t);
+            instSlot.setSlotState (inLbl, ! inLbl.contains ("None"), false);
+        }
         else
-            instSlot.setSlotState ("+ Instrument", false, false);
+        {
+            instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
+            if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
+                instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
+            else
+                instSlot.setSlotState ("+ Instrument", false, false);
+        }
 
         auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
-        visibleFxSlots = juce::jlimit (1, 3, fxs.size() + 1);
-        for (int s = 0; s < 3; ++s)
+        visibleFxSlots = juce::jlimit (1, 5, fxs.size() + 1);
+        for (int s = 0; s < 5; ++s)
         {
             auto& slot = fxSlots[static_cast<size_t> (s)];
             if (s < fxs.size())
@@ -932,8 +971,8 @@ void InspectorView::resized()
     instSlot.setBounds (a.removeFromTop (24));
     a.removeFromTop (2);
 
-    // Logic Pro Dynamic FX Expansion: only show filled FX + 1 empty slot so Faders stay HUGE!
-    for (int s = 0; s < 3; ++s)
+    // Logic Pro Dynamic FX Expansion: show filled FX + 1 empty slot (up to 5, drag-to-reorder!)
+    for (int s = 0; s < 5; ++s)
     {
         const bool show = (s < visibleFxSlots);
         fxSlots[static_cast<size_t> (s)].setVisible (show);
@@ -944,20 +983,22 @@ void InspectorView::resized()
         }
     }
 
-    // Output routing pill (Bus Send Knobs now live creatively BELOW the Pan Wheel!)
+    // Output routing pill (Bus Send Knobs live right below Pan!)
     a.removeFromTop (4);
     outputRow.setBounds (a.removeFromTop (17));
 
     a.removeFromTop (6);
 
-    // Tall, generous Dual Channel Strips (Selected Track + Stereo Out)
-    auto leftStrip = a.removeFromLeft (a.getWidth() / 2 + 6);
+    // Dual Channel Strips: when inspecting an Aux Bus on the right, make the Bus strip slightly narrower!
+    const bool showingAux = (getFocusedAuxTrack() != nullptr);
+    const int leftW = showingAux ? (a.getWidth() * 55 / 100) : (a.getWidth() / 2 + 6);
+    auto leftStrip = a.removeFromLeft (leftW);
     a.removeFromLeft (8);
     auto rightStrip = a;
 
     trackStripTitle.setBounds (leftStrip.removeFromTop (14));
     leftStrip.removeFromTop (3);
-    busKnobBank.setBounds (leftStrip.removeFromTop (42));
+    busKnobBank.setBounds (leftStrip.removeFromTop (busKnobBank.getPreferredHeight()));
     leftStrip.removeFromTop (4);
 
     auto msrRow = leftStrip.removeFromBottom (21);
@@ -982,7 +1023,6 @@ void InspectorView::resized()
     trackFader.setBounds (leftStrip);
 
     rightStripBounds = rightStrip;
-    const bool showingAux = (getFocusedAuxTrack() != nullptr);
 
     if (showingAux)
     {

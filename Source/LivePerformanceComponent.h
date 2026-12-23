@@ -4,7 +4,9 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include "TabLogicLookAndFeel.h"
 #include "LiveControllerRouter.h"
+#include "LiveBluetoothRemote.h"
 #include "LiveKeysEngine.h"
+#include "MixerView.h"
 #include "ArrangementMarkers.h"
 #include "TrackSends.h"
 #include "PluginSlotMenu.h"
@@ -551,6 +553,15 @@ class LivePerformanceComponent : public juce::Component,
                                  private juce::Timer
 {
 public:
+    struct SongPatch
+    {
+        juce::String name;
+        LiveSceneSnapshot sceneA;
+        LiveSceneSnapshot sceneB;
+        int sceneMode = 0; // 0=A, 1=B, 2=Both A+B
+        int droneKey = 7;
+    };
+
     struct SetlistSong
     {
         juce::File packageDir;
@@ -559,6 +570,8 @@ public:
         juce::String key = "G major";
         int sectionCount = 0;
         bool isBuiltInDemo = false;
+        std::vector<SongPatch> patches;
+        int activePatchIdx = 0;
     };
 
     LivePerformanceComponent()
@@ -593,18 +606,25 @@ public:
         tracksToggleBtn.onClick = [this] { showTracksSection = tracksToggleBtn.getToggleState(); resized(); repaint(); };
         addAndMakeVisible (tracksToggleBtn);
 
-        // Controller Profile Dropdown (Nektar / Novation Mk3 / Tablet Remote Wi-Fi / Roland Weighted)
-        controllerBox.addItem ("Ctrl: Nektar Keys",       1);
-        controllerBox.addItem ("Ctrl: Novation Mk3",      2);
-        controllerBox.addItem ("Ctrl: Tablet Remote",     3);
-        controllerBox.addItem ("Ctrl: Roland Weighted",   4);
+        liveMixerBtn.setClickingTogglesState (true);
+        liveMixerBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        liveMixerBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.22f));
+        liveMixerBtn.setTooltip ("Open Deep Live Mixer (all Backing Stems, Keys Layers & FX Bus)");
+        liveMixerBtn.onClick = [this] { toggleDeepLiveMixer (liveMixerBtn.getToggleState()); };
+        addAndMakeVisible (liveMixerBtn);
+
+        // Controller Profile Dropdown (Nektar / Novation Launch Control XL3 / Prosody Remote BT / Roland)
+        controllerBox.addItem ("Ctrl: Nektar Keys",        1);
+        controllerBox.addItem ("Ctrl: Launch Control XL3", 2);
+        controllerBox.addItem ("Ctrl: Prosody Remote BT",  3);
+        controllerBox.addItem ("Ctrl: Roland Weighted",    4);
         controllerBox.setSelectedId (1, juce::dontSendNotification);
-        controllerBox.setTooltip ("Switch live hardware / tablet control surface mapping");
+        controllerBox.setTooltip ("Switch live hardware / Bluetooth tablet control surface mapping");
         controllerBox.onChange = [this] { applySelectedControllerProfile (true); };
         addAndMakeVisible (controllerBox);
 
         ctrlInfoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        ctrlInfoBtn.setTooltip ("Show active controller CC map or Tablet Remote Wi-Fi URL");
+        ctrlInfoBtn.setTooltip ("Show active controller CC map or Prosody Remote Bluetooth status");
         ctrlInfoBtn.onClick = [this] { showControllerMappingInfo(); };
         addAndMakeVisible (ctrlInfoBtn);
 
@@ -635,28 +655,31 @@ public:
         audioSetupBtn.onClick = [this] { openAudioMidiSettings(); };
         addAndMakeVisible (audioSetupBtn);
 
-        // Setlist & Rig Save/Load
+        // MainStage Setlist Songs + Per-Song Patches/Presets
+        newSongBtn.onClick        = [this] { createNewBlankSong(); };
         addSongBtn.onClick        = [this] { browseAndAddSong(); };
         refreshSetlistBtn.onClick = [this] { scanSetlistSongs(); };
+        addPatchBtn.onClick       = [this] { addPatchToCurrentSong (false); };
+        dupPatchBtn.onClick       = [this] { addPatchToCurrentSong (true); };
         saveRigBtn.onClick        = [this] { saveLiveRigPreset(); };
         loadRigBtn.onClick        = [this] { loadLiveRigPreset(); };
-        for (auto* b : { &addSongBtn, &refreshSetlistBtn, &saveRigBtn, &loadRigBtn })
+        for (auto* b : { &newSongBtn, &addSongBtn, &refreshSetlistBtn, &addPatchBtn, &dupPatchBtn, &saveRigBtn, &loadRigBtn })
         {
             b->setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
             addAndMakeVisible (*b);
         }
 
         // =====================================================================
-        // NORD LAYER SCENES: SCENE A | BOTH A+B | SCENE B | STORE
+        // NORD INDEPENDENT PANEL LATCHES: SCENE A | A + B | SCENE B | STORE
         // =====================================================================
-        sceneABtn.onClick     = [this] { recallSceneMode (0); };
+        sceneABtn.onClick     = [this] { toggleScenePanel (0); };
         sceneBothBtn.onClick  = [this] { recallSceneMode (2); };
-        sceneBBtn.onClick     = [this] { recallSceneMode (1); };
+        sceneBBtn.onClick     = [this] { toggleScenePanel (1); };
         storeSceneBtn.onClick = [this] { storeCurrentScene(); };
-        sceneABtn.setTooltip ("Nord Layer Scene A (key A)");
+        sceneABtn.setTooltip ("Toggle Nord Panel A ON/OFF (combine with B for dual layer!)");
         sceneBothBtn.setTooltip ("Activate BOTH Scene A + Scene B Together! (key D)");
-        sceneBBtn.setTooltip ("Nord Layer Scene B (key B)");
-        storeSceneBtn.setTooltip ("Store current layers, zones & FX into active Scene A/B");
+        sceneBBtn.setTooltip ("Toggle Nord Panel B ON/OFF (combine with A for dual layer!)");
+        storeSceneBtn.setTooltip ("Store current layers, zones & FX into active Patch / Scene");
         addAndMakeVisible (sceneABtn);
         addAndMakeVisible (sceneBothBtn);
         addAndMakeVisible (sceneBBtn);
@@ -743,7 +766,8 @@ public:
             L.octBtn.onClick = [this, i] { openKeysLayerOctaveMenu (i); };
             addAndMakeVisible (L.octBtn);
 
-            L.exprBtn.setButtonText ("Expr");
+            L.exprBtn.setButtonText ("Pedal");
+            L.exprBtn.setTooltip ("Expression / Volume Pedal Swell (ON for Pads/Leads, OFF for Piano)");
             L.exprBtn.setClickingTogglesState (true);
             L.exprBtn.setToggleState (L.exprSwell, juce::dontSendNotification);
             L.exprBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
@@ -792,6 +816,20 @@ public:
             guiB.setTooltip ("Open floating VST3/AU plugin window for this FX module");
             guiB.onClick = [this, m] { openExternalFxGui (m); };
             addAndMakeVisible (guiB);
+
+            auto& prevB = fxPrevBtns[static_cast<size_t> (m)];
+            prevB.setButtonText ("<");
+            prevB.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            prevB.setTooltip ("Previous effect / plugin preset");
+            prevB.onClick = [this, m] { stepFxDropdown (m, -1); };
+            addAndMakeVisible (prevB);
+
+            auto& nextB = fxNextBtns[static_cast<size_t> (m)];
+            nextB.setButtonText (">");
+            nextB.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            nextB.setTooltip ("Next effect / plugin preset");
+            nextB.onClick = [this, m] { stepFxDropdown (m, 1); };
+            addAndMakeVisible (nextB);
 
             auto& box = fxSourceBoxes[static_cast<size_t> (m)];
             box.onChange = [this, m] { onFxDropdownChanged (m); };
@@ -857,11 +895,14 @@ public:
             addAndMakeVisible (kb);
         }
 
-        // Wire Tablet Remote Server command handler
-        tabletRemote.onCommand = [this] (const juce::String& cmd, const juce::String& a1, const juce::String& a2)
+        // Wire BOTH Native Bluetooth (BLE) and HTTP/USB-C Tablet Remote servers!
+        auto remoteHandler = [this] (const juce::String& cmd, const juce::String& a1, const juce::String& a2)
         {
             handleTabletRemoteCommand (cmd, a1, a2);
         };
+        tabletRemote.onCommand = remoteHandler;
+        bleRemote.onCommand    = remoteHandler;
+        bleRemote.startAdvertising(); // Always ready for 1-tap Bluetooth connect from Samsung Fold / Tab Ultra!
 
         initDefaultScenes();
         updateSceneButtonStyles();
@@ -880,9 +921,11 @@ public:
     ~LivePerformanceComponent() override
     {
         stopTimer();
+        bleRemote.stopAdvertising();
         tabletRemote.stopServer();
         engine.getDeviceManager().deviceManager.removeAudioCallback (&droneEngine);
         for (auto& L : keysLayers) L.meter.setMeasurer (nullptr);
+        liveMixerView.reset();
         stemStrips.clear();
         edit.reset();
         setLookAndFeel (nullptr);
@@ -926,7 +969,7 @@ public:
             const juce::String pNum = "P" + juce::String (juce::jmax (1, currentSongIdx + 1)).paddedLeft ('0', 2) + scTag;
             const juce::String songTitle = (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
                                                ? setlist[static_cast<size_t> (currentSongIdx)].title
-                                               : "TabLogic Live";
+                                               : "Prosody Stage";
             g.setColour (TabLogicTheme::kLcdText);
             g.setFont (TabLogicTheme::uiFont (13.0f, true));
             g.drawText (pNum + songTitle, leftZ.removeFromTop (19.0f).toNearestInt(), juce::Justification::centredLeft, true);
@@ -954,6 +997,16 @@ public:
         }
 
         paintSetlistAndDroneSidebar (g);
+        if (showDeepMixer)
+        {
+            if (! deepMixerBounds.isEmpty())
+            {
+                g.setColour (TabLogicTheme::kPanelBg);
+                g.fillRoundedRectangle (deepMixerBounds.toFloat(), 8.0f);
+                TabLogicTheme::drawConsoleCardFrame (g, deepMixerBounds.toFloat(), 8.0f);
+            }
+            return;
+        }
         if (showTracksSection)
             paintTracksStripPanel (g);
         paintAbletonStackPanel (g);
@@ -965,70 +1018,87 @@ public:
         auto area = getLocalBounds();
         auto hdr = area.removeFromTop (64).reduced (10, 10);
 
-        playBtn.setBounds (hdr.removeFromLeft (64));
+        playBtn.setBounds (hdr.removeFromLeft (62));
         hdr.removeFromLeft (4);
-        stopBtn.setBounds (hdr.removeFromLeft (48));
+        stopBtn.setBounds (hdr.removeFromLeft (46));
         hdr.removeFromLeft (5);
-        prevSongBtn.setBounds (hdr.removeFromLeft (28));
+        prevSongBtn.setBounds (hdr.removeFromLeft (26));
         hdr.removeFromLeft (2);
-        nextSongBtn.setBounds (hdr.removeFromLeft (28));
+        nextSongBtn.setBounds (hdr.removeFromLeft (26));
         hdr.removeFromLeft (6);
-        tracksToggleBtn.setBounds (hdr.removeFromLeft (54));
+        tracksToggleBtn.setBounds (hdr.removeFromLeft (52));
+        hdr.removeFromLeft (4);
+        liveMixerBtn.setBounds (hdr.removeFromLeft (50));
         hdr.removeFromLeft (6);
 
         // Controller Profile Switcher + Info right in the Stage Header!
-        controllerBox.setBounds (hdr.removeFromLeft (142));
+        controllerBox.setBounds (hdr.removeFromLeft (156));
         hdr.removeFromLeft (3);
         ctrlInfoBtn.setBounds (hdr.removeFromLeft (34));
         hdr.removeFromLeft (8);
 
-        audioSetupBtn.setBounds (hdr.removeFromRight (74));
+        audioSetupBtn.setBounds (hdr.removeFromRight (66));
         hdr.removeFromRight (4);
-        panicBtn.setBounds (hdr.removeFromRight (52));
-        hdr.removeFromRight (5);
-        trUpBtn.setBounds (hdr.removeFromRight (26));
+        panicBtn.setBounds (hdr.removeFromRight (48));
+        hdr.removeFromRight (4);
+        trUpBtn.setBounds (hdr.removeFromRight (25));
         hdr.removeFromRight (2);
-        trDownBtn.setBounds (hdr.removeFromRight (26));
-        hdr.removeFromRight (5);
-        tapTempoBtn.setBounds (hdr.removeFromRight (40));
+        trDownBtn.setBounds (hdr.removeFromRight (25));
         hdr.removeFromRight (4);
-        loopSectionBtn.setBounds (hdr.removeFromRight (48));
+        tapTempoBtn.setBounds (hdr.removeFromRight (38));
         hdr.removeFromRight (4);
-        clickBtn.setBounds (hdr.removeFromRight (46));
+        loopSectionBtn.setBounds (hdr.removeFromRight (44));
+        hdr.removeFromRight (4);
+        clickBtn.setBounds (hdr.removeFromRight (44));
         hdr.removeFromRight (8);
 
         stageLcdBounds = hdr;
 
         auto ws = area.reduced (10, 8);
 
-        // Left Sidebar: Setlist + Compact Drone Pad
-        auto leftSide = ws.removeFromLeft (206);
+        // Left Sidebar: MainStage SONGS -> SONG PATCHES/SCENES -> TONIC DRONE
+        auto leftSide = ws.removeFromLeft (214);
         ws.removeFromLeft (10);
 
-        droneBounds = leftSide.removeFromBottom (162);
+        droneBounds = leftSide.removeFromBottom (154);
         leftSide.removeFromBottom (8);
-        setlistBounds = leftSide;
+        const int songsH = juce::jlimit (150, 240, leftSide.getHeight() * 44 / 100);
+        setlistBounds = leftSide.removeFromTop (songsH);
+        leftSide.removeFromTop (8);
+        patchesBounds = leftSide;
 
         {
-            auto sb = setlistBounds.reduced (8, 8);
-            sb.removeFromTop (20);
-            auto r2 = sb.removeFromBottom (22);
-            const int bw = (r2.getWidth() - 5) / 2;
-            saveRigBtn.setBounds (r2.removeFromLeft (bw));
-            r2.removeFromLeft (5);
-            loadRigBtn.setBounds (r2);
-            sb.removeFromBottom (4);
+            auto sb = setlistBounds.reduced (8, 7);
+            sb.removeFromTop (18);
             auto r1 = sb.removeFromBottom (22);
-            addSongBtn.setBounds (r1.removeFromLeft (bw));
-            r1.removeFromLeft (5);
+            const int bw3 = (r1.getWidth() - 8) / 3;
+            newSongBtn.setBounds (r1.removeFromLeft (bw3));
+            r1.removeFromLeft (4);
+            addSongBtn.setBounds (r1.removeFromLeft (bw3));
+            r1.removeFromLeft (4);
             refreshSetlistBtn.setBounds (r1);
         }
 
         {
-            auto dr = droneBounds.reduced (8, 8);
-            auto dTop = dr.removeFromTop (22);
+            auto pb = patchesBounds.reduced (8, 7);
+            pb.removeFromTop (18);
+            auto r2 = pb.removeFromBottom (22);
+            const int bw = (r2.getWidth() - 5) / 2;
+            saveRigBtn.setBounds (r2.removeFromLeft (bw));
+            r2.removeFromLeft (5);
+            loadRigBtn.setBounds (r2);
+            pb.removeFromBottom (4);
+            auto r1 = pb.removeFromBottom (22);
+            addPatchBtn.setBounds (r1.removeFromLeft (bw));
+            r1.removeFromLeft (5);
+            dupPatchBtn.setBounds (r1);
+        }
+
+        {
+            auto dr = droneBounds.reduced (8, 7);
+            auto dTop = dr.removeFromTop (21);
             droneToggleBtn.setBounds (dTop.removeFromRight (74));
-            dr.removeFromTop (6);
+            dr.removeFromTop (5);
             const int kw = (dr.getWidth() - 12) / 4;
             const int kh = (dr.getHeight() - 8) / 3;
             for (int r = 0; r < 3; ++r)
@@ -1043,14 +1113,31 @@ public:
             }
         }
 
+        // Deep Live Mixer Drawer Mode (dives into full backing stems + keys layers + buses + stereo out!)
+        setStageDeckVisible (! showDeepMixer);
+        if (showDeepMixer)
+        {
+            deepMixerBounds = ws;
+            if (liveMixerView != nullptr)
+            {
+                liveMixerView->setVisible (true);
+                liveMixerView->setBounds (deepMixerBounds.reduced (6));
+            }
+            return;
+        }
+        else if (liveMixerView != nullptr)
+        {
+            liveMixerView->setVisible (false);
+        }
+
         // Optional Top Backing Tracks & Section Pads strip
         if (showTracksSection)
         {
-            tracksPanelBounds = ws.removeFromTop (136);
+            tracksPanelBounds = ws.removeFromTop (132);
             ws.removeFromTop (8);
             auto tp = tracksPanelBounds.reduced (10, 7);
             tp.removeFromTop (15);
-            sectionPadsBounds = tp.removeFromTop (46);
+            sectionPadsBounds = tp.removeFromTop (44);
             tp.removeFromTop (5);
             stemsBounds = tp;
             for (auto* s : stemStrips) s->setVisible (true);
@@ -1065,12 +1152,12 @@ public:
         }
 
         // Main Performance Stage: Left 59% Refined MainStage/Ableton Stack | Right 41% Nord FX Rack!
-        const int fxW = juce::jlimit (370, 500, ws.getWidth() * 41 / 100);
+        const int fxW = juce::jlimit (370, 510, ws.getWidth() * 41 / 100);
         nordFxBounds = ws.removeFromRight (fxW);
         ws.removeFromRight (10);
         abletonStackBounds = ws;
 
-        // Layout Ableton Stack + BIGGER MainStage / Sunday Keys 88-Key Editor!
+        // Layout Ableton Stack + RESIZABLE MainStage / Sunday Keys 88-Key Editor!
         {
             auto st = abletonStackBounds.reduced (10, 8);
             auto stHdr = st.removeFromTop (24);
@@ -1085,14 +1172,13 @@ public:
             zoneModeBtn.setBounds (stHdr.removeFromRight (76));
 
             st.removeFromTop (6);
-            // BIGGER, spacious MainStage / Sunday Keys Keyboard & Split Zone Editor!
-            const int kbH = showTracksSection ? juce::jlimit (168, 210, st.getHeight() * 38 / 100)
-                                              : juce::jlimit (210, 270, st.getHeight() * 40 / 100);
+            const int maxKbH = juce::jmax (130, st.getHeight() - 210);
+            const int kbH = juce::jlimit (115, maxKbH, keyboardHeightPx);
             keyZoneMap.setBounds (st.removeFromTop (kbH));
-            st.removeFromTop (6);
+            kbResizeBarBounds = st.removeFromTop (10);
 
             // 8 Ableton Macro Knobs strip
-            auto macRow = st.removeFromTop (58);
+            auto macRow = st.removeFromTop (56);
             macroRowBounds = macRow;
             const int mw = macRow.getWidth() / 8;
             for (int i = 0; i < 8; ++i)
@@ -1100,7 +1186,7 @@ public:
 
             st.removeFromTop (6);
 
-            // 4 Instrument Chain Rows
+            // 4 Instrument Chain Rows + Instrument Plugin Thumbnail Icon on the right!
             const int chGap = 5;
             const int chH = juce::jmax (32, (st.getHeight() - 3 * chGap) / 4);
             for (int i = 0; i < 4; ++i)
@@ -1110,25 +1196,29 @@ public:
                 auto& L = keysLayers[static_cast<size_t> (i)];
                 L.rowBounds = row;
 
-                auto inner = row.reduced (8, 5);
+                auto inner = row.reduced (8, 4);
                 L.enableBtn.setBounds (inner.removeFromLeft (36));
                 inner.removeFromLeft (4);
                 L.soloBtn.setBounds (inner.removeFromLeft (24));
                 inner.removeFromLeft (6);
-                inner.removeFromLeft (90);
-                L.pluginBtn.setBounds (inner.removeFromLeft (juce::jlimit (98, 152, inner.getWidth() * 34 / 100)));
-                inner.removeFromLeft (5);
-                L.octBtn.setBounds (inner.removeFromLeft (46));
+                inner.removeFromLeft (86);
+                L.pluginBtn.setBounds (inner.removeFromLeft (juce::jlimit (92, 142, inner.getWidth() * 32 / 100)));
                 inner.removeFromLeft (4);
-                L.exprBtn.setBounds (inner.removeFromLeft (38));
+                L.octBtn.setBounds (inner.removeFromLeft (44));
+                inner.removeFromLeft (4);
+                L.exprBtn.setBounds (inner.removeFromLeft (42));
                 inner.removeFromLeft (6);
-                L.meter.setBounds (inner.removeFromRight (44).reduced (0, 5));
+
+                // Rightmost Instrument Plugin Picture/Icon Thumbnail!
+                L.iconBounds = inner.removeFromRight (36);
+                inner.removeFromRight (5);
+                L.meter.setBounds (inner.removeFromRight (38).reduced (0, 5));
                 inner.removeFromRight (5);
                 L.volSlider.setBounds (inner);
             }
         }
 
-        // Layout Nord Stage 4 Hardware FX Rack (6 Modules, each with Dropdown + GUI button + Knobs!)
+        // Layout Nord Stage 4 Hardware FX Rack (6 Modules with < Dropdown > + GUI button + Knobs!)
         {
             auto fx = nordFxBounds.reduced (10, 8);
             fx.removeFromTop (24);
@@ -1152,7 +1242,12 @@ public:
                 top.removeFromRight (3);
                 fxGuiBtns[static_cast<size_t> (idx)].setBounds (top.removeFromRight (30));
                 a.removeFromTop (4);
-                fxSourceBoxes[static_cast<size_t> (idx)].setBounds (a.removeFromTop (21));
+                auto dropRow = a.removeFromTop (21);
+                fxPrevBtns[static_cast<size_t> (idx)].setBounds (dropRow.removeFromLeft (19));
+                dropRow.removeFromLeft (2);
+                fxNextBtns[static_cast<size_t> (idx)].setBounds (dropRow.removeFromRight (19));
+                dropRow.removeFromRight (2);
+                fxSourceBoxes[static_cast<size_t> (idx)].setBounds (dropRow);
                 a.removeFromTop (4);
             };
 
@@ -1188,25 +1283,79 @@ public:
         }
     }
 
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        if (! showDeepMixer && kbResizeBarBounds.expanded (0, 3).contains (e.getPosition()))
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        else
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (! showDeepMixer && kbResizeBarBounds.expanded (0, 3).contains (e.getPosition()))
+        {
+            draggingKbResize = true;
+            kbResizeStartY = e.y;
+            kbResizeStartH = keyboardHeightPx;
+            return;
+        }
         if (setlistBounds.contains (e.getPosition()))
         {
-            const int startY = setlistBounds.getY() + 28;
-            const int idx = (e.y - startY) / 38;
+            const int startY = setlistBounds.getY() + 26;
+            const int idx = (e.y - startY) / 34;
             if (idx >= 0 && idx < static_cast<int> (setlist.size()))
                 loadSongByIndex (idx);
             return;
         }
-        for (int i = 0; i < static_cast<int> (sectionPadRects.size()); ++i)
+        if (patchesBounds.contains (e.getPosition())
+            && currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
         {
-            if (sectionPadRects[static_cast<size_t> (i)].contains (e.getPosition()))
+            const int startY = patchesBounds.getY() + 26;
+            const int idx = (e.y - startY) / 28;
+            auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+            if (idx >= 0 && idx < static_cast<int> (song.patches.size()))
             {
-                if (e.mods.isPopupMenu()) { activeSectionIdx = i; applySectionLoopRange (i, true); }
-                else                      { triggerSectionPad (i); }
-                return;
+                if (e.mods.isPopupMenu()) showPatchContextMenu (idx);
+                else                      selectSongPatch (idx);
+            }
+            return;
+        }
+        if (! showDeepMixer)
+        {
+            for (int i = 0; i < 4; ++i)
+            {
+                if (keysLayers[static_cast<size_t> (i)].iconBounds.contains (e.getPosition()))
+                {
+                    openKeysLayerGuiOrMenu (i);
+                    return;
+                }
+            }
+            for (int i = 0; i < static_cast<int> (sectionPadRects.size()); ++i)
+            {
+                if (sectionPadRects[static_cast<size_t> (i)].contains (e.getPosition()))
+                {
+                    if (e.mods.isPopupMenu()) { activeSectionIdx = i; applySectionLoopRange (i, true); }
+                    else                      { triggerSectionPad (i); }
+                    return;
+                }
             }
         }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (draggingKbResize)
+        {
+            keyboardHeightPx = juce::jlimit (115, 360, kbResizeStartH + (e.y - kbResizeStartY));
+            resized();
+            repaint();
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        draggingKbResize = false;
     }
 
     bool keyPressed (const juce::KeyPress& key) override
@@ -1237,6 +1386,9 @@ private:
         juce::String title;
         juce::Colour accent;
         juce::Rectangle<int> rowBounds;
+        juce::Rectangle<int> iconBounds;
+        juce::Image pluginThumb;
+        juce::String loadedInstrumentName;
         int lowNote = 21, highNote = 108, fadeLow = 0, fadeHigh = 0;
         int minVel = 1, maxVel = 127, octaveShift = 0;
         bool exprSwell = false;
@@ -1306,6 +1458,27 @@ private:
     // =========================================================================
     // NORD FX DROPDOWNS POPULATED WITH REAL INSTALLED PLUGINS (VALHALLA, H-DELAY, UADx, PRO-Q 4!)
     // =========================================================================
+    static bool isHighLatencyMasteringPlugin (const juce::String& name)
+    {
+        const auto low = name.toLowerCase();
+        return low.contains ("ozone") || low.contains ("maximizer") || low.contains ("linear phase")
+               || low.contains ("mastering") || low.contains ("multimaximizer") || low.contains ("l2 ")
+               || low.contains ("l3 ") || low.contains ("irc");
+    }
+
+    void stepFxDropdown (int modIdx, int delta)
+    {
+        if (modIdx < 0 || modIdx >= 6) return;
+        const auto& opts = fxDropdownOptions[static_cast<size_t> (modIdx)];
+        if (opts.empty()) return;
+        const int curId = fxSourceBoxes[static_cast<size_t> (modIdx)].getSelectedId();
+        int idx = 0;
+        for (int i = 0; i < static_cast<int> (opts.size()); ++i)
+            if (opts[static_cast<size_t> (i)].itemId == curId) { idx = i; break; }
+        idx = (idx + delta + static_cast<int> (opts.size())) % static_cast<int> (opts.size());
+        fxSourceBoxes[static_cast<size_t> (modIdx)].setSelectedId (opts[static_cast<size_t> (idx)].itemId, juce::sendNotificationSync);
+    }
+
     void populateAllFxDropdowns()
     {
         const auto allPlugins = engine.getPluginManager().knownPluginList.getTypes();
@@ -1322,14 +1495,14 @@ private:
             opts.clear();
 
             int nextId = 1;
-            box.addSectionHeading ("Nord Built-In DSP");
+            box.addSectionHeading ("Nord Built-In DSP (Zero Latency)");
             for (int i = 0; i < builtInNames.size(); ++i)
             {
                 box.addItem (builtInNames[i], nextId);
                 opts.push_back ({ nextId++, false, i, {} });
             }
 
-            // Collect Luke's real installed plugins matching priority favorites first, then category keywords!
+            // Collect Luke's low-latency installed stage plugins (excluding high-latency mastering plugins like Ozone!)
             juce::Array<juce::PluginDescription> matched;
             auto alreadyHas = [&matched] (const juce::String& name)
             {
@@ -1340,23 +1513,25 @@ private:
 
             for (const auto& q : priorityQueries)
             {
+                if (isHighLatencyMasteringPlugin (q)) continue;
                 juce::PluginDescription best;
-                if (TabLogicPluginSlots::findPluginByQuery (engine, q, false, best, true) && ! alreadyHas (best.name))
+                if (TabLogicPluginSlots::findPluginByQuery (engine, q, false, best, true)
+                    && ! isHighLatencyMasteringPlugin (best.name)
+                    && ! alreadyHas (best.name))
                     matched.add (best);
             }
             for (const auto& d : allPlugins)
             {
-                if (d.isInstrument || alreadyHas (d.name)) continue;
+                if (d.isInstrument || alreadyHas (d.name) || isHighLatencyMasteringPlugin (d.name)) continue;
                 const auto low = d.name.toLowerCase();
                 bool hit = false;
                 for (const auto& kw : categoryKeywords)
                     if (low.contains (kw)) { hit = true; break; }
                 if (hit)
                 {
-                    // Prefer VST3 if available
                     juce::PluginDescription pref = d;
                     TabLogicPluginSlots::findPluginByQuery (engine, d.name, false, pref, true);
-                    if (! alreadyHas (pref.name))
+                    if (! isHighLatencyMasteringPlugin (pref.name) && ! alreadyHas (pref.name))
                         matched.add (pref);
                     if (matched.size() >= 18) break;
                 }
@@ -1365,7 +1540,7 @@ private:
             if (! matched.isEmpty())
             {
                 box.addSeparator();
-                box.addSectionHeading ("My Installed Plugins");
+                box.addSectionHeading ("My Stage Plugins (Low Latency)");
                 for (const auto& d : matched)
                 {
                     box.addItem (d.name + "  [" + (d.pluginFormatName == "AudioUnit" ? "AU" : "VST3") + "]", nextId);
@@ -1376,17 +1551,17 @@ private:
             box.setSelectedId (defaultBuiltInIdx + 1, juce::dontSendNotification);
         };
 
-        // 0. MODULATION
+        // 0. MODULATION (Chorus, Phaser, Tremolo, Rotary + low-latency plugins)
         fillModule (0, { "Nord: Chorus", "Nord: Phaser", "Nord: Tremolo", "Nord: Rotary" }, fxParams.modType,
                     { "Chorus JUN-6", "Chorus DIMENSION-D", "UADx Brigade Chorus", "UADx Studio D Chorus", "Rotary CLS-222", "Phaser BI-TRON", "TAL-Chorus-LX" },
                     { "chorus", "phaser", "flanger", "rotary", "tremolo" });
-        // 1. AMP / DRIVE
+        // 1. AMP / DRIVE (zero-latency tube/tape/amp only — NO Ozone!)
         fillModule (1, { "Nord: Warm Tube", "Nord: Tape Sat", "Nord: Twin Amp", "Nord: Sparkle" }, fxParams.driveType,
-                    { "UADx Ampex ATR-102", "UADx Oxide Tape", "Ozone 12 Vintage Tape", "Tape MELLO-FI", "Decapitator" },
+                    { "UADx Ampex ATR-102", "UADx Oxide Tape", "Tape MELLO-FI", "Decapitator" },
                     { "tape", "amp", "drive", "satur", "tube" });
-        // 2. STAGE EQ
+        // 2. STAGE EQ (zero-latency stage EQ only — NO Ozone!)
         fillModule (2, { "Nord: 3-Band Stage EQ" }, 0,
-                    { "FabFilter Pro-Q 4", "Ozone 12 Equalizer", "Ozone 12 Dynamic EQ", "Pultec" },
+                    { "FabFilter Pro-Q 4", "Pultec", "SSL Native Channel", "UADx Pultec" },
                     { "pro-q", "eq", "equalizer", "pultec" });
         // 3. TEMPO DELAY
         fillModule (3, { "Nord: 1/4 Delay", "Nord: 1/8D Dotted", "Nord: 1/8 Delay", "Nord: 1/4T Triplet" }, fxParams.delayDiv,
@@ -1396,10 +1571,10 @@ private:
         fillModule (4, { "Nord: Room", "Nord: Stage", "Nord: Hall", "Nord: Cathedral", "Nord: SHIMMER" }, fxParams.reverbType,
                     { "ValhallaVintageVerb", "ValhallaShimmer", "UADx Capitol Chambers", "UADx Pure Plate", "Rev PLATE-140", "Synchron Stage Reverb" },
                     { "valhalla", "reverb", "plate", "chamber", "shimmer", "verb" });
-        // 5. STAGE COMP
+        // 5. STAGE COMP (zero-latency stage compressors only — NO Ozone Maximizer!)
         fillModule (5, { "Nord: Optical Glue Comp" }, 0,
-                    { "UADx LA-2A", "UADx API 2500", "UADx SSL G Bus", "SSL Native Bus Compressor", "Ozone 12 Vintage Compressor", "Ozone 12 Maximizer" },
-                    { "comp", "la-2a", "1176", "2500", "maximizer", "limiter" });
+                    { "UADx LA-2A", "UADx API 2500", "UADx SSL G Bus", "SSL Native Bus Compressor", "UADx 1176" },
+                    { "comp", "la-2a", "1176", "2500", "bus comp" });
     }
 
     void onFxDropdownChanged (int modIdx)
@@ -1482,6 +1657,7 @@ private:
 
         if (prof == LiveControllerProfile::TabletRemote)
         {
+            bleRemote.startAdvertising();
             tabletRemote.startServer (8765);
             ctrlInfoBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
             if (showPopupIfTablet)
@@ -1499,24 +1675,27 @@ private:
         juce::String title, msg;
         if (prof == LiveControllerProfile::TabletRemote)
         {
+            bleRemote.startAdvertising();
             if (! tabletRemote.isRunning()) tabletRemote.startServer (8765);
             const auto url = LiveTabletRemoteServer::getLocalLanUrl (tabletRemote.getPort());
-            title = "Tablet Remote Control (Wi-Fi)";
-            msg = "Open Safari on your iPad or tablet (same Wi-Fi) and go to:\n\n"
-                  "    " + url + "\n\n"
-                  "Controls live from your tablet:\n"
-                  "- Play / Stop, Prev / Next Song, Panic\n"
-                  "- Nord Scenes (Scene A, BOTH A+B, Scene B)\n"
-                  "- Live Section Jump Pads (Quantized Bar-1)\n"
-                  "- 4 Keys Stack Layer ON/OFF + 8 Macro Sliders + 12-Key Drone Pad";
+            title = "Prosody Remote (Bluetooth BLE + USB-C / Wi-Fi)";
+            msg = "1. BLUETOOTH (NO WI-FI NEEDED - Recommended):\n"
+                  "   Status: " + bleRemote.getStatusText() + "\n"
+                  "   Open 'Prosody Remote' on your Samsung Fold or Tab Ultra and tap Connect -> 'Prosody Stage'.\n\n"
+                  "2. USB-C / WI-FI FALLBACK:\n"
+                  "   " + url + "\n\n"
+                  "Live Controls Synced Two-Way:\n"
+                  "- Effects (All 6 Nord/Plugin FX ON/OFF, Presets, Knobs)\n"
+                  "- Volumes (4 Keys Layers + 8 Macros + Drone)\n"
+                  "- Scenes (Scene A, BOTH A+B, Scene B), Setlist Songs & Section Pads";
         }
         else if (prof == LiveControllerProfile::NovationMk3)
         {
-            title = "Novation Launchkey / SL Mk3 Mapping";
-            msg = "Active Hardware Map (Novation Mk3):\n"
-                  "- 8 Rotary Pots (CC 21-28) -> 8 Ableton Macros (BRIGHT..DRONE)\n"
-                  "- Faders 1-4 (CC 41-44) -> 4 Keys Stack Layer Volumes\n"
-                  "- Faders 5-8 (CC 45-48) -> Mod / Delay / Reverb / Drone Macros\n"
+            title = "Novation Launch Control XL Mk3 / Launchkey Mk3 Mapping";
+            msg = "Active Hardware Map (Novation Launch Control XL Mk3 & Launchkey Mk3):\n"
+                  "- Encoders Row 1-3 (CC 13-20 / CC 21-28 / CC 29-36) -> 8 Live Macros (BRIGHT..DRONE)\n"
+                  "- Faders 1-4 (CC 77-80 or CC 41-44) -> 4 Keys Stack Layer Volumes\n"
+                  "- Faders 5-8 (CC 81-84 or CC 45-48) -> Mod / Delay / Reverb / Drone\n"
                   "- Expression / Mod Wheel (CC 11 / CC 1) -> Pad Swell";
         }
         else if (prof == LiveControllerProfile::NektarKeyboard)
@@ -1541,9 +1720,13 @@ private:
     void handleTabletRemoteCommand (const juce::String& cmd, const juce::String& a1, const juce::String& a2)
     {
         if (cmd == "play")        togglePlay();
+        else if (cmd == "stop")   stopAndRewind();
         else if (cmd == "prev")   loadSongByIndex (currentSongIdx - 1);
         else if (cmd == "next")   loadSongByIndex (currentSongIdx + 1);
+        else if (cmd == "song")   loadSongByIndex (a1.getIntValue());
         else if (cmd == "panic")  sendAllNotesOff();
+        else if (cmd == "click")  clickBtn.triggerClick();
+        else if (cmd == "loop")   loopSectionBtn.triggerClick();
         else if (cmd == "scene")  recallSceneMode (a1.getIntValue());
         else if (cmd == "sec")    triggerSectionPad (a1.getIntValue());
         else if (cmd == "layer")
@@ -1555,6 +1738,48 @@ private:
                 b.setToggleState (! b.getToggleState(), juce::dontSendNotification);
                 syncKeysLayerToTrack (li);
             }
+        }
+        else if (cmd == "lvol")
+        {
+            const int li = a1.getIntValue();
+            const float norm = juce::jlimit (0.0f, 1.0f, a2.getFloatValue() / 100.0f);
+            if (li >= 0 && li < 4)
+                keysLayers[static_cast<size_t> (li)].volSlider.setValue (-60.0 + norm * 66.0, juce::sendNotificationSync);
+        }
+        else if (cmd == "fxon")
+        {
+            const int mi = a1.getIntValue();
+            if (mi >= 0 && mi < 6)
+                fxOnBtns[static_cast<size_t> (mi)].triggerClick();
+        }
+        else if (cmd == "fxnext" || cmd == "fxprev")
+        {
+            const int mi = a1.getIntValue();
+            if (mi >= 0 && mi < 6)
+            {
+                const auto& opts = fxDropdownOptions[static_cast<size_t> (mi)];
+                if (! opts.empty())
+                {
+                    const int curId = fxSourceBoxes[static_cast<size_t> (mi)].getSelectedId();
+                    int idx = 0;
+                    for (int i = 0; i < static_cast<int> (opts.size()); ++i)
+                        if (opts[static_cast<size_t> (i)].itemId == curId) { idx = i; break; }
+                    idx = (idx + (cmd == "fxnext" ? 1 : -1) + static_cast<int> (opts.size())) % static_cast<int> (opts.size());
+                    fxSourceBoxes[static_cast<size_t> (mi)].setSelectedId (opts[static_cast<size_t> (idx)].itemId, juce::sendNotificationSync);
+                }
+            }
+        }
+        else if (cmd == "fxval")
+        {
+            const int ki = a1.getIntValue();
+            const float val = juce::jlimit (0.0f, 1.0f, a2.getFloatValue() / 100.0f);
+            NordRotaryKnob* knobs[12] = {
+                fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
+                fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
+                fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get()
+            };
+            if (ki >= 0 && ki < 12 && knobs[ki] != nullptr)
+                knobs[ki]->setValue (val, true);
         }
         else if (cmd == "macro")
         {
@@ -1577,6 +1802,59 @@ private:
             droneToggleBtn.setToggleState (true, juce::dontSendNotification);
             updateDroneKeyStyles();
         }
+
+        // Push immediate confirmation snapshot back over Bluetooth!
+        pushRemoteStateSnapshot (cmd == "sync");
+    }
+
+    void pushRemoteStateSnapshot (bool forceBleNotify = false)
+    {
+        const bool needBle  = (bleRemote.getConnectedClientCount() > 0);
+        const bool needHttp = tabletRemote.isRunning();
+        if (! needBle && ! needHttp)
+            return;
+
+        LiveTabletRemoteServer::StateSnapshot snap;
+        snap.songTitle = (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+                             ? setlist[static_cast<size_t> (currentSongIdx)].title : "TabLogic Live";
+        snap.songKey   = currentSongKey;
+        snap.bpm       = getCurrentBpm();
+        snap.playing   = (edit != nullptr && edit->getTransport().isPlaying());
+        snap.clickOn   = clickBtn.getToggleState();
+        snap.loopOn    = loopSectionBtn.getToggleState();
+        snap.sceneMode = activeSceneMode;
+        snap.droneOn   = droneEngine.isEnabled();
+        snap.droneKey  = droneEngine.getKeyIndex();
+        snap.songIndex = juce::jmax (0, currentSongIdx);
+        snap.activeSection = activeSectionIdx;
+        for (const auto& s : setlist) snap.songTitles.add (s.title);
+        for (const auto& mk : markers) snap.sectionNames.add (mk.name);
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto& L = keysLayers[static_cast<size_t> (i)];
+            snap.layerOn[static_cast<size_t> (i)]    = L.enableBtn.getToggleState();
+            snap.layerVols[static_cast<size_t> (i)]  = juce::jlimit (0, 100, juce::roundToInt (((L.volSlider.getValue() + 60.0) / 66.0) * 100.0));
+            snap.layerNames[static_cast<size_t> (i)] = L.title;
+        }
+        for (int m = 0; m < 6; ++m)
+        {
+            snap.fxOn[static_cast<size_t> (m)]          = fxOnBtns[static_cast<size_t> (m)].getToggleState();
+            snap.fxActiveNames[static_cast<size_t> (m)] = fxSourceBoxes[static_cast<size_t> (m)].getText().upToFirstOccurrenceOf ("  [", false, false);
+        }
+        NordRotaryKnob* knobs[12] = {
+            fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
+            fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
+            fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get()
+        };
+        for (int k = 0; k < 12; ++k)
+            snap.fxVals[static_cast<size_t> (k)] = knobs[k] != nullptr ? juce::roundToInt (knobs[k]->getValue() * 100.0f) : 50;
+        for (int i = 0; i < 8; ++i)
+            snap.macros[static_cast<size_t> (i)] = juce::roundToInt (macroKnobs[static_cast<size_t> (i)]->getValue() * 100.0f);
+
+        if (needHttp)
+            tabletRemote.updateSnapshot (snap);
+        if (needBle)
+            bleRemote.updateStateJson (LiveTabletRemoteServer::toCompactJson (snap), forceBleNotify);
     }
 
     void injectLiveKeyboardNote (int midiNote, bool isDown)
@@ -1635,10 +1913,33 @@ private:
         repaint();
     }
 
+    void toggleScenePanel (int panel)
+    {
+        // Nord Stage style independent Panel A & Panel B latching!
+        // Clicking A when B is ON activates BOTH A + B; clicking B when A is ON activates BOTH A + B!
+        if (panel == 0)
+        {
+            if (sceneAOn && sceneBOn) { sceneAOn = false; }
+            else                      { sceneAOn = true; }
+        }
+        else
+        {
+            if (sceneAOn && sceneBOn) { sceneBOn = false; }
+            else                      { sceneBOn = true; }
+        }
+        if (! sceneAOn && ! sceneBOn)
+            sceneAOn = true;
+
+        const int nextMode = (sceneAOn && sceneBOn) ? 2 : (sceneBOn ? 1 : 0);
+        recallSceneMode (nextMode);
+    }
+
     /** mode: 0 = Scene A, 1 = Scene B, 2 = BOTH Scene A + Scene B ON TOGETHER! */
     void recallSceneMode (int mode)
     {
         activeSceneMode = juce::jlimit (0, 2, mode);
+        sceneAOn = (activeSceneMode == 0 || activeSceneMode == 2);
+        sceneBOn = (activeSceneMode == 1 || activeSceneMode == 2);
 
         LiveSceneSnapshot eff;
         if (activeSceneMode == 2)
@@ -1712,9 +2013,9 @@ private:
 
     void updateSceneButtonStyles()
     {
-        sceneABtn.setColour    (juce::TextButton::buttonColourId, activeSceneMode == 0 ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
-        sceneBothBtn.setColour (juce::TextButton::buttonColourId, activeSceneMode == 2 ? TabLogicTheme::kAmberTape.darker (0.18f) : TabLogicTheme::kPanelDark);
-        sceneBBtn.setColour    (juce::TextButton::buttonColourId, activeSceneMode == 1 ? juce::Colour (0xffb83c32) : TabLogicTheme::kPanelDark);
+        sceneABtn.setColour    (juce::TextButton::buttonColourId, sceneAOn ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
+        sceneBothBtn.setColour (juce::TextButton::buttonColourId, (sceneAOn && sceneBOn) ? TabLogicTheme::kAmberTape.darker (0.18f) : TabLogicTheme::kPanelDark);
+        sceneBBtn.setColour    (juce::TextButton::buttonColourId, sceneBOn ? juce::Colour (0xffb83c32) : TabLogicTheme::kPanelDark);
     }
 
     void applyMacroChange (int idx, float v)
@@ -1841,8 +2142,197 @@ private:
             }
         }
         if (setlist.empty())
-            setlist.push_back ({ {}, "Sunday Opener (Demo Live Set)", 120.0, "G major", 4, true });
+            setlist.push_back ({ {}, "Sunday Opener (Live Set)", 120.0, "G major", 4, true, {}, 0 });
+        for (auto& s : setlist)
+            ensureSongHasDefaultPatches (s);
         repaint();
+    }
+
+    void ensureSongHasDefaultPatches (SetlistSong& song)
+    {
+        if (! song.patches.empty()) return;
+        SongPatch p1; p1.name = "1. Intro / Verse Piano"; p1.sceneA = scenes[0]; p1.sceneB = scenes[1]; p1.sceneMode = 0; p1.droneKey = 7;
+        SongPatch p2; p2.name = "2. Chorus Piano + Pad";  p2.sceneA = scenes[0]; p2.sceneB = scenes[1]; p2.sceneMode = 2; p2.droneKey = 7;
+        SongPatch p3; p3.name = "3. Big Bridge Swell";    p3.sceneA = scenes[0]; p3.sceneB = scenes[1]; p3.sceneMode = 1; p3.droneKey = 7;
+        song.patches.push_back (p1);
+        song.patches.push_back (p2);
+        song.patches.push_back (p3);
+        song.activePatchIdx = 0;
+    }
+
+    void createNewBlankSong()
+    {
+        auto* aw = new juce::AlertWindow ("New Stage Song", "Enter Song Title, BPM, and Key:", juce::MessageBoxIconType::NoIcon);
+        aw->addTextEditor ("title", "New Song " + juce::String (static_cast<int> (setlist.size()) + 1), "Song Title:");
+        aw->addTextEditor ("bpm", "120", "Tempo (BPM):");
+        aw->addTextEditor ("key", "G major", "Key:");
+        aw->addButton ("Create", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, aw] (int res)
+        {
+            if (res == 1 && safeThis != nullptr)
+            {
+                SetlistSong s;
+                s.title = aw->getTextEditorContents ("title").trim();
+                if (s.title.isEmpty()) s.title = "Untitled Song";
+                s.bpm = juce::jlimit (40.0, 220.0, aw->getTextEditorContents ("bpm").getDoubleValue());
+                if (s.bpm <= 0.0) s.bpm = 120.0;
+                s.key = aw->getTextEditorContents ("key").trim();
+                if (s.key.isEmpty()) s.key = "G major";
+                s.isBuiltInDemo = true;
+                safeThis->ensureSongHasDefaultPatches (s);
+                safeThis->setlist.push_back (std::move (s));
+                safeThis->loadSongByIndex (static_cast<int> (safeThis->setlist.size()) - 1);
+            }
+            delete aw;
+        }), true);
+    }
+
+    void addPatchToCurrentSong (bool duplicateCurrent)
+    {
+        if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return;
+        storeCurrentScene();
+        auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+        SongPatch p;
+        const int num = static_cast<int> (song.patches.size()) + 1;
+        p.name = juce::String (num) + (duplicateCurrent ? ". Copy Patch" : ". New Patch");
+        p.sceneA = scenes[0];
+        p.sceneB = scenes[1];
+        p.sceneMode = activeSceneMode;
+        p.droneKey = droneEngine.getKeyIndex();
+        song.patches.push_back (p);
+        song.activePatchIdx = static_cast<int> (song.patches.size()) - 1;
+        repaint();
+    }
+
+    void selectSongPatch (int patchIdx)
+    {
+        if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return;
+        auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+        if (patchIdx < 0 || patchIdx >= static_cast<int> (song.patches.size())) return;
+
+        // Save changes to previously active patch before switching!
+        if (song.activePatchIdx >= 0 && song.activePatchIdx < static_cast<int> (song.patches.size()))
+        {
+            storeCurrentScene();
+            auto& prev = song.patches[static_cast<size_t> (song.activePatchIdx)];
+            prev.sceneA = scenes[0]; prev.sceneB = scenes[1]; prev.sceneMode = activeSceneMode; prev.droneKey = droneEngine.getKeyIndex();
+        }
+
+        song.activePatchIdx = patchIdx;
+        const auto& next = song.patches[static_cast<size_t> (patchIdx)];
+        scenes[0] = next.sceneA;
+        scenes[1] = next.sceneB;
+        droneEngine.setKeyIndex (next.droneKey);
+        updateDroneKeyStyles();
+        recallSceneMode (next.sceneMode);
+        repaint();
+    }
+
+    void showPatchContextMenu (int patchIdx)
+    {
+        if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return;
+        auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+        if (patchIdx < 0 || patchIdx >= static_cast<int> (song.patches.size())) return;
+
+        juce::PopupMenu m;
+        m.addItem (1, "Rename Patch...");
+        m.addItem (2, "Duplicate Patch");
+        m.addItem (3, "Store Current Sound Into This Patch");
+        if (song.patches.size() > 1)
+        {
+            m.addSeparator();
+            m.addItem (4, "Delete Patch");
+        }
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, patchIdx] (int r)
+        {
+            if (safeThis == nullptr || r == 0) return;
+            if (safeThis->currentSongIdx < 0 || safeThis->currentSongIdx >= static_cast<int> (safeThis->setlist.size())) return;
+            auto& s = safeThis->setlist[static_cast<size_t> (safeThis->currentSongIdx)];
+            if (patchIdx < 0 || patchIdx >= static_cast<int> (s.patches.size())) return;
+
+            if (r == 1)
+            {
+                auto* aw = new juce::AlertWindow ("Rename Patch", "Enter Patch / Scene Name:", juce::MessageBoxIconType::NoIcon);
+                aw->addTextEditor ("name", s.patches[static_cast<size_t> (patchIdx)].name, "Name:");
+                aw->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                aw->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, aw, patchIdx] (int ok)
+                {
+                    if (ok == 1 && safeThis != nullptr)
+                    {
+                        auto nm = aw->getTextEditorContents ("name").trim();
+                        if (nm.isNotEmpty() && safeThis->currentSongIdx >= 0)
+                            safeThis->setlist[static_cast<size_t> (safeThis->currentSongIdx)].patches[static_cast<size_t> (patchIdx)].name = nm;
+                        safeThis->repaint();
+                    }
+                    delete aw;
+                }), true);
+            }
+            else if (r == 2) { safeThis->addPatchToCurrentSong (true); }
+            else if (r == 3)
+            {
+                safeThis->storeCurrentScene();
+                auto& p = s.patches[static_cast<size_t> (patchIdx)];
+                p.sceneA = safeThis->scenes[0]; p.sceneB = safeThis->scenes[1]; p.sceneMode = safeThis->activeSceneMode;
+                safeThis->repaint();
+            }
+            else if (r == 4 && s.patches.size() > 1)
+            {
+                s.patches.erase (s.patches.begin() + patchIdx);
+                s.activePatchIdx = juce::jlimit (0, static_cast<int> (s.patches.size()) - 1, s.activePatchIdx);
+                safeThis->selectSongPatch (s.activePatchIdx);
+            }
+        });
+    }
+
+    void toggleDeepLiveMixer (bool show)
+    {
+        showDeepMixer = show;
+        if (showDeepMixer && edit != nullptr)
+        {
+            if (liveMixerView == nullptr)
+            {
+                liveMixerView = std::make_unique<MixerView> (*edit);
+                addAndMakeVisible (*liveMixerView);
+            }
+            liveMixerView->rebuildStrips();
+        }
+        resized();
+        repaint();
+    }
+
+    void setStageDeckVisible (bool vis)
+    {
+        for (auto* s : stemStrips) s->setVisible (vis && showTracksSection);
+        sceneABtn.setVisible (vis);
+        sceneBothBtn.setVisible (vis);
+        sceneBBtn.setVisible (vis);
+        storeSceneBtn.setVisible (vis);
+        zoneModeBtn.setVisible (vis);
+        keyZoneMap.setVisible (vis);
+        for (auto& k : macroKnobs) if (k) k->setVisible (vis);
+        for (auto& L : keysLayers)
+        {
+            L.enableBtn.setVisible (vis); L.soloBtn.setVisible (vis);
+            L.pluginBtn.setVisible (vis); L.octBtn.setVisible (vis);
+            L.exprBtn.setVisible (vis);   L.volSlider.setVisible (vis);
+            L.meter.setVisible (vis);
+        }
+        for (int m = 0; m < 6; ++m)
+        {
+            fxOnBtns[static_cast<size_t> (m)].setVisible (vis);
+            fxGuiBtns[static_cast<size_t> (m)].setVisible (vis);
+            fxPrevBtns[static_cast<size_t> (m)].setVisible (vis);
+            fxNextBtns[static_cast<size_t> (m)].setVisible (vis);
+            fxSourceBoxes[static_cast<size_t> (m)].setVisible (vis);
+        }
+        for (auto* k : { fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
+                         fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
+                         fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get() })
+            if (k) k->setVisible (vis);
     }
 
     void loadSongByIndex (int idx)
@@ -1860,6 +2350,7 @@ private:
         queuedSectionIdx = -1;
         activeSectionIdx = 0;
 
+        liveMixerView.reset();
         if (edit != nullptr) edit->getTransport().stop (false, false);
         edit.reset();
 
@@ -2029,12 +2520,58 @@ private:
                 if (auto* t = safeThis->keysLayerTracks[static_cast<size_t> (idx)])
                 {
                     if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
+                    {
                         safeThis->keysLayers[static_cast<size_t> (idx)].pluginBtn.setButtonText (inst->getName());
+                        safeThis->keysLayers[static_cast<size_t> (idx)].loadedInstrumentName = inst->getName();
+                        safeThis->capturePluginThumbnailDelayed (idx, te::ExternalPlugin::Ptr (inst));
+                    }
                     else
+                    {
                         safeThis->keysLayers[static_cast<size_t> (idx)].pluginBtn.setButtonText ("+ Load VST3 / AU");
+                        safeThis->keysLayers[static_cast<size_t> (idx)].loadedInstrumentName.clear();
+                        safeThis->keysLayers[static_cast<size_t> (idx)].pluginThumb = {};
+                    }
                     safeThis->routeAllMidiToKeysRack();
+                    safeThis->repaint();
                 }
             });
+    }
+
+    void openKeysLayerGuiOrMenu (int idx)
+    {
+        auto* tr = keysLayerTracks[static_cast<size_t> (idx)];
+        if (tr == nullptr) return;
+        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*tr))
+        {
+            TabLogicPluginSlots::showPluginGuiWhenReady (te::ExternalPlugin::Ptr (inst));
+            capturePluginThumbnailDelayed (idx, te::ExternalPlugin::Ptr (inst));
+        }
+        else
+        {
+            openKeysLayerPluginMenu (idx);
+        }
+    }
+
+    void capturePluginThumbnailDelayed (int idx, te::ExternalPlugin::Ptr ext)
+    {
+        if (ext == nullptr) return;
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        juce::Timer::callAfterDelay (750, [safeThis, idx, ext]
+        {
+            if (safeThis == nullptr || ext == nullptr || ext->windowState == nullptr) return;
+            if (auto* win = ext->windowState->pluginWindow.get())
+            {
+                if (win->isShowing() && win->getWidth() > 40 && win->getHeight() > 40)
+                {
+                    auto snap = win->createComponentSnapshot (win->getLocalBounds());
+                    if (snap.isValid())
+                    {
+                        safeThis->keysLayers[static_cast<size_t> (idx)].pluginThumb = snap.rescaled (72, 56, juce::Graphics::highResamplingQuality);
+                        safeThis->repaint();
+                    }
+                }
+            }
+        });
     }
 
     void openKeysLayerOctaveMenu (int idx)
@@ -2234,7 +2771,7 @@ private:
         comp->setSize (520, 420);
         juce::DialogWindow::LaunchOptions o;
         o.content.setOwned (comp);
-        o.dialogTitle = "TabLogic Live - Audio & MIDI Setup";
+        o.dialogTitle = "Prosody Stage - Audio & MIDI Setup";
         o.dialogBackgroundColour = TabLogicTheme::kPanelBg;
         o.useNativeTitleBar = true;
         o.launchAsync();
@@ -2249,7 +2786,11 @@ private:
             auto dir = fc.getResult();
             if (dir.isDirectory())
             {
-                setlist.push_back ({ dir, dir.getFileNameWithoutExtension().replaceCharacter ('_', ' '), 120.0, "G major", 4, false });
+                SetlistSong s;
+                s.packageDir = dir;
+                s.title = dir.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+                ensureSongHasDefaultPatches (s);
+                setlist.push_back (std::move (s));
                 loadSongByIndex (static_cast<int> (setlist.size()) - 1);
             }
         });
@@ -2289,35 +2830,67 @@ private:
     // =========================================================================
     void paintSetlistAndDroneSidebar (juce::Graphics& g)
     {
+        // 1. MainStage SONGS panel
         auto sb = setlistBounds.toFloat();
         g.setColour (TabLogicTheme::kPanelBg);
         g.fillRoundedRectangle (sb, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
-        g.setFont (TabLogicTheme::uiFont (9.8f, true));
-        g.drawText ("STAGE SETLIST", setlistBounds.getX() + 10, setlistBounds.getY() + 7, 150, 14, juce::Justification::centredLeft);
+        g.setFont (TabLogicTheme::uiFont (9.6f, true));
+        g.drawText ("SONGS  (SETLIST)", setlistBounds.getX() + 10, setlistBounds.getY() + 6, 160, 14, juce::Justification::centredLeft);
 
-        int y = setlistBounds.getY() + 28;
+        int y = setlistBounds.getY() + 26;
         for (int i = 0; i < static_cast<int> (setlist.size()); ++i)
         {
-            if (y + 34 > setlistBounds.getBottom() - 56) break;
+            if (y + 30 > setlistBounds.getBottom() - 32) break;
             const auto& s = setlist[static_cast<size_t> (i)];
             const bool sel = (i == currentSongIdx);
             juce::Rectangle<float> row (static_cast<float> (setlistBounds.getX() + 8), static_cast<float> (y),
-                                        static_cast<float> (setlistBounds.getWidth() - 16), 34.0f);
+                                        static_cast<float> (setlistBounds.getWidth() - 16), 30.0f);
             g.setColour (sel ? TabLogicTheme::kHeaderBg.brighter (0.14f) : TabLogicTheme::kPanelDark);
             g.fillRoundedRectangle (row, 5.0f);
             g.setColour (sel ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge);
             g.drawRoundedRectangle (row, 5.0f, sel ? 1.4f : 0.8f);
             g.setColour (sel ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
-            g.setFont (TabLogicTheme::uiFont (10.2f, true));
-            g.drawText (juce::String (i + 1) + ". " + s.title, row.toNearestInt().reduced (7, 2).withHeight (15), juce::Justification::centredLeft, true);
+            g.setFont (TabLogicTheme::uiFont (9.8f, true));
+            g.drawText (juce::String (i + 1) + ". " + s.title, row.toNearestInt().reduced (6, 1).withHeight (14), juce::Justification::centredLeft, true);
             g.setColour (TabLogicTheme::kMutedCream);
-            g.setFont (TabLogicTheme::lcdFont (8.2f));
-            g.drawText (juce::String (s.bpm, 0) + " BPM | " + s.key, row.toNearestInt().reduced (7, 2).withTrimmedTop (16), juce::Justification::centredLeft, true);
-            y += 38;
+            g.setFont (TabLogicTheme::lcdFont (8.0f));
+            g.drawText (juce::String (s.bpm, 0) + " BPM | " + s.key, row.toNearestInt().reduced (6, 1).withTrimmedTop (14), juce::Justification::centredLeft, true);
+            y += 34;
         }
         TabLogicTheme::drawConsoleCardFrame (g, sb, 8.0f);
 
+        // 2. MainStage SONG PATCHES / SCENES panel
+        auto pb = patchesBounds.toFloat();
+        g.setColour (TabLogicTheme::kPanelBg);
+        g.fillRoundedRectangle (pb, 8.0f);
+        g.setColour (juce::Colour (0xff46b5d8));
+        g.setFont (TabLogicTheme::uiFont (9.6f, true));
+        g.drawText ("SONG PATCHES  /  PRESETS", patchesBounds.getX() + 10, patchesBounds.getY() + 6, 185, 14, juce::Justification::centredLeft);
+
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+        {
+            const auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+            int py = patchesBounds.getY() + 26;
+            for (int i = 0; i < static_cast<int> (song.patches.size()); ++i)
+            {
+                if (py + 24 > patchesBounds.getBottom() - 56) break;
+                const bool sel = (i == song.activePatchIdx);
+                juce::Rectangle<float> row (static_cast<float> (patchesBounds.getX() + 8), static_cast<float> (py),
+                                            static_cast<float> (patchesBounds.getWidth() - 16), 24.0f);
+                g.setColour (sel ? juce::Colour (0xff275d73).darker (0.2f) : TabLogicTheme::kPanelDark);
+                g.fillRoundedRectangle (row, 4.5f);
+                g.setColour (sel ? juce::Colour (0xff5cd4f2) : TabLogicTheme::kWalnutEdge);
+                g.drawRoundedRectangle (row, 4.5f, sel ? 1.3f : 0.8f);
+                g.setColour (sel ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream);
+                g.setFont (TabLogicTheme::uiFont (9.4f, sel));
+                g.drawText (song.patches[static_cast<size_t> (i)].name, row.toNearestInt().reduced (6, 2), juce::Justification::centredLeft, true);
+                py += 28;
+            }
+        }
+        TabLogicTheme::drawConsoleCardFrame (g, pb, 8.0f);
+
+        // 3. Tonic Drone Pad
         auto db = droneBounds.toFloat();
         g.setColour (TabLogicTheme::kPanelBg);
         g.fillRoundedRectangle (db, 8.0f);
@@ -2384,6 +2957,19 @@ private:
         g.drawText ("STAGE KEYS STACK  &  NORD SCENES",
                     abletonStackBounds.getX() + 10, abletonStackBounds.getY() + 10, 240, 18, juce::Justification::centredLeft);
 
+        // Sleek draggable resize grip below the 88-key MainStage keyboard editor!
+        if (! kbResizeBarBounds.isEmpty())
+        {
+            const float cy = kbResizeBarBounds.toFloat().getCentreY();
+            const float cx = kbResizeBarBounds.toFloat().getCentreX();
+            g.setColour (draggingKbResize ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutRail.brighter (0.15f));
+            g.drawHorizontalLine (static_cast<int> (cy), static_cast<float> (kbResizeBarBounds.getX() + 12),
+                                  static_cast<float> (kbResizeBarBounds.getRight() - 12));
+            g.setColour (draggingKbResize ? TabLogicTheme::kLcdText : TabLogicTheme::kAmberTape.withAlpha (0.75f));
+            for (int d = -2; d <= 2; ++d)
+                g.fillEllipse (cx + static_cast<float> (d) * 7.0f - 1.4f, cy - 1.4f, 2.8f, 2.8f);
+        }
+
         if (! macroRowBounds.isEmpty())
         {
             g.setColour (juce::Colour (0xff121715));
@@ -2407,8 +2993,68 @@ private:
 
             g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.55f));
             g.setFont (TabLogicTheme::uiFont (10.0f, true));
-            g.drawText (L.title, L.rowBounds.getX() + 76, L.rowBounds.getY(), 88, L.rowBounds.getHeight(),
+            g.drawText (L.title, L.rowBounds.getX() + 74, L.rowBounds.getY(), 84, L.rowBounds.getHeight(),
                         juce::Justification::centredLeft, true);
+
+            // Instrument Plugin Thumbnail / Picture Badge on the right of each channel!
+            if (! L.iconBounds.isEmpty())
+            {
+                auto ib = L.iconBounds.toFloat();
+                g.setColour (juce::Colour (0xff101513));
+                g.fillRoundedRectangle (ib, 4.0f);
+                if (L.pluginThumb.isValid())
+                {
+                    g.drawImageWithin (L.pluginThumb, L.iconBounds.getX() + 1, L.iconBounds.getY() + 1,
+                                       L.iconBounds.getWidth() - 2, L.iconBounds.getHeight() - 2,
+                                       juce::RectanglePlacement::fillDestination);
+                }
+                else
+                {
+                    // Tailored hardware instrument icon (Keys / Pad Wave / Synth Saw / Sub Cone)
+                    const auto ic = on ? L.accent : TabLogicTheme::kMutedCream.withAlpha (0.45f);
+                    const auto low = L.loadedInstrumentName.toLowerCase();
+                    if (i == 0 || low.contains ("piano") || low.contains ("keyscape") || low.contains ("rhodes"))
+                    {
+                        auto kb = ib.reduced (4.0f, 5.0f);
+                        g.setColour (ic.withAlpha (0.90f));
+                        g.fillRoundedRectangle (kb, 1.5f);
+                        g.setColour (juce::Colour (0xff101513));
+                        for (int k = 1; k < 5; ++k)
+                            g.drawVerticalLine (static_cast<int> (kb.getX() + kb.getWidth() * static_cast<float> (k) / 5.0f), kb.getY(), kb.getBottom());
+                        for (int k : { 0, 1, 3 })
+                            g.fillRect (kb.getX() + kb.getWidth() * (static_cast<float> (k) + 0.65f) / 5.0f, kb.getY(), kb.getWidth() * 0.13f, kb.getHeight() * 0.58f);
+                    }
+                    else if (i == 1 || low.contains ("pad") || low.contains ("string") || low.contains ("omni"))
+                    {
+                        juce::Path w;
+                        w.startNewSubPath (ib.getX() + 4.0f, ib.getCentreY() + 4.0f);
+                        w.cubicTo (ib.getX() + 11.0f, ib.getY() + 3.0f, ib.getRight() - 11.0f, ib.getBottom() - 3.0f, ib.getRight() - 4.0f, ib.getCentreY() - 3.0f);
+                        g.setColour (ic);
+                        g.strokePath (w, juce::PathStrokeType (1.8f));
+                    }
+                    else if (i == 2 || low.contains ("synth") || low.contains ("lead") || low.contains ("prophet"))
+                    {
+                        juce::Path s;
+                        s.startNewSubPath (ib.getX() + 4.0f, ib.getCentreY() + 4.0f);
+                        s.lineTo (ib.getX() + 12.0f, ib.getCentreY() - 5.0f);
+                        s.lineTo (ib.getX() + 12.0f, ib.getCentreY() + 4.0f);
+                        s.lineTo (ib.getX() + 21.0f, ib.getCentreY() - 5.0f);
+                        s.lineTo (ib.getX() + 21.0f, ib.getCentreY() + 4.0f);
+                        s.lineTo (ib.getRight() - 4.0f, ib.getCentreY() - 4.0f);
+                        g.setColour (ic);
+                        g.strokePath (s, juce::PathStrokeType (1.6f));
+                    }
+                    else
+                    {
+                        const float r = juce::jmin (ib.getWidth(), ib.getHeight()) * 0.34f;
+                        g.setColour (ic);
+                        g.drawEllipse (ib.getCentreX() - r, ib.getCentreY() - r, r * 2.0f, r * 2.0f, 1.6f);
+                        g.fillEllipse (ib.getCentreX() - r * 0.36f, ib.getCentreY() - r * 0.36f, r * 0.72f, r * 0.72f);
+                    }
+                }
+                g.setColour (L.loadedInstrumentName.isNotEmpty() ? L.accent.withAlpha (0.85f) : TabLogicTheme::kWalnutEdge);
+                g.drawRoundedRectangle (ib.reduced (0.5f), 4.0f, 1.0f);
+            }
         }
         TabLogicTheme::drawConsoleCardFrame (g, b, 8.0f);
     }
@@ -2487,24 +3133,8 @@ private:
             else lastTrackedBar = -1;
         }
 
-        // 3. Push live snapshot to Wi-Fi Tablet Remote server if running!
-        if (tabletRemote.isRunning())
-        {
-            LiveTabletRemoteServer::StateSnapshot snap;
-            snap.songTitle = (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
-                                 ? setlist[static_cast<size_t> (currentSongIdx)].title : "TabLogic Live";
-            snap.songKey   = currentSongKey;
-            snap.bpm       = getCurrentBpm();
-            snap.playing   = (edit != nullptr && edit->getTransport().isPlaying());
-            snap.sceneMode = activeSceneMode;
-            snap.droneOn   = droneEngine.isEnabled();
-            snap.droneKey  = droneEngine.getKeyIndex();
-            snap.activeSection = activeSectionIdx;
-            for (const auto& mk : markers) snap.sectionNames.add (mk.name);
-            for (int i = 0; i < 4; ++i) snap.layerOn[static_cast<size_t> (i)] = keysLayers[static_cast<size_t> (i)].enableBtn.getToggleState();
-            for (int i = 0; i < 8; ++i) snap.macros[static_cast<size_t> (i)]  = macroKnobs[static_cast<size_t> (i)]->getValue();
-            tabletRemote.updateSnapshot (snap);
-        }
+        // 3. Push live snapshot to Bluetooth BLE & Wi-Fi Tablet Remote servers!
+        pushRemoteStateSnapshot (false);
 
         repaint (stageLcdBounds);
         if (showTracksSection) repaint (sectionPadsBounds);
@@ -2516,6 +3146,7 @@ private:
     std::unique_ptr<te::Edit> edit;
     LiveAmbientDroneEngine droneEngine;
     LiveTabletRemoteServer tabletRemote;
+    LiveBluetoothRemote    bleRemote;
 
     // Header
     juce::TextButton playBtn         { "PLAY" };
@@ -2523,6 +3154,7 @@ private:
     juce::TextButton prevSongBtn     { "<" };
     juce::TextButton nextSongBtn     { ">" };
     juce::TextButton tracksToggleBtn { "Tracks" };
+    juce::TextButton liveMixerBtn    { "Mixer" };
     juce::ComboBox   controllerBox;
     juce::TextButton ctrlInfoBtn     { "Map" };
     juce::TextButton clickBtn        { "CLICK" };
@@ -2534,16 +3166,20 @@ private:
     juce::TextButton audioSetupBtn   { "Audio" };
     juce::Rectangle<int> stageLcdBounds;
     bool showTracksSection = true;
+    bool showDeepMixer = false;
+    juce::Rectangle<int> deepMixerBounds;
+    std::unique_ptr<MixerView> liveMixerView;
 
-    // Setlist + Drone sidebar
+    // Setlist Songs + Per-Song Patches + Drone sidebar
     std::vector<SetlistSong> setlist;
     int currentSongIdx = -1;
     juce::String currentSongKey = "G major";
-    juce::TextButton addSongBtn { "+ Song" }, refreshSetlistBtn { "Refresh" };
-    juce::TextButton saveRigBtn { "Save Rig" }, loadRigBtn { "Load Rig" };
+    juce::TextButton newSongBtn  { "+ New" }, addSongBtn { "+ Load" }, refreshSetlistBtn { "Refr" };
+    juce::TextButton addPatchBtn { "+ Patch" }, dupPatchBtn { "Dup" };
+    juce::TextButton saveRigBtn  { "Save" }, loadRigBtn { "Load" };
     juce::TextButton droneToggleBtn { "DRONE ON" };
     std::array<juce::TextButton, 12> droneKeyBtns;
-    juce::Rectangle<int> setlistBounds, droneBounds;
+    juce::Rectangle<int> setlistBounds, patchesBounds, droneBounds;
 
     // Tracks & Sections
     std::vector<ArrangementMarkers::Marker> markers;
@@ -2552,27 +3188,34 @@ private:
     juce::Rectangle<int> tracksPanelBounds, sectionPadsBounds, stemsBounds;
     juce::OwnedArray<StemStrip> stemStrips;
 
-    // Ableton Stack + Nord Scenes (A | A+B | B)
+    // Ableton Stack + Nord Scenes (Independent A / B / A+B Latches) + Resizable 88-Key Editor
     juce::TextButton sceneABtn     { "SCENE A" };
     juce::TextButton sceneBothBtn  { "A + B" };
     juce::TextButton sceneBBtn     { "SCENE B" };
     juce::TextButton storeSceneBtn { "Store" };
     juce::TextButton zoneModeBtn   { "KEY ZONES" };
     AbletonKeyZoneMap keyZoneMap;
+    int keyboardHeightPx = 196;
+    juce::Rectangle<int> kbResizeBarBounds;
+    bool draggingKbResize = false;
+    int kbResizeStartY = 0, kbResizeStartH = 196;
     std::array<std::unique_ptr<NordRotaryKnob>, 8> macroKnobs;
     std::array<KeysLayerUi, 4> keysLayers;
     std::array<te::AudioTrack*, 4> keysLayerTracks { nullptr, nullptr, nullptr, nullptr };
     te::AudioTrack* keysBusTrack = nullptr;
     std::array<LiveSceneSnapshot, 2> scenes;
+    bool sceneAOn = true, sceneBOn = false;
     int activeSceneMode = 0; // 0=Scene A, 1=Scene B, 2=BOTH A+B!
     juce::Rectangle<int> abletonStackBounds, macroRowBounds;
 
-    // Nord Stage 4 FX Rack with Dropdowns + External Plugin Slots
+    // Nord Stage 4 FX Rack with < Dropdown > + External Low-Latency Plugin Slots
     NordFxParams fxParams;
     juce::Rectangle<int> nordFxBounds;
     std::array<juce::Rectangle<int>, 6> nordModRects;
     std::array<juce::TextButton, 6> fxOnBtns;
     std::array<juce::TextButton, 6> fxGuiBtns;
+    std::array<juce::TextButton, 6> fxPrevBtns;
+    std::array<juce::TextButton, 6> fxNextBtns;
     std::array<juce::ComboBox, 6>   fxSourceBoxes;
     std::array<std::vector<FxDropdownOption>, 6> fxDropdownOptions;
     std::array<te::ExternalPlugin*, 6> externalFxPlugins { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };

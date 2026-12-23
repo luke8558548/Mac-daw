@@ -17,19 +17,22 @@ namespace te = tracktion;
  */
 struct TrackSendsState
 {
-    static constexpr int kNumBuses = 4;
+    static constexpr int kNumBuses     = 16;
+    static constexpr int kMaxSendSlots = 4;
 
     struct SendSlot
     {
-        int busIndex = -1; // -1 = unassigned ("+ Send"), 0..3 = Bus 1..4
+        int busIndex = -1; // -1 = unassigned ("+ Send"), 0..15 = Bus 1..16
         juce::String busName;
         double gainDb = -60.0; // -60 dB = off
         bool enabled = false;
     };
 
-    std::array<SendSlot, 2> slots {{
+    std::array<SendSlot, kMaxSendSlots> slots {{
         { -1, "Bus 1", -60.0, false },
-        { -1, "Bus 2", -60.0, false }
+        { -1, "Bus 2", -60.0, false },
+        { -1, "Bus 3", -60.0, false },
+        { -1, "Bus 4", -60.0, false }
     }};
 
     static juce::String defaultBusName (int busIndex)
@@ -50,13 +53,26 @@ struct TrackSendsState
 
     static juce::Colour busColour (int busIndex)
     {
-        switch (busIndex)
-        {
-            case 0: return juce::Colour (0xff36c9b8); // Bus 1: Luminous Cyan / Teal
-            case 1: return juce::Colour (0xffb56ef5); // Bus 2: Vibrant Violet / Orchid
-            case 2: return juce::Colour (0xfff27b52); // Bus 3: Warm Coral-Orange
-            default: return juce::Colour (0xffe5c14b); // Bus 4: Bright Studio Gold
-        }
+        static const juce::uint32 kCols[16] = {
+            0xff36c9b8, // Bus 1: Luminous Cyan / Teal
+            0xffb56ef5, // Bus 2: Vibrant Violet / Orchid
+            0xfff27b52, // Bus 3: Warm Coral-Orange
+            0xffe5c14b, // Bus 4: Bright Studio Gold
+            0xff46a8e8, // Bus 5: Sky Azure
+            0xff52d17c, // Bus 6: Emerald Mint
+            0xffe86492, // Bus 7: Studio Rose
+            0xffd99b43, // Bus 8: Warm Amber
+            0xff7b8cf5, // Bus 9: Periwinkle Indigo
+            0xff39d99f, // Bus 10: Seafoam Jade
+            0xfff29a6b, // Bus 11: Sunset Peach
+            0xffc67ef5, // Bus 12: Soft Lavender
+            0xff95d94c, // Bus 13: Lime Leaf
+            0xff4dd6e8, // Bus 14: Glacier Aqua
+            0xffe65c6b, // Bus 15: Crimson Coral
+            0xffcfb06b  // Bus 16: Burnished Brass
+        };
+        const int idx = ((busIndex % 16) + 16) % 16;
+        return juce::Colour (kCols[idx]);
     }
 
     static std::unique_ptr<juce::Drawable> makeBusSwatchIcon (int busIndex, int sz = 10)
@@ -232,11 +248,10 @@ struct TrackSendsState
         std::array<double, kNumBuses> busGainDb {};
         busGainDb.fill (-60.0);
 
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < kMaxSendSlots; ++i)
         {
             const auto& slot = s.slots[static_cast<size_t> (i)];
             int targetBus = slot.busIndex;
-            // Backward compatibility: legacy code setting enabled/gainDb without busIndex maps slot 0->Bus 1, slot 1->Bus 2
             if (targetBus < 0 && slot.enabled && slot.gainDb > -59.5)
                 targetBus = i;
 
@@ -303,7 +318,7 @@ struct TrackSendsState
         if (! tree.isValid())
             return s;
 
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < kMaxSendSlots; ++i)
         {
             auto child = tree.getChildWithProperty ("index", i);
             if (! child.isValid())
@@ -321,7 +336,7 @@ struct TrackSendsState
     static void saveToTrack (te::AudioTrack& track, const TrackSendsState& s)
     {
         auto tree = track.state.getOrCreateChildWithName ("TRACK_SENDS", nullptr);
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < kMaxSendSlots; ++i)
         {
             auto child = tree.getChildWithProperty ("index", i);
             if (! child.isValid())
@@ -348,7 +363,7 @@ struct TrackSendsState
     juce::var toJson() const
     {
         juce::Array<juce::var> arr;
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < kMaxSendSlots; ++i)
         {
             const auto& slot = slots[static_cast<size_t> (i)];
             auto* obj = new juce::DynamicObject();
@@ -995,7 +1010,24 @@ public:
 
     bool hasAnyAssigned() const noexcept
     {
-        return state.slots[0].busIndex >= 0 || state.slots[1].busIndex >= 0;
+        for (const auto& s : state.slots)
+            if (s.busIndex >= 0) return true;
+        return false;
+    }
+
+    int getVisibleSlotCount() const noexcept
+    {
+        // Show 2 slots initially; expand cleanly to 4 slots (2x2) once 2+ sends are used!
+        int used = 0;
+        for (int i = 0; i < TrackSendsState::kMaxSendSlots; ++i)
+            if (state.slots[static_cast<size_t> (i)].busIndex >= 0)
+                used = juce::jmax (used, i + 1);
+        return (used >= 2) ? 4 : 2;
+    }
+
+    int getPreferredHeight() const noexcept
+    {
+        return getVisibleSlotCount() > 2 ? 78 : 42;
     }
 
     std::function<void ()> onSendChanged;
@@ -1018,11 +1050,13 @@ public:
         g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
         g.drawRoundedRectangle (b, 5.0f, 0.85f);
 
-        // Subtle center divider between Send 1 & Send 2
+        const int visCount = getVisibleSlotCount();
         g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.35f));
         g.drawVerticalLine (static_cast<int> (b.getCentreX()), b.getY() + 4.0f, b.getBottom() - 4.0f);
+        if (visCount > 2)
+            g.drawHorizontalLine (static_cast<int> (b.getCentreY()), b.getX() + 4.0f, b.getRight() - 4.0f);
 
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < visCount; ++i)
             paintSlot (g, i);
     }
 
@@ -1146,15 +1180,23 @@ private:
     juce::Rectangle<int> getCellBounds (int idx) const
     {
         auto b = getLocalBounds().reduced (2, 2);
-        const int half = b.getWidth() / 2;
-        return idx == 0 ? b.withWidth (half) : b.withTrimmedLeft (half);
+        const int halfW = b.getWidth() / 2;
+        if (getVisibleSlotCount() <= 2)
+            return (idx == 0) ? b.withWidth (halfW) : b.withTrimmedLeft (halfW);
+
+        const int halfH = b.getHeight() / 2;
+        const int col = idx % 2;
+        const int row = idx / 2;
+        return { b.getX() + col * halfW, b.getY() + row * halfH,
+                 col == 0 ? halfW : (b.getWidth() - halfW),
+                 row == 0 ? halfH : (b.getHeight() - halfH) };
     }
 
     juce::Rectangle<int> getKnobBounds (int idx) const
     {
         auto cell = getCellBounds (idx);
         auto topArea = cell.withTrimmedBottom (13);
-        const int sz = juce::jlimit (16, 24, juce::jmin (topArea.getWidth() - 4, topArea.getHeight()));
+        const int sz = juce::jlimit (15, 22, juce::jmin (topArea.getWidth() - 4, topArea.getHeight()));
         return topArea.withSizeKeepingCentre (sz, sz);
     }
 
@@ -1176,8 +1218,10 @@ private:
 
     int slotAt (juce::Point<int> p) const
     {
-        if (getCellBounds (0).contains (p)) return 0;
-        if (getCellBounds (1).contains (p)) return 1;
+        const int n = getVisibleSlotCount();
+        for (int i = 0; i < n; ++i)
+            if (getCellBounds (i).contains (p))
+                return i;
         return -1;
     }
 
@@ -1321,7 +1365,7 @@ private:
 
     void applyGainDb (int idx, double newDb)
     {
-        if (boundTrack == nullptr || idx < 0 || idx > 1) return;
+        if (boundTrack == nullptr || idx < 0 || idx >= TrackSendsState::kMaxSendSlots) return;
         auto st = TrackSendsState::loadFromTrack (*boundTrack);
         auto& sl = st.slots[static_cast<size_t> (idx)];
         if (sl.busIndex < 0) return;
@@ -1341,21 +1385,26 @@ private:
         const int curBus = cur.busIndex;
 
         juce::PopupMenu m;
-        m.addSectionHeader ("SEND " + juce::String (idx + 1) + " - EMPTY AUX BUSES");
-        static const char* kBusLabels[4] = {
-            "Bus 1  (Cyan - Empty Aux)",
-            "Bus 2  (Violet - Empty Aux)",
-            "Bus 3  (Coral - Empty Aux)",
-            "Bus 4  (Gold - Empty Aux)"
-        };
-        for (int b = 0; b < TrackSendsState::kNumBuses; ++b)
+        m.addSectionHeader ("SEND " + juce::String (idx + 1) + " - AUX BUSES (1 - 16)");
+        for (int b = 0; b < 8; ++b)
         {
-            juce::PopupMenu::Item item (kBusLabels[b]);
+            juce::PopupMenu::Item item ("Bus " + juce::String (b + 1));
             item.itemID = 1 + b;
             item.isTicked = (curBus == b);
             item.image = TrackSendsState::makeBusSwatchIcon (b, 10);
             m.addItem (std::move (item));
         }
+
+        juce::PopupMenu moreBuses;
+        for (int b = 8; b < TrackSendsState::kNumBuses; ++b)
+        {
+            juce::PopupMenu::Item item ("Bus " + juce::String (b + 1));
+            item.itemID = 1 + b;
+            item.isTicked = (curBus == b);
+            item.image = TrackSendsState::makeBusSwatchIcon (b, 10);
+            moreBuses.addItem (std::move (item));
+        }
+        m.addSubMenu ("Bus 9 - 16...", moreBuses);
 
         m.addSeparator();
         juce::PopupMenu presets;
@@ -1366,19 +1415,19 @@ private:
             item.image = TrackSendsState::makeBusSwatchIcon (busIdx, 10);
             presets.addItem (std::move (item));
         };
-        addPreset (20, 0, "Bus 1: Valhalla VintageVerb");
-        addPreset (21, 0, "Bus 1: UADx Capitol Chambers");
-        addPreset (22, 0, "Bus 1: Arturia Rev PLATE-140");
+        addPreset (120, 0, "Bus 1: Valhalla VintageVerb");
+        addPreset (121, 0, "Bus 1: UADx Capitol Chambers");
+        addPreset (122, 0, "Bus 1: Arturia Rev PLATE-140");
         presets.addSeparator();
-        addPreset (23, 1, "Bus 2: Soundtoys EchoBoy Jr");
-        addPreset (24, 1, "Bus 2: UADx Galaxy Tape Echo");
+        addPreset (123, 1, "Bus 2: Soundtoys EchoBoy Jr");
+        addPreset (124, 1, "Bus 2: UADx Galaxy Tape Echo");
         m.addSubMenu ("Go-To Reverb / Delay Presets", presets);
 
         if (curBus >= 0)
         {
             m.addSeparator();
-            m.addItem (10, cur.enabled ? "Mute Send" : "Enable Send");
-            m.addItem (11, "No Send (Remove)");
+            m.addItem (110, cur.enabled ? "Mute Send" : "Enable Send");
+            m.addItem (111, "No Send (Remove)");
         }
 
         auto safeTrack = te::AudioTrack::Ptr (boundTrack);
@@ -1398,7 +1447,7 @@ private:
                 if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
                 sl.enabled = true;
             }
-            else if (id >= 20 && id <= 24)
+            else if (id >= 120 && id <= 124)
             {
                 struct BusPreset { int bus; const char* shortNm; const char* needle; };
                 static const BusPreset kPresets[5] = {
@@ -1408,18 +1457,18 @@ private:
                     { 1, "EchoBoy Jr",  "EchoBoy Jr" },
                     { 1, "Galaxy Echo", "UADx Galaxy Tape" }
                 };
-                const auto& pr = kPresets[id - 20];
+                const auto& pr = kPresets[id - 120];
                 TrackSendsState::ensureAuxBusWithPreset (safeTrack->edit, pr.bus, pr.shortNm, pr.needle);
                 sl.busIndex = pr.bus;
                 sl.busName  = pr.shortNm;
                 if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
                 sl.enabled = true;
             }
-            else if (id == 10)
+            else if (id == 110)
             {
                 sl.enabled = ! sl.enabled;
             }
-            else if (id == 11)
+            else if (id == 111)
             {
                 sl.busIndex = -1;
                 sl.busName  = {};
@@ -1432,7 +1481,7 @@ private:
             if (safeThis->onBusSelected)
                 safeThis->onBusSelected (sl.busIndex);
             const bool auxChanged = (TrackSendsState::getAuxBusTracks (safeTrack->edit).size() != prevAuxCount)
-                                    || (id >= 20 && id <= 24);
+                                    || (id >= 120 && id <= 124);
             if (auxChanged && safeThis->onAuxBusCreated)
                 safeThis->onAuxBusCreated();
             else if (safeThis->onSendChanged)

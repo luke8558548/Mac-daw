@@ -1,6 +1,9 @@
 # Build artifacts
 build/
 cmake-build-*/
+AndroidRemote/.gradle/
+AndroidRemote/app/build/
+AndroidRemote/local.properties
 
 # Cloned dependency (fetched by build.sh and CI)
 tracktion_engine/

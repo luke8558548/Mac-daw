@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 project(TabLogicDAW VERSION 0.1.0 LANGUAGES C CXX)
 
 if (APPLE)
+    enable_language(OBJCXX)
     if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
         set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
     endif()
@@ -17,11 +18,11 @@ add_subdirectory(tracktion_engine/modules/juce ./cmake_build_juce)
 add_subdirectory(tracktion_engine/modules ./cmake_build_tracktion)
 
 juce_add_gui_app(TabLogicDAW
-    PRODUCT_NAME "TabLogicDAW"
+    PRODUCT_NAME "Prosody Studio"
     COMPANY_NAME "Activate Music"
-    BUNDLE_ID "nz.activatemusic.tablogicdaw"
+    BUNDLE_ID "nz.activatemusic.prosodystudio"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "TabLogicDAW needs audio input access to record tracks."
+    MICROPHONE_PERMISSION_TEXT "Prosody Studio needs audio input access to record tracks."
 )
 
 target_sources(TabLogicDAW PRIVATE
@@ -47,6 +48,7 @@ target_sources(TabLogicDAW PRIVATE
     Source/ProQ4CurveReader.h
     Source/AudioTakesAndFades.h
     Source/FlexWarpEngine.h
+    Source/TrackFreezeEngine.h
     Source/LogicProjectImporter.h
     Source/MidiControllerView.h
     Source/ChannelStripPresets.h
@@ -104,27 +106,32 @@ if (APPLE)
     add_custom_command(TARGET TabLogicDAW POST_BUILD
         COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign_app.sh"
                 "$<TARGET_BUNDLE_DIR:TabLogicDAW>"
-                "nz.activatemusic.tablogicdaw"
-        COMMENT "Code-signing TabLogicDAW.app (stable identity if present for persistent macOS Mic permission)"
+                "nz.activatemusic.prosodystudio"
+        COMMENT "Code-signing Prosody Studio.app (stable identity if present for persistent macOS Mic permission)"
     )
 endif()
 
 # ==============================================================================
-# TabLogic Live — Phase 1 Stage Performance App (Keys Rack + Live Tracks + Drone)
+# Prosody Stage — Live Stage Performance App (Keys Rack + Live Tracks + Drone)
 # ==============================================================================
 juce_add_gui_app(TabLogicLive
-    PRODUCT_NAME "TabLogicLive"
+    PRODUCT_NAME "Prosody Stage"
     COMPANY_NAME "Activate Music"
-    BUNDLE_ID "nz.activatemusic.tablogiclive"
+    BUNDLE_ID "nz.activatemusic.prosodystage"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "TabLogic Live needs audio input access for live performance."
+    MICROPHONE_PERMISSION_TEXT "Prosody Stage needs audio input access for live performance."
+    PLIST_TO_MERGE "<plist><dict><key>NSBluetoothAlwaysUsageDescription</key><string>Prosody Stage uses Bluetooth Low Energy to connect directly to Prosody Remote on your tablet without Wi-Fi.</string></dict></plist>"
 )
 
 target_sources(TabLogicLive PRIVATE
     Source/LiveAppMain.cpp
     Source/LiveControllerRouter.h
+    Source/LiveBluetoothRemote.h
+    Source/LiveBluetoothRemote.mm
     Source/LiveKeysEngine.h
     Source/LivePerformanceComponent.h
+    Source/MixerView.h
+    Source/MixerView.cpp
     Source/TabLogicLookAndFeel.h
     Source/ArrangementMarkers.h
     Source/TrackSends.h
@@ -158,6 +165,7 @@ target_compile_definitions(TabLogicLive PRIVATE
 
 if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
     target_compile_options(TabLogicLive PRIVATE -fno-aligned-allocation)
+    target_link_libraries(TabLogicLive PRIVATE "-framework CoreBluetooth")
 endif()
 
 target_link_libraries(TabLogicLive PRIVATE
@@ -175,7 +183,7 @@ if (APPLE)
     add_custom_command(TARGET TabLogicLive POST_BUILD
         COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign_app.sh"
                 "$<TARGET_BUNDLE_DIR:TabLogicLive>"
-                "nz.activatemusic.tablogiclive"
-        COMMENT "Code-signing TabLogicLive.app"
+                "nz.activatemusic.prosodystage"
+        COMMENT "Code-signing Prosody Stage.app"
     )
 endif()

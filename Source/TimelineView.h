@@ -112,6 +112,10 @@ private:
     {
         return { kHeaderW - 26.0f, getMarkerLaneY() + 3.0f, 18.0f, kMarkerH - 6.0f };
     }
+    juce::Rectangle<float> getMarkerSnapBtnBounds() const noexcept
+    {
+        return { kHeaderW - 66.0f, getMarkerLaneY() + 3.0f, 36.0f, kMarkerH - 6.0f };
+    }
     juce::Rectangle<float> getAddTempoBtnBounds() const noexcept
     {
         return { kHeaderW - 26.0f, getTempoLaneY() + 5.0f, 18.0f, 16.0f };
@@ -147,6 +151,7 @@ private:
     te::AutomatableParameter* getAutoParamForTrack (te::AudioTrack& track) const;
     const std::vector<float>& getWaveformPeaks (const juce::File& file);
     te::Clip* duplicateClipOntoTrack (te::Clip& src, double newStartSec);
+    bool reverseClip (te::Clip& clip);
     void showClipContextMenu (te::Clip& clip, int trackIdx);
 
     te::Edit& edit;
@@ -235,12 +240,13 @@ private:
     int hoveredMarkerIdx = -1;
     MarkerHitZone hoveredMarkerZone = MarkerHitZone::None;
     int draggedMarkerIdx = -1;
-    int draggedMarkerOrigBar = 1;
-    int draggedMarkerOrigLen = 4;
-    int draggedMarkerPreviewBar = -1;
-    int draggedMarkerPreviewLen = -1;
+    double draggedMarkerOrigBar = 1.0;
+    double draggedMarkerOrigLen = 4.0;
+    double draggedMarkerPreviewBar = -1.0;
+    double draggedMarkerPreviewLen = -1.0;
     double draggedMarkerClickOffsetBars = 0.0;
     bool markerHasDragged = false;
+    bool markerSnapToBar = true;
     bool addMarkerBtnHovered = false;
     int headerPanStartY = 0;
     int headerPanStartX = 0;

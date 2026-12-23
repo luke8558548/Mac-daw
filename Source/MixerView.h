@@ -26,10 +26,14 @@ class MixerView : public juce::Component,
                   private juce::Timer
 {
 public:
+    enum class ViewFilter { All, TracksOnly, BusesOnly };
+
     explicit MixerView (te::Edit& editToUse);
     ~MixerView() override;
 
     void setSelectedTrackIndex (int idx);
+    void setViewFilter (ViewFilter f);
+    ViewFilter getViewFilter() const noexcept { return viewFilter; }
     void setStripWidth (int px);
     int  getStripWidth() const noexcept { return stripWidthPx; }
     int  getFirstStripFaderHeight() const noexcept { return strips.isEmpty() ? 0 : strips.getFirst()->fader.getHeight(); }
@@ -43,6 +47,7 @@ public:
     std::function<void (int trackIdx)>                                 onOpenEqForTrack;
     std::function<void (int trackIdx, TabLogicPluginSlots::SlotKind)>  onOpenPluginBrowser;
     std::function<void ()>                                             onMixChanged;
+    std::function<void ()>                                             onPopOutMixer;
 
 private:
     void timerCallback() override;
@@ -63,7 +68,7 @@ private:
         juce::Rectangle<int> eqThumbBounds;
         TabLogicPluginSlots::SlotButton midiFxSlot;
         TabLogicPluginSlots::SlotButton instSlot;
-        std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
+        std::array<TabLogicPluginSlots::SlotButton, 5> fxSlots;
 
         TabLogicOutputRow   outputRow;
 
@@ -132,6 +137,11 @@ private:
     te::Edit& edit;
     int selectedTrackIdx = 0;
     int stripWidthPx = 136; // Pinch-to-zoom 102 .. 176 px!
+    ViewFilter viewFilter = ViewFilter::All;
+    juce::TextButton filterAllBtn    { "All" };
+    juce::TextButton filterTracksBtn { "Tracks" };
+    juce::TextButton filterBusesBtn  { "Buses" };
+    juce::TextButton popOutBtn       { "Pop Out" };
     juce::Viewport viewport;
     juce::Component stripContainer;
     juce::OwnedArray<Strip> strips;

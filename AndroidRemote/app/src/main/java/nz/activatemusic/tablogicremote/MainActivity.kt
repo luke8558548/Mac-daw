@@ -1,0 +1,985 @@
+package nz.activatemusic.tablogicremote
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+
+// Botanical Analog + Nord Stage 4 Palette matching TabLogic Live on macOS
+private val BgDeepForest   = Color(0xFF101513)
+private val CardBg         = Color(0xFF1A221F)
+private val CardDark       = Color(0xFF131917)
+private val HeaderBg       = Color(0xFF202A25)
+private val WalnutEdge     = Color(0xFF5D4631)
+private val WalnutBright   = Color(0xFF8A6845)
+private val AmberTape      = Color(0xFFCFAC77)
+private val LcdText        = Color(0xFFF3D08D)
+private val CreamText      = Color(0xFFEBE5D5)
+private val MutedCream     = Color(0xFFA7A090)
+private val PlayGreen      = Color(0xFF519824)
+private val NordRed        = Color(0xFFB83C32)
+private val CyanAccent     = Color(0xFF46B5D8)
+private val PurpleAccent   = Color(0xFF9B66E0)
+private val OrangeAccent   = Color(0xFFE08B3E)
+private val EmeraldAccent  = Color(0xFF46C77C)
+private val GoldAccent     = Color(0xFFE5C14B)
+
+private val LayerColors = listOf(CyanAccent, PurpleAccent, OrangeAccent, EmeraldAccent)
+private val FxColors    = listOf(CyanAccent, Color(0xFFD96357), AmberTape, EmeraldAccent, Color(0xFFB56EF5), GoldAccent)
+private val FxTitles    = listOf("MODULATION", "AMP / DRIVE", "STAGE EQ", "DELAY", "REVERB", "COMPRESSOR")
+private val MacroNames  = listOf("BRIGHT", "SWELL", "WARMTH", "DRIVE", "MOD", "DELAY", "REVERB", "DRONE")
+private val MacroColors = listOf(Color(0xFFE6C754), PurpleAccent, OrangeAccent, Color(0xFFD96357), CyanAccent, EmeraldAccent, Color(0xFFB56EF5), Color(0xFF36C9B8))
+private val DroneKeys   = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+
+class MainActivity : ComponentActivity() {
+    private lateinit var conn: StageConnectionManager
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Never dim or sleep the Samsung Fold / Tab Ultra during a live set!
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        conn = StageConnectionManager(applicationContext)
+
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = AmberTape,
+                    background = BgDeepForest,
+                    surface = CardBg,
+                    onBackground = CreamText,
+                    onSurface = CreamText
+                )
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = BgDeepForest) {
+                    TabLogicRemoteRoot(conn)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        conn.release()
+    }
+}
+
+@Composable
+fun TabLogicRemoteRoot(conn: StageConnectionManager) {
+    val ctx = LocalContext.current
+    val stage by conn.state.collectAsState()
+    val connected by conn.connected.collectAsState()
+    val scanning by conn.scanning.collectAsState()
+    val status by conn.statusText.collectAsState()
+    val mode by conn.mode.collectAsState()
+    val discovered by conn.discovered.collectAsState()
+    val savedHttpUrl by conn.httpUrl.collectAsState()
+
+    var showConnectSheet by remember { mutableStateOf(false) }
+
+    val requiredPerms = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.all { it }) {
+            conn.startBleScanAndConnect()
+        }
+    }
+
+    fun startBluetoothWithPermissions() {
+        val allGranted = requiredPerms.all {
+            ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (allGranted) conn.startBleScanAndConnect()
+        else permLauncher.launch(requiredPerms)
+    }
+
+    // Automatically request Bluetooth and scan on first open!
+    LaunchedEffect(Unit) {
+        val allGranted = requiredPerms.all {
+            ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (allGranted) conn.startBleScanAndConnect()
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgDeepForest)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        val isTabUltra = maxWidth >= 840.dp        // Samsung Galaxy Tab S12 Ultra (14.6" full stage desk)
+        val isFoldUnfolded = maxWidth in 540.dp..839.dp // Samsung Galaxy Z Fold unfolded (hinge-aware dual pane)
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            TopStageHeader(
+                stage = stage,
+                connected = connected,
+                scanning = scanning,
+                status = status,
+                compact = !isTabUltra && !isFoldUnfolded,
+                onCmd = { c, a, b -> conn.sendCommand(c, a, b) },
+                onConnectionClick = { showConnectSheet = true }
+            )
+
+            when {
+                // =============================================================
+                // SAMSUNG TAB ULTRA (14.6" FULL STAGE CONSOLE — ALL CONTROLS LIVE)
+                // =============================================================
+                isTabUltra -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // LEFT 48%: Scenes, Setlist/Sections, 4 Layer On/Off + Volume Faders, Drone
+                        Column(
+                            modifier = Modifier
+                                .weight(0.48f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
+                            PresetsAndSectionsCard(stage, conn)
+                            LayersMixerCard(stage, conn)
+                            DronePadCard(stage, conn)
+                        }
+
+                        // RIGHT 52%: 6 Nord/Plugin FX Modules + 8 Ableton Macros
+                        Column(
+                            modifier = Modifier
+                                .weight(0.52f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            NordFxRackCard(stage, conn, columns = 2)
+                            MacrosCard(stage, conn, columns = 4)
+                        }
+                    }
+                }
+
+                // =============================================================
+                // SAMSUNG FOLD UNFOLDED (HINGE-AWARE DUAL PANE — GREAT FOR FLEX MODE)
+                // =============================================================
+                isFoldUnfolded -> {
+                    var leftTab by remember { mutableIntStateOf(0) } // 0=Mix & Drone, 1=Songs & Pads
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Left Half (Left of Fold Hinge)
+                        Column(
+                            modifier = Modifier
+                                .weight(0.49f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StageTogglePill("MIX & DRONE", leftTab == 0, AmberTape, Modifier.weight(1f)) { leftTab = 0 }
+                                StageTogglePill("SONGS & PADS", leftTab == 1, CyanAccent, Modifier.weight(1f)) { leftTab = 1 }
+                            }
+                            if (leftTab == 0) {
+                                LayersMixerCard(stage, conn)
+                                DronePadCard(stage, conn)
+                            } else {
+                                PresetsAndSectionsCard(stage, conn)
+                            }
+                        }
+
+                        // Right Half (Right of Fold Hinge — Dedicated Effects & Macros!)
+                        Column(
+                            modifier = Modifier
+                                .weight(0.51f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NordFxRackCard(stage, conn, columns = 2)
+                            MacrosCard(stage, conn, columns = 2)
+                        }
+                    }
+                }
+
+                // =============================================================
+                // SAMSUNG FOLD COVER SCREEN (COMPACT ONE-HANDED 4-TAB REMOTE)
+                // =============================================================
+                else -> {
+                    var activeTab by remember { mutableIntStateOf(0) }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (activeTab) {
+                                0 -> {
+                                    PresetsAndSectionsCard(stage, conn)
+                                    DronePadCard(stage, conn)
+                                }
+                                1 -> LayersMixerCard(stage, conn)
+                                2 -> NordFxRackCard(stage, conn, columns = 1)
+                                else -> MacrosCard(stage, conn, columns = 2)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(HeaderBg)
+                                .border(1.dp, WalnutEdge)
+                                .padding(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val tabs = listOf("STAGE", "MIX", "EFFECTS", "MACROS")
+                            tabs.forEachIndexed { idx, label ->
+                                StageTogglePill(label, activeTab == idx, AmberTape, Modifier.weight(1f)) { activeTab = idx }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showConnectSheet) {
+        ConnectionDialog(
+            mode = mode,
+            connected = connected,
+            scanning = scanning,
+            status = status,
+            discovered = discovered,
+            initialHttpUrl = savedHttpUrl,
+            onScanBle = { startBluetoothWithPermissions() },
+            onSelectBleDevice = { conn.connectToBleAddress(it.address) },
+            onDisconnectBle = { conn.disconnectBle(true) },
+            onConnectHttp = { conn.connectHttp(it) },
+            onDismiss = { showConnectSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun TopStageHeader(
+    stage: StageState,
+    connected: Boolean,
+    scanning: Boolean,
+    status: String,
+    compact: Boolean,
+    onCmd: (String, String, String) -> Unit,
+    onConnectionClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(HeaderBg, CardDark)))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // PLAY / STOP
+            StageActionButton(
+                text = if (stage.playing) "STOP" else "PLAY",
+                bg = if (stage.playing) AmberTape.copy(alpha = 0.85f) else PlayGreen,
+                fg = if (stage.playing) Color.Black else Color.White,
+                onClick = { onCmd("play", "", "") }
+            )
+
+            if (!compact) {
+                StageActionButton("<", CardBg, CreamText) { onCmd("prev", "", "") }
+                StageActionButton(">", CardBg, CreamText) { onCmd("next", "", "") }
+            }
+
+            // OLED Song / BPM / Key Display
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF14110C))
+                    .border(1.dp, WalnutBright.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = stage.songTitle,
+                    color = LcdText,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (compact) 13.sp else 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${stage.bpm} BPM  |  ${stage.songKey}",
+                    color = AmberTape,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+
+            if (!compact) {
+                StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) { onCmd("click", "", "") }
+                StageTogglePill("LOOP", stage.loopOn, AmberTape) { onCmd("loop", "", "") }
+            }
+
+            // Bluetooth / Connection Pill
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (connected) Color(0xFF1B4B5C) else CardBg)
+                    .border(1.dp, if (connected) CyanAccent else WalnutBright, RoundedCornerShape(8.dp))
+                    .clickable { onConnectionClick() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (connected) Color(0xFF4CFF9B) else if (scanning) AmberTape else NordRed)
+                )
+                Text(
+                    text = if (compact) (if (connected) "BLE" else "LINK") else (if (connected) "BT LIVE" else status.take(14)),
+                    color = CreamText,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+
+            StageActionButton("PANIC", NordRed, Color.White) { onCmd("panic", "", "") }
+        }
+        // Signature Amber Tape Thread
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(Brush.horizontalGradient(listOf(WalnutEdge, AmberTape, WalnutEdge)))
+        )
+    }
+}
+
+@Composable
+private fun SceneBarCard(activeScene: Int, onSelect: (Int) -> Unit) {
+    ConsoleCard(title = "NORD LAYER SCENES") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SceneButton("SCENE A", activeScene == 0, Color(0xFF275D73), CyanAccent, Modifier.weight(1f)) { onSelect(0) }
+            SceneButton("BOTH  A + B", activeScene == 2, Color(0xFF8C6223), AmberTape, Modifier.weight(1.15f)) { onSelect(2) }
+            SceneButton("SCENE B", activeScene == 1, Color(0xFF8F2D26), Color(0xFFFF7A70), Modifier.weight(1f)) { onSelect(1) }
+        }
+    }
+}
+
+@Composable
+private fun SceneButton(label: String, active: Boolean, activeBg: Color, borderCol: Color, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) activeBg else CardDark)
+            .border(if (active) 2.dp else 1.dp, if (active) borderCol else WalnutEdge, RoundedCornerShape(8.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (active) Color.White else MutedCream,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 13.sp,
+            letterSpacing = 0.5.sp
+        )
+    }
+}
+
+@Composable
+private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManager) {
+    ConsoleCard(title = "SETLIST PRESETS  &  SECTION PADS") {
+        // Songs / Presets strip
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(stage.songs) { idx, name ->
+                val sel = idx == stage.songIdx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (sel) HeaderBg else CardDark)
+                        .border(if (sel) 1.5.dp else 1.dp, if (sel) AmberTape else WalnutEdge, RoundedCornerShape(7.dp))
+                        .clickable { conn.sendCommand("song", idx.toString()) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = "${idx + 1}. $name",
+                        color = if (sel) LcdText else CreamText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        // Quantized Section Jump Pads
+        val padColors = listOf(CyanAccent, EmeraldAccent, OrangeAccent, PurpleAccent, GoldAccent, Color(0xFFE05D7E))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            stage.sections.take(6).forEachIndexed { idx, name ->
+                val act = idx == stage.activeSec
+                val col = padColors[idx % padColors.size]
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (act) col.copy(alpha = 0.35f) else CardDark)
+                        .border(if (act) 2.dp else 1.dp, if (act) col else WalnutEdge, RoundedCornerShape(7.dp))
+                        .clickable { conn.sendCommand("sec", idx.toString()) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = name.uppercase(),
+                        color = if (act) Color.White else CreamText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
+    ConsoleCard(title = "KEYS STACK LAYERS  (ON/OFF & VOLUME)") {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            for (i in 0..3) {
+                val on = stage.layerOn.getOrElse(i) { false }
+                val vol = stage.layerVols.getOrElse(i) { 85 }
+                val accent = LayerColors[i]
+                val db = (-60.0 + (vol / 100.0) * 66.0)
+                val dbLabel = if (vol <= 1) "-inf" else String.format("%+.1fdB", db)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (on) HeaderBg else CardDark)
+                        .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // ON/OFF Toggle Button
+                    Box(
+                        modifier = Modifier
+                            .width(54.dp)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (on) accent.copy(alpha = 0.85f) else BgDeepForest)
+                            .border(1.dp, if (on) Color.White.copy(alpha = 0.5f) else WalnutEdge, RoundedCornerShape(6.dp))
+                            .clickable { conn.sendCommand("layer", i.toString()) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (on) "ON" else "OFF",
+                            color = if (on) Color.Black else MutedCream,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stage.layerNames.getOrElse(i) { "Layer ${i + 1}" },
+                                color = if (on) CreamText else MutedCream,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = dbLabel,
+                                color = if (on) accent else MutedCream,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Slider(
+                            value = vol / 100f,
+                            onValueChange = { f ->
+                                val pct = (f * 100f).toInt().coerceIn(0, 100)
+                                conn.sendCommand("lvol", i.toString(), pct.toString(), throttleKey = "lvol_$i")
+                            },
+                            onValueChangeFinished = {
+                                val pct = stage.layerVols.getOrElse(i) { 85 }
+                                conn.sendCommand("lvol", i.toString(), pct.toString(), forceSend = true)
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = if (on) accent else MutedCream,
+                                activeTrackColor = if (on) accent else WalnutEdge,
+                                inactiveTrackColor = BgDeepForest
+                            ),
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, columns: Int) {
+    // Knob index mapping matching LivePerformanceComponent.h fxval[0..11]
+    val knobSpecs = listOf(
+        listOf(0 to "RATE", 1 to "DEPTH"),          // 0: Modulation
+        listOf(2 to "DRIVE", 3 to "TONE"),          // 1: Amp / Drive
+        listOf(4 to "LOW", 5 to "MID", 6 to "HIGH"),// 2: Stage EQ
+        listOf(7 to "FDBK", 8 to "MIX"),            // 3: Delay
+        listOf(9 to "DECAY", 10 to "MIX"),          // 4: Reverb
+        listOf(11 to "COMP")                        // 5: Compressor
+    )
+
+    ConsoleCard(title = "NORD FX RACK  (BUILT-IN + MY PLUGINS)", topAccent = NordRed) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val rows = (0 until 6).chunked(columns)
+            rows.forEach { rowIndices ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowIndices.forEach { m ->
+                        val on = stage.fxOn.getOrElse(m) { false }
+                        val accent = FxColors[m]
+                        val activePreset = stage.fxNames.getOrElse(m) { FxTitles[m] }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (on) HeaderBg else CardDark)
+                                .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            // Module Header + ON/OFF Power Switch
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (on) accent else MutedCream.copy(alpha = 0.25f))
+                                    )
+                                    Text(
+                                        text = FxTitles[m],
+                                        color = if (on) CreamText else MutedCream,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (on) accent else BgDeepForest)
+                                        .border(1.dp, if (on) Color.White.copy(alpha = 0.4f) else WalnutEdge, RoundedCornerShape(5.dp))
+                                        .clickable { conn.sendCommand("fxon", m.toString()) }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (on) "ON" else "OFF",
+                                        color = if (on) Color.Black else MutedCream,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+
+                            // Preset / Plugin Selector (< Active Plugin/Mode >)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(BgDeepForest)
+                                    .border(1.dp, WalnutEdge, RoundedCornerShape(6.dp)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clickable { conn.sendCommand("fxprev", m.toString()) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text("<", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+
+                                Text(
+                                    text = activePreset,
+                                    color = if (on) LcdText else MutedCream,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .clickable { conn.sendCommand("fxnext", m.toString()) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text(">", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                            }
+
+                            // Parameter Sliders for this FX Module
+                            knobSpecs[m].forEach { (knobIdx, label) ->
+                                val pct = stage.fxVals.getOrElse(knobIdx) { 50 }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = MutedCream,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.width(38.dp)
+                                    )
+                                    Slider(
+                                        value = pct / 100f,
+                                        onValueChange = { f ->
+                                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                                            conn.sendCommand("fxval", knobIdx.toString(), p.toString(), throttleKey = "fx_$knobIdx")
+                                        },
+                                        onValueChangeFinished = {
+                                            val p = stage.fxVals.getOrElse(knobIdx) { 50 }
+                                            conn.sendCommand("fxval", knobIdx.toString(), p.toString(), forceSend = true)
+                                        },
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = if (on) accent else MutedCream,
+                                            activeTrackColor = if (on) accent else WalnutEdge,
+                                            inactiveTrackColor = BgDeepForest
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(26.dp)
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        color = if (on) accent else MutedCream,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.width(30.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacrosCard(stage: StageState, conn: StageConnectionManager, columns: Int) {
+    ConsoleCard(title = "8 LIVE PERFORMANCE MACROS") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val rows = (0 until 8).chunked(columns)
+            rows.forEach { rowIndices ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowIndices.forEach { i ->
+                        val pct = stage.macros.getOrElse(i) { 50 }
+                        val col = MacroColors[i]
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(CardDark)
+                                .border(1.dp, WalnutEdge, RoundedCornerShape(7.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(MacroNames[i], color = CreamText, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                Text("$pct%", color = col, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            }
+                            Slider(
+                                value = pct / 100f,
+                                onValueChange = { f ->
+                                    val p = (f * 100f).toInt().coerceIn(0, 100)
+                                    conn.sendCommand("macro", i.toString(), p.toString(), throttleKey = "mac_$i")
+                                },
+                                onValueChangeFinished = {
+                                    val p = stage.macros.getOrElse(i) { 50 }
+                                    conn.sendCommand("macro", i.toString(), p.toString(), forceSend = true)
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = col,
+                                    activeTrackColor = col,
+                                    inactiveTrackColor = BgDeepForest
+                                ),
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DronePadCard(stage: StageState, conn: StageConnectionManager) {
+    ConsoleCard(
+        title = "AMBIENT TONIC DRONE PAD",
+        headerExtra = {
+            StageTogglePill(if (stage.droneOn) "DRONE ON" else "DRONE OFF", stage.droneOn, CyanAccent) {
+                conn.sendCommand("droneToggle")
+            }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            DroneKeys.chunked(6).forEachIndexed { rowIdx, keys ->
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    keys.forEachIndexed { colIdx, k ->
+                        val ki = rowIdx * 6 + colIdx
+                        val active = stage.droneOn && stage.droneKey == ki
+                        val selected = stage.droneKey == ki
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) Color(0xFF2C7C96) else if (selected) HeaderBg else CardDark)
+                                .border(1.dp, if (active) CyanAccent else WalnutEdge, RoundedCornerShape(6.dp))
+                                .clickable { conn.sendCommand("droneKey", ki.toString()) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(k, color = if (active) Color.White else CreamText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsoleCard(
+    title: String,
+    topAccent: Color = WalnutBright,
+    headerExtra: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(CardBg)
+            .border(1.dp, WalnutEdge, RoundedCornerShape(10.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(topAccent)
+        )
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    color = AmberTape,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.8.sp
+                )
+                headerExtra?.invoke()
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun StageActionButton(text: String, bg: Color, fg: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .border(1.dp, WalnutBright.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = fg, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun StageTogglePill(
+    text: String,
+    active: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (active) accent.copy(alpha = 0.28f) else CardDark)
+            .border(1.dp, if (active) accent else WalnutEdge, RoundedCornerShape(7.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = if (active) Color.White else MutedCream, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun ConnectionDialog(
+    mode: TransportMode,
+    connected: Boolean,
+    scanning: Boolean,
+    status: String,
+    discovered: List<DiscoveredBleMac>,
+    initialHttpUrl: String,
+    onScanBle: () -> Unit,
+    onSelectBleDevice: (DiscoveredBleMac) -> Unit,
+    onDisconnectBle: () -> Unit,
+    onConnectHttp: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var urlText by remember { mutableStateOf(initialHttpUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        title = { Text("Connect to Prosody Stage (Mac)", color = LcdText, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Status: $status", color = if (connected) EmeraldAccent else AmberTape, fontSize = 12.sp)
+
+                // Primary: Bluetooth Low Energy (No Wi-Fi needed!)
+                Text("1. BLUETOOTH (NO WI-FI REQUIRED)", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onScanBle,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF275D73)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (scanning) "Scanning..." else "Scan & Connect BT", color = Color.White)
+                    }
+                    if (connected && mode == TransportMode.BLUETOOTH_BLE) {
+                        OutlinedButton(onClick = onDisconnectBle, border = BorderStroke(1.dp, NordRed)) {
+                            Text("Disconnect", color = NordRed)
+                        }
+                    }
+                }
+
+                if (discovered.isNotEmpty()) {
+                    discovered.forEach { dev ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CardDark)
+                                .border(1.dp, CyanAccent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                .clickable { onSelectBleDevice(dev) }
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(dev.name, color = CreamText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("${dev.rssi} dBm", color = CyanAccent, fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = WalnutEdge)
+
+                // Fallback: USB-C Cable (adb reverse / tether) or Wi-Fi Hotspot
+                Text("2. USB-C CABLE / HOTSPOT FALLBACK", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                OutlinedTextField(
+                    value = urlText,
+                    onValueChange = { urlText = it },
+                    label = { Text("Mac URL (e.g. http://127.0.0.1:8765)", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { onConnectHttp(urlText) },
+                    colors = ButtonDefaults.buttonColors(containerColor = WalnutBright),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Connect via USB-C / Local URL", color = Color.White)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = AmberTape) }
+        }
+    )
+}

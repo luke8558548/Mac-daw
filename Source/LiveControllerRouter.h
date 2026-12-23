@@ -39,25 +39,37 @@ struct LiveHardwareCcBus
 
         if (prof == LiveControllerProfile::NovationMk3)
         {
-            // Novation Launchkey / SL Mk3:
-            //  - 8 Rotary Pots: CC 21..28 -> 8 Ableton Macros (BRIGHT..DRONE)
-            //  - 4 Faders:      CC 41..44 -> 4 Live Keys Rack Layer Volumes
-            //  - Extra Faders:  CC 45..48 -> Macros 4..7 (Mod, Delay, Reverb, Drone)
-            if (ccNum >= 21 && ccNum <= 28)
+            // Novation Launch Control XL Mk3 & Launchkey / SL Mk3:
+            //  - Launch Control XL3 Faders 1..4 (CC 77..80) or Launchkey (CC 41..44) -> 4 Keys Layer Volumes
+            //  - Launch Control XL3 Faders 5..8 (CC 81..84) or Launchkey (CC 45..48) -> Mod, Delay, Reverb, Drone
+            //  - Launch Control XL3 Row 1/2/3 Knobs (CC 13..20, CC 29..36, CC 49..56) or Pots (CC 21..28) -> 8 Macros
+            if (ccNum >= 13 && ccNum <= 20)
+            {
+                const int m = ccNum - 13;
+                macroValues[static_cast<size_t> (m)].store (norm, std::memory_order_relaxed);
+                macroDirtyMask.fetch_or (1u << m, std::memory_order_relaxed);
+            }
+            else if (ccNum >= 21 && ccNum <= 28)
             {
                 const int m = ccNum - 21;
                 macroValues[static_cast<size_t> (m)].store (norm, std::memory_order_relaxed);
                 macroDirtyMask.fetch_or (1u << m, std::memory_order_relaxed);
             }
-            else if (ccNum >= 41 && ccNum <= 44)
+            else if (ccNum >= 29 && ccNum <= 36)
             {
-                const int l = ccNum - 41;
+                const int m = ccNum - 29;
+                macroValues[static_cast<size_t> (m)].store (norm, std::memory_order_relaxed);
+                macroDirtyMask.fetch_or (1u << m, std::memory_order_relaxed);
+            }
+            else if ((ccNum >= 77 && ccNum <= 80) || (ccNum >= 41 && ccNum <= 44))
+            {
+                const int l = (ccNum >= 77) ? (ccNum - 77) : (ccNum - 41);
                 layerValues[static_cast<size_t> (l)].store (norm, std::memory_order_relaxed);
                 layerDirtyMask.fetch_or (1u << l, std::memory_order_relaxed);
             }
-            else if (ccNum >= 45 && ccNum <= 48)
+            else if ((ccNum >= 81 && ccNum <= 84) || (ccNum >= 45 && ccNum <= 48))
             {
-                const int m = 4 + (ccNum - 45);
+                const int m = 4 + ((ccNum >= 81) ? (ccNum - 81) : (ccNum - 45));
                 macroValues[static_cast<size_t> (m)].store (norm, std::memory_order_relaxed);
                 macroDirtyMask.fetch_or (1u << m, std::memory_order_relaxed);
             }
@@ -131,18 +143,65 @@ class LiveTabletRemoteServer : private juce::Thread
 public:
     struct StateSnapshot
     {
-        juce::String songTitle = "TabLogic Live";
+        juce::String songTitle = "Prosody Stage";
         juce::String songKey = "G major";
         double bpm = 120.0;
         bool playing = false;
+        bool clickOn = false;
+        bool loopOn = false;
         int sceneMode = 0; // 0=A, 1=B, 2=Both A+B
         bool droneOn = false;
         int droneKey = 7;
+        int songIndex = 0;
+        juce::StringArray songTitles;
         juce::StringArray sectionNames;
         int activeSection = 0;
         std::array<bool, 4> layerOn { true, false, false, false };
-        std::array<float, 8> macros { 0.55f, 0.85f, 0.45f, 0.25f, 0.40f, 0.24f, 0.30f, 0.65f };
+        std::array<int, 4> layerVols { 91, 85, 85, 85 }; // 0..100 (-60..+6 dB)
+        std::array<juce::String, 4> layerNames { "1. Piano", "2. Pad", "3. Lead", "4. Bass" };
+        std::array<bool, 6> fxOn { false, false, true, false, true, true };
+        std::array<juce::String, 6> fxActiveNames { "Chorus", "Warm Tube", "Stage EQ", "1/4 Delay", "Hall", "Optical Comp" };
+        std::array<int, 12> fxVals { 35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32 };
+        std::array<int, 8> macros { 55, 85, 45, 25, 40, 24, 30, 65 };
     };
+
+    static juce::String toCompactJson (const StateSnapshot& s)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("song", s.songTitle);
+        o->setProperty ("key", s.songKey);
+        o->setProperty ("bpm", juce::roundToInt (s.bpm));
+        o->setProperty ("playing", s.playing);
+        o->setProperty ("click", s.clickOn);
+        o->setProperty ("loop", s.loopOn);
+        o->setProperty ("scene", s.sceneMode);
+        o->setProperty ("droneOn", s.droneOn);
+        o->setProperty ("droneKey", s.droneKey);
+        o->setProperty ("songIdx", s.songIndex);
+        o->setProperty ("activeSec", s.activeSection);
+
+        juce::Array<juce::var> songs, secs, lays, lvols, lnames, fxo, fxn, fxv, macs;
+        for (const auto& sn : s.songTitles) songs.add (sn);
+        for (const auto& sn : s.sectionNames) secs.add (sn);
+        for (bool on : s.layerOn) lays.add (on);
+        for (int lv : s.layerVols) lvols.add (lv);
+        for (const auto& ln : s.layerNames) lnames.add (ln);
+        for (bool on : s.fxOn) fxo.add (on);
+        for (const auto& fn : s.fxActiveNames) fxn.add (fn);
+        for (int fv : s.fxVals) fxv.add (fv);
+        for (int mv : s.macros) macs.add (mv);
+
+        o->setProperty ("songs", songs);
+        o->setProperty ("sections", secs);
+        o->setProperty ("layers", lays);
+        o->setProperty ("layerVols", lvols);
+        o->setProperty ("layerNames", lnames);
+        o->setProperty ("fxOn", fxo);
+        o->setProperty ("fxNames", fxn);
+        o->setProperty ("fxVals", fxv);
+        o->setProperty ("macros", macs);
+        return juce::JSON::toString (juce::var (o), true);
+    }
 
     LiveTabletRemoteServer() : juce::Thread ("TabLogicLiveRemoteServer") {}
     ~LiveTabletRemoteServer() override { stopServer(); }
@@ -264,23 +323,7 @@ private:
             const juce::SpinLock::ScopedLockType sl (snapLock);
             s = snapshot;
         }
-        auto* o = new juce::DynamicObject();
-        o->setProperty ("song", s.songTitle);
-        o->setProperty ("key", s.songKey);
-        o->setProperty ("bpm", s.bpm);
-        o->setProperty ("playing", s.playing);
-        o->setProperty ("scene", s.sceneMode);
-        o->setProperty ("droneOn", s.droneOn);
-        o->setProperty ("droneKey", s.droneKey);
-        o->setProperty ("activeSec", s.activeSection);
-        juce::Array<juce::var> secs, lays, macs;
-        for (const auto& sn : s.sectionNames) secs.add (sn);
-        for (bool on : s.layerOn) lays.add (on);
-        for (float mv : s.macros) macs.add (mv);
-        o->setProperty ("sections", secs);
-        o->setProperty ("layers", lays);
-        o->setProperty ("macros", macs);
-        return juce::JSON::toString (juce::var (o));
+        return toCompactJson (s);
     }
 
     static juce::String buildTabletHtml()
