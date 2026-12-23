@@ -52,11 +52,26 @@ struct TrackSendsState
     {
         switch (busIndex)
         {
-            case 0: return TabLogicTheme::kAmberTape;
-            case 1: return juce::Colour (0xff4ea88a);
-            case 2: return TabLogicTheme::kPlaySurfaceBdr.brighter (0.28f);
-            default: return juce::Colour (0xff7da2b8);
+            case 0: return juce::Colour (0xff36c9b8); // Bus 1: Luminous Cyan / Teal
+            case 1: return juce::Colour (0xffb56ef5); // Bus 2: Vibrant Violet / Orchid
+            case 2: return juce::Colour (0xfff27b52); // Bus 3: Warm Coral-Orange
+            default: return juce::Colour (0xffe5c14b); // Bus 4: Bright Studio Gold
         }
+    }
+
+    static std::unique_ptr<juce::Drawable> makeBusSwatchIcon (int busIndex, int sz = 10)
+    {
+        juce::Image img (juce::Image::ARGB, sz * 2, sz * 2, true);
+        juce::Graphics ig (img);
+        ig.addTransform (juce::AffineTransform::scale (2.0f));
+        const auto c = busColour (busIndex);
+        ig.setColour (c);
+        ig.fillEllipse (1.0f, 1.0f, static_cast<float> (sz) - 2.0f, static_cast<float> (sz) - 2.0f);
+        ig.setColour (juce::Colours::white.withAlpha (0.45f));
+        ig.drawEllipse (1.0f, 1.0f, static_cast<float> (sz) - 2.0f, static_cast<float> (sz) - 2.0f, 0.8f);
+        auto dr = std::make_unique<juce::DrawableImage> (img);
+        dr->setBoundingBox (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (sz), static_cast<float> (sz)));
+        return dr;
     }
 
     static bool isAuxBusTrack (const te::AudioTrack& track)
@@ -913,4 +928,451 @@ private:
     te::AudioTrack* boundTrack = nullptr;
     int outBusIdx = -1;
     bool hovered = false;
+};
+
+/**
+ * Creative Console Bus Send Knob Bank mounted directly BELOW the Pan Wheel on Channel Strips!
+ *  - Houses 2 side-by-side colour-coded miniature rotary Send Knobs in a dark recessed hardware bay.
+ *  - Each Bus (Bus 1..4) lights up in its own vibrant signature colour (Cyan, Violet, Coral, Gold)
+ *    with a glowing 270-degree LED ring arc, metallic knob cap, and clickable Bus badge underneath.
+ *  - Interactions:
+ *      - Click unassigned knob / click label pill / right-click knob -> pick Empty Aux Bus 1..4 or Reverb/Delay Preset
+ *      - Drag vertically or two-finger trackpad scroll on assigned knob -> -inf..+6 dB (flashes exact dB!)
+ *      - Double-click assigned knob -> toggle -10.0 dB / 0.0 dB
+ *      - Option-click knob or pill -> Mute / Unmute send cleanly
+ */
+class TabLogicBusKnobBank : public juce::Component,
+                            public juce::SettableTooltipClient
+{
+public:
+    TabLogicBusKnobBank()
+    {
+        setTooltip ("Bus Sends: drag knob for level, click pill or right-click to pick Bus 1-4 / FX Preset, Opt+Click to mute");
+    }
+
+    void bind (te::AudioTrack* track)
+    {
+        boundTrack = track;
+        refreshFromTrack();
+    }
+
+    void refreshFromTrack()
+    {
+        if (boundTrack == nullptr)
+        {
+            state = {};
+        }
+        else
+        {
+            state = TrackSendsState::loadFromTrack (*boundTrack);
+        }
+        repaint();
+    }
+
+    bool hasAnyAssigned() const noexcept
+    {
+        return state.slots[0].busIndex >= 0 || state.slots[1].busIndex >= 0;
+    }
+
+    std::function<void ()> onSendChanged;
+    std::function<void ()> onAuxBusCreated;
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat().reduced (0.5f);
+
+        // Recessed dark analog console well
+        g.setColour (TabLogicTheme::kForestBg.darker (0.26f));
+        g.fillRoundedRectangle (b, 5.0f);
+        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+        g.drawRoundedRectangle (b, 5.0f, 0.85f);
+
+        // Subtle center divider between Send 1 & Send 2
+        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.35f));
+        g.drawVerticalLine (static_cast<int> (b.getCentreX()), b.getY() + 4.0f, b.getBottom() - 4.0f);
+
+        for (int i = 0; i < 2; ++i)
+            paintSlot (g, i);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int prevSlot = hoveredSlot;
+        const bool prevOverKnob = hoveredOverKnob;
+        hoveredSlot = slotAt (e.getPosition());
+        hoveredOverKnob = (hoveredSlot >= 0 && getKnobBounds (hoveredSlot).expanded (3).contains (e.getPosition()));
+
+        if (hoveredSlot >= 0 && state.slots[static_cast<size_t> (hoveredSlot)].busIndex >= 0 && hoveredOverKnob)
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        else if (hoveredSlot >= 0)
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        else
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+
+        if (hoveredSlot != prevSlot || hoveredOverKnob != prevOverKnob)
+            repaint();
+    }
+
+    void mouseEnter (const juce::MouseEvent& e) override { mouseMove (e); }
+    void mouseExit  (const juce::MouseEvent&) override
+    {
+        hoveredSlot = -1;
+        hoveredOverKnob = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (boundTrack == nullptr) return;
+        const int idx = slotAt (e.getPosition());
+        if (idx < 0) return;
+
+        const auto& sl = state.slots[static_cast<size_t> (idx)];
+        const bool assigned = (sl.busIndex >= 0);
+
+        if (e.mods.isPopupMenu())
+        {
+            openBusMenu (idx);
+            return;
+        }
+
+        if (assigned && e.mods.isAltDown())
+        {
+            auto st = TrackSendsState::loadFromTrack (*boundTrack);
+            auto& target = st.slots[static_cast<size_t> (idx)];
+            target.enabled = ! target.enabled;
+            TrackSendsState::saveToTrack (*boundTrack, st);
+            refreshFromTrack();
+            if (onSendChanged) onSendChanged();
+            return;
+        }
+
+        if (assigned && getKnobBounds (idx).expanded (3).contains (e.getPosition()))
+        {
+            draggingSlot = idx;
+            dragStartY = e.y;
+            dragStartDb = sl.gainDb;
+            hasDragged = false;
+            repaint();
+            return;
+        }
+
+        openBusMenu (idx);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (draggingSlot < 0 || boundTrack == nullptr) return;
+        const int dy = dragStartY - e.y;
+        if (std::abs (dy) >= 2) hasDragged = true;
+        const double sens = e.mods.isShiftDown() ? 0.15 : 0.45;
+        applyGainDb (draggingSlot, juce::jlimit (-60.0, 6.0, dragStartDb + static_cast<double> (dy) * sens));
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (draggingSlot >= 0)
+        {
+            draggingSlot = -1;
+            hasDragged = false;
+            repaint();
+        }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (boundTrack == nullptr) return;
+        const int idx = slotAt (e.getPosition());
+        if (idx < 0) return;
+        const auto& sl = state.slots[static_cast<size_t> (idx)];
+        if (sl.busIndex >= 0 && getKnobBounds (idx).expanded (3).contains (e.getPosition()))
+            applyGainDb (idx, std::abs (sl.gainDb - (-10.0)) < 1.0 ? 0.0 : -10.0);
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (boundTrack == nullptr || std::abs (wheel.deltaY) <= 0.001f) return;
+        const int idx = slotAt (e.getPosition());
+        if (idx < 0) return;
+        const auto& sl = state.slots[static_cast<size_t> (idx)];
+        if (sl.busIndex >= 0)
+        {
+            const double step = (wheel.deltaY > 0.0f ? 1.5 : -1.5) * (e.mods.isShiftDown() ? 0.3 : 1.0);
+            applyGainDb (idx, juce::jlimit (-60.0, 6.0, sl.gainDb + step));
+        }
+    }
+
+private:
+    juce::Rectangle<int> getCellBounds (int idx) const
+    {
+        auto b = getLocalBounds().reduced (2, 2);
+        const int half = b.getWidth() / 2;
+        return idx == 0 ? b.withWidth (half) : b.withTrimmedLeft (half);
+    }
+
+    juce::Rectangle<int> getKnobBounds (int idx) const
+    {
+        auto cell = getCellBounds (idx);
+        auto topArea = cell.withTrimmedBottom (13);
+        const int sz = juce::jlimit (16, 24, juce::jmin (topArea.getWidth() - 4, topArea.getHeight()));
+        return topArea.withSizeKeepingCentre (sz, sz);
+    }
+
+    juce::Rectangle<int> getLabelBounds (int idx) const
+    {
+        return getCellBounds (idx).removeFromBottom (13).reduced (2, 0);
+    }
+
+    int slotAt (juce::Point<int> p) const
+    {
+        if (getCellBounds (0).contains (p)) return 0;
+        if (getCellBounds (1).contains (p)) return 1;
+        return -1;
+    }
+
+    void paintSlot (juce::Graphics& g, int idx) const
+    {
+        const auto& sl = state.slots[static_cast<size_t> (idx)];
+        const bool assigned = (sl.busIndex >= 0);
+        const bool isDrag = (draggingSlot == idx);
+        const bool isHov = (hoveredSlot == idx);
+        const juce::Colour busCol = assigned ? TrackSendsState::busColour (sl.busIndex) : TabLogicTheme::kMutedCream;
+
+        auto kb = getKnobBounds (idx).toFloat();
+        const float r  = juce::jmin (kb.getWidth(), kb.getHeight()) * 0.5f;
+        const float cx = kb.getCentreX();
+        const float cy = kb.getCentreY();
+
+        constexpr float startAng = juce::MathConstants<float>::pi * 1.25f;
+        constexpr float endAng   = juce::MathConstants<float>::pi * 2.75f;
+
+        if (assigned)
+        {
+            const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> ((sl.gainDb + 60.0) / 66.0));
+            const float curAng = startAng + norm * (endAng - startAng);
+
+            // Soft colour aura behind active Bus knob
+            if (sl.enabled && norm > 0.01f)
+            {
+                g.setColour (busCol.withAlpha (isDrag ? 0.28f : 0.14f));
+                g.fillEllipse (cx - r - 1.5f, cy - r - 1.5f, (r + 1.5f) * 2.0f, (r + 1.5f) * 2.0f);
+            }
+
+            // Machined dark metallic knob body
+            juce::ColourGradient capGrad (
+                (isDrag || (isHov && hoveredOverKnob)) ? TabLogicTheme::kHeaderBg.brighter (0.22f)
+                                                       : TabLogicTheme::kPanelBg.brighter (0.10f),
+                cx, cy - r, TabLogicTheme::kForestBg.darker (0.4f), cx, cy + r, false);
+            g.setGradientFill (capGrad);
+            g.fillEllipse (cx - r + 1.5f, cy - r + 1.5f, (r - 1.5f) * 2.0f, (r - 1.5f) * 2.0f);
+
+            // Background 270-degree LED track
+            juce::Path trackArc;
+            trackArc.addCentredArc (cx, cy, r - 1.0f, r - 1.0f, 0.0f, startAng, endAng, true);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
+            g.strokePath (trackArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            // Glowing bus-colour level ring!
+            if (sl.enabled && norm > 0.01f)
+            {
+                juce::Path valArc;
+                valArc.addCentredArc (cx, cy, r - 1.0f, r - 1.0f, 0.0f, startAng, curAng, true);
+                g.setColour (busCol.withAlpha (0.32f));
+                g.strokePath (valArc, juce::PathStrokeType (4.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (busCol);
+                g.strokePath (valArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            // Crisp pointer needle + center dot
+            const float px = cx + std::sin (curAng) * (r - 3.0f);
+            const float py = cy - std::cos (curAng) * (r - 3.0f);
+            g.setColour (sl.enabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.45f));
+            g.drawLine (cx, cy, px, py, 1.5f);
+            g.setColour (sl.enabled ? busCol : TabLogicTheme::kMutedCream.withAlpha (0.4f));
+            g.fillEllipse (cx - 1.5f, cy - 1.5f, 3.0f, 3.0f);
+        }
+        else
+        {
+            // Subtle empty analog socket ready to add a coloured Bus knob!
+            g.setColour (isHov ? TabLogicTheme::kPanelBg.brighter (0.08f) : TabLogicTheme::kPanelDark.withAlpha (0.75f));
+            g.fillEllipse (cx - r + 1.0f, cy - r + 1.0f, (r - 1.0f) * 2.0f, (r - 1.0f) * 2.0f);
+
+            g.setColour (isHov ? TabLogicTheme::kAmberTape.withAlpha (0.65f) : TabLogicTheme::kWalnutEdge.withAlpha (0.7f));
+            g.drawEllipse (cx - r + 1.2f, cy - r + 1.2f, (r - 1.2f) * 2.0f, (r - 1.2f) * 2.0f, 1.0f);
+
+            // Crisp '+' inside empty dial
+            g.setColour (isHov ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.55f));
+            g.drawLine (cx - 3.2f, cy, cx + 3.2f, cy, 1.2f);
+            g.drawLine (cx, cy - 3.2f, cx, cy + 3.2f, 1.2f);
+        }
+
+        // Bottom clickable coloured Bus badge / live dB readout pill
+        auto lb = getLabelBounds (idx).toFloat();
+        if (assigned)
+        {
+            g.setColour (sl.enabled ? busCol.darker (0.62f).withAlpha (isHov ? 0.95f : 0.85f)
+                                    : TabLogicTheme::kPanelDark);
+            g.fillRoundedRectangle (lb, 3.0f);
+            g.setColour (sl.enabled ? busCol.withAlpha (0.75f) : TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+            g.drawRoundedRectangle (lb, 3.0f, 0.75f);
+
+            juce::String txt;
+            if (isDrag || (isHov && hoveredOverKnob))
+            {
+                txt = (sl.gainDb <= -59.5 || ! sl.enabled)
+                          ? "Off"
+                          : ((sl.gainDb > 0.05 ? "+" : "") + juce::String (sl.gainDb, 1));
+            }
+            else
+            {
+                const juce::String shortTag = "B" + juce::String (sl.busIndex + 1);
+                if (sl.busName.isNotEmpty() && ! sl.busName.startsWithIgnoreCase ("Bus ") && lb.getWidth() >= 42.0f)
+                    txt = shortTag + " " + sl.busName.substring (0, 4);
+                else
+                    txt = (lb.getWidth() >= 44.0f) ? ("Bus " + juce::String (sl.busIndex + 1)) : shortTag;
+            }
+
+            g.setColour (isDrag ? TabLogicTheme::kLcdText
+                                : (sl.enabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f)));
+            g.setFont (isDrag ? TabLogicTheme::lcdFont (8.2f) : TabLogicTheme::uiFont (8.4f, true));
+            g.drawText (txt, lb.toNearestInt().reduced (2, 0), juce::Justification::centred, true);
+        }
+        else
+        {
+            g.setColour (isHov ? TabLogicTheme::kCreamText.withAlpha (0.85f) : TabLogicTheme::kMutedCream.withAlpha (0.55f));
+            g.setFont (TabLogicTheme::uiFont (8.0f, false));
+            g.drawText (idx == 0 ? "+ Bus" : "+ Bus", lb.toNearestInt(), juce::Justification::centred, true);
+        }
+    }
+
+    void applyGainDb (int idx, double newDb)
+    {
+        if (boundTrack == nullptr || idx < 0 || idx > 1) return;
+        auto st = TrackSendsState::loadFromTrack (*boundTrack);
+        auto& sl = st.slots[static_cast<size_t> (idx)];
+        if (sl.busIndex < 0) return;
+        if (sl.busName.isEmpty()) sl.busName = TrackSendsState::defaultBusName (sl.busIndex);
+        sl.gainDb  = newDb;
+        sl.enabled = (newDb > -59.5);
+        TrackSendsState::saveToTrack (*boundTrack, st);
+        state = st;
+        repaint();
+        if (onSendChanged) onSendChanged();
+    }
+
+    void openBusMenu (int idx)
+    {
+        if (boundTrack == nullptr) return;
+        const auto& cur = state.slots[static_cast<size_t> (idx)];
+        const int curBus = cur.busIndex;
+
+        juce::PopupMenu m;
+        m.addSectionHeader ("SEND " + juce::String (idx + 1) + " - EMPTY AUX BUSES");
+        static const char* kBusLabels[4] = {
+            "Bus 1  (Cyan - Empty Aux)",
+            "Bus 2  (Violet - Empty Aux)",
+            "Bus 3  (Coral - Empty Aux)",
+            "Bus 4  (Gold - Empty Aux)"
+        };
+        for (int b = 0; b < TrackSendsState::kNumBuses; ++b)
+        {
+            juce::PopupMenu::Item item (kBusLabels[b]);
+            item.itemID = 1 + b;
+            item.isTicked = (curBus == b);
+            item.image = TrackSendsState::makeBusSwatchIcon (b, 10);
+            m.addItem (std::move (item));
+        }
+
+        m.addSeparator();
+        juce::PopupMenu presets;
+        auto addPreset = [&presets] (int id, int busIdx, const char* title)
+        {
+            juce::PopupMenu::Item item (title);
+            item.itemID = id;
+            item.image = TrackSendsState::makeBusSwatchIcon (busIdx, 10);
+            presets.addItem (std::move (item));
+        };
+        addPreset (20, 0, "Bus 1: Valhalla VintageVerb");
+        addPreset (21, 0, "Bus 1: UADx Capitol Chambers");
+        addPreset (22, 0, "Bus 1: Arturia Rev PLATE-140");
+        presets.addSeparator();
+        addPreset (23, 1, "Bus 2: Soundtoys EchoBoy Jr");
+        addPreset (24, 1, "Bus 2: UADx Galaxy Tape Echo");
+        m.addSubMenu ("Go-To Reverb / Delay Presets", presets);
+
+        if (curBus >= 0)
+        {
+            m.addSeparator();
+            m.addItem (10, cur.enabled ? "Mute Send" : "Enable Send");
+            m.addItem (11, "No Send (Remove)");
+        }
+
+        auto safeTrack = te::AudioTrack::Ptr (boundTrack);
+        juce::Component::SafePointer<TabLogicBusKnobBank> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safeThis, safeTrack, idx] (int id)
+        {
+            if (safeThis == nullptr || safeTrack == nullptr || id == 0) return;
+            const int prevAuxCount = TrackSendsState::getAuxBusTracks (safeTrack->edit).size();
+            auto st = TrackSendsState::loadFromTrack (*safeTrack);
+            auto& sl = st.slots[static_cast<size_t> (idx)];
+
+            if (id >= 1 && id <= TrackSendsState::kNumBuses)
+            {
+                const int newBus = id - 1;
+                sl.busIndex = newBus;
+                sl.busName  = TrackSendsState::defaultBusName (newBus);
+                if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
+                sl.enabled = true;
+            }
+            else if (id >= 20 && id <= 24)
+            {
+                struct BusPreset { int bus; const char* shortNm; const char* needle; };
+                static const BusPreset kPresets[5] = {
+                    { 0, "VintageVerb", "ValhallaVintageVerb" },
+                    { 0, "Chambers",    "UADx Capitol Chambers" },
+                    { 0, "PLATE-140",   "Rev PLATE-140" },
+                    { 1, "EchoBoy Jr",  "EchoBoy Jr" },
+                    { 1, "Galaxy Echo", "UADx Galaxy Tape" }
+                };
+                const auto& pr = kPresets[id - 20];
+                TrackSendsState::ensureAuxBusWithPreset (safeTrack->edit, pr.bus, pr.shortNm, pr.needle);
+                sl.busIndex = pr.bus;
+                sl.busName  = pr.shortNm;
+                if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
+                sl.enabled = true;
+            }
+            else if (id == 10)
+            {
+                sl.enabled = ! sl.enabled;
+            }
+            else if (id == 11)
+            {
+                sl.busIndex = -1;
+                sl.busName  = {};
+                sl.enabled  = false;
+                sl.gainDb   = -60.0;
+            }
+
+            TrackSendsState::saveToTrack (*safeTrack, st);
+            safeThis->refreshFromTrack();
+            const bool auxChanged = (TrackSendsState::getAuxBusTracks (safeTrack->edit).size() != prevAuxCount)
+                                    || (id >= 20 && id <= 24);
+            if (auxChanged && safeThis->onAuxBusCreated)
+                safeThis->onAuxBusCreated();
+            else if (safeThis->onSendChanged)
+                safeThis->onSendChanged();
+        });
+    }
+
+    te::AudioTrack* boundTrack = nullptr;
+    TrackSendsState state;
+    int hoveredSlot = -1;
+    bool hoveredOverKnob = false;
+    int draggingSlot = -1;
+    int dragStartY = 0;
+    double dragStartDb = -10.0;
+    bool hasDragged = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TabLogicBusKnobBank)
 };

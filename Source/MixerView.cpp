@@ -160,22 +160,16 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
         addAndMakeVisible (slot);
     }
 
-    // Dynamic Sends with compact Logic Pro circular Send Wheels!
-    auto wireSend = [this] (TabLogicSendSlotRow& row, int slotIdx)
+    // Creative Colour-Coded Bus Send Knobs directly BELOW Pan on the channel strip!
+    busKnobBank.bind (track);
+    busKnobBank.onSendChanged = [this] { if (onChange) onChange(); };
+    busKnobBank.onAuxBusCreated = [this]
     {
-        row.bind (track, slotIdx);
-        row.onSendChanged = [this] { resized(); if (onChange) onChange(); };
-        row.onAuxBusCreated = [this]
-        {
-            resized();
-            if (onChange) onChange();
-            if (onRequestRebuild)
-                juce::MessageManager::callAsync ([cb = onRequestRebuild] { if (cb) cb(); });
-        };
-        addAndMakeVisible (row);
+        if (onChange) onChange();
+        if (onRequestRebuild)
+            juce::MessageManager::callAsync ([cb = onRequestRebuild] { if (cb) cb(); });
     };
-    wireSend (sendRow1, 0);
-    wireSend (sendRow2, 1);
+    addAndMakeVisible (busKnobBank);
 
     outputRow.bind (&t);
     outputRow.onChanged = [this] { if (onChange) onChange(); };
@@ -305,8 +299,7 @@ void MixerView::Strip::refreshPluginSlots()
             slot.setSlotState ("+ FX", false, false);
     }
 
-    sendRow1.refreshFromTrack();
-    sendRow2.refreshFromTrack();
+    busKnobBank.refreshFromTrack();
     outputRow.refreshFromTrack();
     resized();
 }
@@ -387,29 +380,26 @@ void MixerView::Strip::resized()
         }
     }
 
-    // Dynamic Sends with compact 18px circular Logic Send Wheel!
+    // Output Routing pill above Pan; Creative Colour-Coded Bus Send Knobs directly BELOW Pan!
     const bool showSends = ! isAuxBus;
-    const bool showSend2 = (showSends && (sendRow1.isAssigned() || sendRow2.isAssigned()));
-    sendRow1.setVisible (showSends);
-    sendRow2.setVisible (showSend2);
     outputRow.setVisible (showSends);
     if (showSends)
     {
         a.removeFromTop (1);
-        sendRow1.setBounds (a.removeFromTop (18));
-        if (showSend2)
-        {
-            a.removeFromTop (2);
-            sendRow2.setBounds (a.removeFromTop (18));
-        }
-        a.removeFromTop (2);
         outputRow.setBounds (a.removeFromTop (16));
         a.removeFromTop (3);
     }
 
-    // Compact 20px inline Logic Pro Pan Wheel!
+    // Compact 20px inline Logic Pro Pan Wheel -> Colour-Coded Bus Knob Bank below!
     panWheel.setBounds (a.removeFromTop (20));
     a.removeFromTop (3);
+
+    busKnobBank.setVisible (showSends);
+    if (showSends)
+    {
+        busKnobBank.setBounds (a.removeFromTop (40));
+        a.removeFromTop (3);
+    }
 
     // Bottom M / S / R / I + dB Readout
     auto btnRow = a.removeFromBottom (20);
@@ -493,17 +483,33 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     {
         juce::PopupMenu m;
         m.addSectionHeader ("CREATE EMPTY AUX BUS");
-        m.addItem (1, "Bus 1  (Empty Aux)");
-        m.addItem (2, "Bus 2  (Empty Aux)");
-        m.addItem (3, "Bus 3  (Empty Aux)");
-        m.addItem (4, "Bus 4  (Empty Aux)");
+        static const char* kAuxLabels[4] = {
+            "Bus 1  (Cyan - Empty Aux)",
+            "Bus 2  (Violet - Empty Aux)",
+            "Bus 3  (Coral - Empty Aux)",
+            "Bus 4  (Gold - Empty Aux)"
+        };
+        for (int b = 0; b < TrackSendsState::kNumBuses; ++b)
+        {
+            juce::PopupMenu::Item item (kAuxLabels[b]);
+            item.itemID = 1 + b;
+            item.image = TrackSendsState::makeBusSwatchIcon (b, 10);
+            m.addItem (std::move (item));
+        }
         m.addSeparator();
         m.addSectionHeader ("GO-TO REVERB / DELAY PRESETS");
-        m.addItem (20, "Bus 1: Valhalla VintageVerb");
-        m.addItem (21, "Bus 1: UADx Capitol Chambers");
-        m.addItem (22, "Bus 1: Arturia Rev PLATE-140");
-        m.addItem (23, "Bus 2: Soundtoys EchoBoy Jr");
-        m.addItem (24, "Bus 2: UADx Galaxy Tape Echo");
+        auto addPre = [&m] (int id, int busIdx, const char* title)
+        {
+            juce::PopupMenu::Item item (title);
+            item.itemID = id;
+            item.image = TrackSendsState::makeBusSwatchIcon (busIdx, 10);
+            m.addItem (std::move (item));
+        };
+        addPre (20, 0, "Bus 1: Valhalla VintageVerb");
+        addPre (21, 0, "Bus 1: UADx Capitol Chambers");
+        addPre (22, 0, "Bus 1: Arturia Rev PLATE-140");
+        addPre (23, 1, "Bus 2: Soundtoys EchoBoy Jr");
+        addPre (24, 1, "Bus 2: UADx Galaxy Tape Echo");
 
         juce::Component::SafePointer<MasterStrip> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addAuxBtn), [safeThis] (int id)
@@ -795,7 +801,7 @@ void MixerView::resized()
     for (auto* s : strips)
     {
         if (s->isAuxBus) hasAux = true;
-        const int extra = juce::jmax (0, s->visibleFxSlots - 1) + (s->sendRow2.isVisible() ? 1 : 0);
+        const int extra = juce::jmax (0, s->visibleFxSlots - 1);
         maxExtraSlots = juce::jmax (maxExtraSlots, extra);
     }
 
@@ -803,7 +809,7 @@ void MixerView::resized()
     const int totalW = juce::jmax (a.getWidth(), strips.size() * (stripWidthPx + gap) + dividerW);
 
     // Guarantee tall, comfortable Logic Pro Volume Faders (>= 135 px fader travel always!)
-    const int minStripH = 336 + maxExtraSlots * 20;
+    const int minStripH = 348 + maxExtraSlots * 18;
     const int stripH = juce::jmax (minStripH, a.getHeight() - (totalW > a.getWidth() ? 8 : 0));
     stripContainer.setSize (totalW, stripH);
 

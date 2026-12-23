@@ -846,6 +846,34 @@ namespace TabLogicSelfTest
                                    && TrackSendsState::getMusicalTracks (*edit)[0]->getName() == "Grand Keyscape";
             r.check (renamedOk, "Timeline inline Track Rename updates track name cleanly");
 
+            // Verify 4 distinct vibrant Bus colours for Bus Knobs below Pan
+            const auto b0 = TrackSendsState::busColour (0);
+            const auto b1 = TrackSendsState::busColour (1);
+            const auto b2 = TrackSendsState::busColour (2);
+            const auto b3 = TrackSendsState::busColour (3);
+            const bool distinctBusCols = (b0 != b1 && b0 != b2 && b0 != b3 && b1 != b2 && b1 != b3 && b2 != b3);
+            r.check (distinctBusCols, "Bus Send Knob colours (Bus 1..4) are 4 distinct vibrant colours");
+
+            // Verify full Arrangement Markers CRUD (add, rename, move, colour, section end, delete including empty!)
+            ArrangementMarkers::addMarkerAtBar (*edit, 5); // Verse at bar 5
+            ArrangementMarkers::addMarkerAtBar (*edit, 9, "Big Chorus", "#e07a5f");
+            const bool renamedMk = ArrangementMarkers::renameMarker (*edit, 1, "Verse 1");
+            const int movedIdx = ArrangementMarkers::moveMarkerToBar (*edit, 1, 6);
+            const bool colMk = ArrangementMarkers::setMarkerColour (*edit, movedIdx, "#4e89c9");
+            const auto mkList = ArrangementMarkers::loadFromEdit (*edit);
+            const int introEnd = ArrangementMarkers::getSectionEndBar (mkList, 0, 4);
+            const bool mkCrudOk = (renamedMk && colMk && mkList.size() == 3
+                                   && mkList[1].name == "Verse 1" && mkList[1].bar == 6
+                                   && mkList[1].colourHex == "#4e89c9" && introEnd == 6);
+            ArrangementMarkers::deleteMarker (*edit, 2);
+            ArrangementMarkers::deleteMarker (*edit, 1);
+            ArrangementMarkers::deleteMarker (*edit, 0);
+            const bool deletedAllOk = ArrangementMarkers::loadFromEdit (*edit).empty();
+            ArrangementMarkers::addMarkerAtBar (*edit, 1, "Intro", "#4d8966");
+            r.check (mkCrudOk && deletedAllOk,
+                     "Arrangement Markers full CRUD (add, rename, move bar, colour, section bounds, delete all) verified",
+                     "count=" + juce::String (static_cast<int> (mkList.size())) + ", introEnd=" + juce::String (introEnd));
+
             NewTrackSpec audioSpec;
             audioSpec.kind = NewTrackSpec::Kind::Audio;
             audioSpec.count = 3;

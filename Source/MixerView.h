@@ -65,11 +65,10 @@ private:
         TabLogicPluginSlots::SlotButton instSlot;
         std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
 
-        TabLogicSendSlotRow sendRow1;
-        TabLogicSendSlotRow sendRow2;
         TabLogicOutputRow   outputRow;
 
         TabLogicPanWheel panWheel;
+        TabLogicBusKnobBank busKnobBank;
         juce::Slider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;

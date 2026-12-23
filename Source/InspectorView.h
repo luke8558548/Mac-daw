@@ -55,20 +55,20 @@ private:
     juce::Label headerTitle;
     juce::TextButton settingBtn { "Setting" };
     juce::Rectangle<int> eqThumbBounds;
+    juce::Rectangle<int> dynBadgeBounds;
 
     // Logic Pro MIDI FX + Instrument + Dynamic Audio FX insert slots
     TabLogicPluginSlots::SlotButton midiFxSlot;
     TabLogicPluginSlots::SlotButton instSlot;
     std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
 
-    // Dynamic Sends with compact circular Logic Pro Send Wheels + Track Output Routing
-    TabLogicSendSlotRow sendRow1;
-    TabLogicSendSlotRow sendRow2;
+    // Track Output Routing (above channel strips)
     TabLogicOutputRow   outputRow;
 
-    // Selected track strip (compact Pan Wheel -> tall generous Fader!)
+    // Selected track strip (Pan Wheel -> Creative Colour-Coded Bus Knobs -> Tall Fader!)
     juce::Label trackStripTitle;
     TabLogicPanWheel trackPanWheel;
+    TabLogicBusKnobBank busKnobBank;
     juce::Slider trackFader;
     LevelMeterBar trackMeter { true };
     juce::Label trackDbLabel;

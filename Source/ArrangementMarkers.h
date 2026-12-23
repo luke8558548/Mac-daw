@@ -9,8 +9,9 @@
 namespace te = tracktion;
 
 /**
- * Song arrangement markers (Intro, Verse, Chorus, Bridge, Outro) persisted on
+ * Song arrangement markers (Intro, Verse, Pre-Chorus, Chorus, Bridge, Outro) persisted on
  * te::Edit::state and exported directly into lukedaw/1 project.json & tablet/manifest.json.
+ * Supports full interactive editing: add, rename, move to bar, change colour, loop section, and delete.
  */
 struct ArrangementMarkers
 {
@@ -21,10 +22,69 @@ struct ArrangementMarkers
         juce::String colourHex = "#4d8966";
     };
 
+    static constexpr int kNumPaletteColours = 8;
+
+    static const char* paletteHex (int idx) noexcept
+    {
+        static const char* kHex[kNumPaletteColours] = {
+            "#4d8966", "#4e89c9", "#cfac77", "#e07a5f",
+            "#9b6ad6", "#36c9b8", "#7ac74f", "#8c9aa8"
+        };
+        return kHex[juce::jlimit (0, kNumPaletteColours - 1, idx)];
+    }
+
+    static const char* paletteName (int idx) noexcept
+    {
+        static const char* kNames[kNumPaletteColours] = {
+            "Forest Emerald", "Ocean Blue", "Warm Amber", "Sunset Coral",
+            "Royal Orchid", "Luminous Teal", "Meadow Lime", "Warm Slate"
+        };
+        return kNames[juce::jlimit (0, kNumPaletteColours - 1, idx)];
+    }
+
+    static constexpr int kNumQuickSections = 9;
+
+    static const char* quickSectionName (int idx) noexcept
+    {
+        static const char* kSections[kNumQuickSections] = {
+            "Intro", "Verse", "Pre-Chorus", "Chorus", "Verse 2", "Bridge", "Solo", "Breakdown", "Outro"
+        };
+        return kSections[juce::jlimit (0, kNumQuickSections - 1, idx)];
+    }
+
+    static const char* defaultColourForSection (int idx) noexcept
+    {
+        return paletteHex (idx % kNumPaletteColours);
+    }
+
+    static juce::Colour colourFromHex (const juce::String& hex)
+    {
+        const auto clean = hex.trimCharactersAtStart ("#");
+        if (clean.length() == 6)
+            return juce::Colour::fromString ("ff" + clean);
+        return juce::Colour (0xff4d8966);
+    }
+
+    static std::unique_ptr<juce::Drawable> makeColourSwatchIcon (const juce::String& hex, int sz = 10)
+    {
+        juce::Image img (juce::Image::ARGB, sz * 2, sz * 2, true);
+        juce::Graphics ig (img);
+        ig.addTransform (juce::AffineTransform::scale (2.0f));
+        ig.setColour (colourFromHex (hex));
+        ig.fillRoundedRectangle (1.0f, 1.0f, static_cast<float> (sz) - 2.0f, static_cast<float> (sz) - 2.0f, 2.5f);
+        ig.setColour (juce::Colours::white.withAlpha (0.4f));
+        ig.drawRoundedRectangle (1.0f, 1.0f, static_cast<float> (sz) - 2.0f, static_cast<float> (sz) - 2.0f, 2.5f, 0.8f);
+        auto dr = std::make_unique<juce::DrawableImage> (img);
+        dr->setBoundingBox (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (sz), static_cast<float> (sz)));
+        return dr;
+    }
+
     static std::vector<Marker> loadFromEdit (te::Edit& edit)
     {
         std::vector<Marker> out;
         auto tree = edit.state.getChildWithName ("ARRANGEMENT_MARKERS");
+        const bool initialized = tree.isValid() && static_cast<bool> (tree.getProperty ("initialized", false));
+
         if (tree.isValid())
         {
             for (int i = 0; i < tree.getNumChildren(); ++i)
@@ -37,7 +97,7 @@ struct ArrangementMarkers
                 out.push_back (std::move (m));
             }
         }
-        if (out.empty())
+        if (out.empty() && ! initialized)
             out.push_back ({ "Intro", 1, "#4d8966" });
 
         std::sort (out.begin(), out.end(), [] (const Marker& a, const Marker& b) { return a.bar < b.bar; });
@@ -46,42 +106,134 @@ struct ArrangementMarkers
 
     static void saveToEdit (te::Edit& edit, const std::vector<Marker>& markers)
     {
+        auto sorted = markers;
+        std::sort (sorted.begin(), sorted.end(), [] (const Marker& a, const Marker& b) { return a.bar < b.bar; });
+
         auto tree = edit.state.getOrCreateChildWithName ("ARRANGEMENT_MARKERS", nullptr);
+        tree.setProperty ("initialized", true, nullptr);
         tree.removeAllChildren (nullptr);
-        for (const auto& m : markers)
+        for (const auto& m : sorted)
         {
             juce::ValueTree c ("MARKER");
             c.setProperty ("name",   m.name, nullptr);
-            c.setProperty ("bar",    m.bar, nullptr);
+            c.setProperty ("bar",    juce::jmax (1, m.bar), nullptr);
             c.setProperty ("colour", m.colourHex, nullptr);
             tree.addChild (c, -1, nullptr);
         }
     }
 
-    static Marker addMarkerAtBar (te::Edit& edit, int bar)
+    static int getSectionEndBar (const std::vector<Marker>& markers, int markerIdx, int defaultSectionBars = 4)
     {
-        auto list = loadFromEdit (edit);
-        static const char* kSections[] = { "Intro", "Verse", "Pre-Chorus", "Chorus", "Verse 2", "Bridge", "Outro" };
-        static const char* kColours[]  = { "#4d8966", "#5d8ac9", "#cfac77", "#e0a458", "#7ac74f", "#633b9b", "#b3ad9e" };
-        const int idx = static_cast<int> (list.size()) % 7;
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (markers.size()))
+            return 1 + defaultSectionBars;
+        if (markerIdx + 1 < static_cast<int> (markers.size()))
+            return juce::jmax (markers[static_cast<size_t> (markerIdx)].bar + 1,
+                               markers[static_cast<size_t> (markerIdx + 1)].bar);
+        return markers[static_cast<size_t> (markerIdx)].bar + juce::jmax (1, defaultSectionBars);
+    }
 
-        // Avoid duplicate marker on the exact same bar
+    static Marker addMarkerAtBar (te::Edit& edit,
+                                  int bar,
+                                  const juce::String& customName = {},
+                                  const juce::String& customHex  = {})
+    {
+        const int targetBar = juce::jmax (1, bar);
+        auto list = loadFromEdit (edit);
+
+        // Pick first unused musical section name if customName not supplied
+        juce::String chosenName = customName.trim();
+        juce::String chosenHex  = customHex.trim();
+        if (chosenName.isEmpty())
+        {
+            int pickIdx = static_cast<int> (list.size()) % kNumQuickSections;
+            for (int cand = 0; cand < kNumQuickSections; ++cand)
+            {
+                bool used = false;
+                for (const auto& m : list)
+                    if (m.name.equalsIgnoreCase (quickSectionName (cand))) { used = true; break; }
+                if (! used) { pickIdx = cand; break; }
+            }
+            chosenName = quickSectionName (pickIdx);
+            if (chosenHex.isEmpty())
+                chosenHex = defaultColourForSection (pickIdx);
+        }
+        else if (chosenHex.isEmpty())
+        {
+            chosenHex = paletteHex (static_cast<int> (list.size()) % kNumPaletteColours);
+        }
+
+        // Update existing marker if one already sits on this exact bar
         for (auto& existing : list)
         {
-            if (existing.bar == bar)
+            if (existing.bar == targetBar)
             {
-                existing.name = kSections[idx];
-                existing.colourHex = kColours[idx];
+                existing.name      = chosenName;
+                existing.colourHex = chosenHex;
                 saveToEdit (edit, list);
                 return existing;
             }
         }
 
-        Marker added { kSections[idx], juce::jmax (1, bar), kColours[idx] };
+        Marker added { chosenName, targetBar, chosenHex };
         list.push_back (added);
-        std::sort (list.begin(), list.end(), [] (const Marker& a, const Marker& b) { return a.bar < b.bar; });
         saveToEdit (edit, list);
         return added;
+    }
+
+    static bool renameMarker (te::Edit& edit, int markerIdx, const juce::String& newName)
+    {
+        const auto cleaned = newName.trim();
+        if (cleaned.isEmpty())
+            return false;
+        auto list = loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (list.size()))
+            return false;
+        list[static_cast<size_t> (markerIdx)].name = cleaned;
+        saveToEdit (edit, list);
+        return true;
+    }
+
+    static int moveMarkerToBar (te::Edit& edit, int markerIdx, int newBar)
+    {
+        const int clampedBar = juce::jmax (1, newBar);
+        auto list = loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (list.size()))
+            return -1;
+
+        // Avoid colliding on the exact same bar as another marker
+        for (int i = 0; i < static_cast<int> (list.size()); ++i)
+            if (i != markerIdx && list[static_cast<size_t> (i)].bar == clampedBar)
+                return markerIdx;
+
+        const auto movedName = list[static_cast<size_t> (markerIdx)].name;
+        list[static_cast<size_t> (markerIdx)].bar = clampedBar;
+        saveToEdit (edit, list);
+
+        auto updated = loadFromEdit (edit);
+        for (int i = 0; i < static_cast<int> (updated.size()); ++i)
+            if (updated[static_cast<size_t> (i)].bar == clampedBar && updated[static_cast<size_t> (i)].name == movedName)
+                return i;
+        return markerIdx;
+    }
+
+    static bool setMarkerColour (te::Edit& edit, int markerIdx, const juce::String& hex)
+    {
+        auto list = loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (list.size()))
+            return false;
+        list[static_cast<size_t> (markerIdx)].colourHex = hex;
+        saveToEdit (edit, list);
+        return true;
+    }
+
+    static bool deleteMarker (te::Edit& edit, int markerIdx)
+    {
+        auto list = loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (list.size()))
+            return false;
+        list.erase (list.begin() + markerIdx);
+        saveToEdit (edit, list);
+        return true;
     }
 
     static juce::Array<juce::var> toJsonArray (te::Edit& edit)

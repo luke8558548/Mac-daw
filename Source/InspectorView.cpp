@@ -161,15 +161,10 @@ InspectorView::InspectorView (te::Edit& editToUse)
         addAndMakeVisible (slot);
     }
 
-    // Dynamic Sends with compact circular Logic Pro Send Wheels
-    auto wireSendRow = [this] (TabLogicSendSlotRow& row)
-    {
-        row.onSendChanged = [this] { resized(); if (onMixChanged) onMixChanged(); };
-        row.onAuxBusCreated = [this] { resized(); if (onMixChanged) onMixChanged(); };
-        addAndMakeVisible (row);
-    };
-    wireSendRow (sendRow1);
-    wireSendRow (sendRow2);
+    // Creative Colour-Coded Bus Send Knobs directly BELOW Pan on the channel strip!
+    busKnobBank.onSendChanged = [this] { if (onMixChanged) onMixChanged(); };
+    busKnobBank.onAuxBusCreated = [this] { if (onMixChanged) onMixChanged(); };
+    addAndMakeVisible (busKnobBank);
 
     outputRow.onChanged    = [this] { if (onMixChanged) onMixChanged(); };
     outputRow.onAuxCreated = [this] { if (onMixChanged) onMixChanged(); };
@@ -506,8 +501,7 @@ void InspectorView::refreshFromEdit()
                 slot.setSlotState ("+ Audio FX", false, false);
         }
 
-        sendRow1.bind (t, 0);
-        sendRow2.bind (t, 1);
+        busKnobBank.bind (t);
         outputRow.bind (t);
 
         if (auto* vp = t->getVolumePlugin())
@@ -558,12 +552,43 @@ void InspectorView::paint (juce::Graphics& g)
                                      : TabLogicTheme::trackColour (selectedTrackIdx));
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 
+    dynBadgeBounds = {};
     if (! eqThumbBounds.isEmpty())
     {
         auto* t = getSelectedTrack();
         const auto eq = t != nullptr ? RevampEqState::loadFromTrack (*t) : RevampEqState::makeDefault();
         auto* proQ = t != nullptr ? TabLogicPluginSlots::getTrackProQ4 (*t) : nullptr;
         TabLogicProQ4::drawEqThumbnail (g, eqThumbBounds.toFloat(), eq, proQ, true);
+
+        // Subtle DYN badge when a studio compressor/limiter is loaded (1-click opens its GUI!)
+        if (t != nullptr)
+        {
+            te::ExternalPlugin* dynPlug = nullptr;
+            for (auto* p : TabLogicPluginSlots::getTrackAudioFx (*t))
+            {
+                const auto nm = p->getName().toLowerCase();
+                if (nm.contains ("1176") || nm.contains ("la-2a") || nm.contains ("la-6176")
+                    || nm.contains ("2500") || nm.contains ("comp") || nm.contains ("cla-")
+                    || nm.contains ("ssl") || nm.contains ("fairchild") || nm.contains ("distressor")
+                    || nm.contains ("pro-c") || nm.contains ("tube-tech") || nm.contains ("limiter"))
+                {
+                    dynPlug = p;
+                    break;
+                }
+            }
+            if (dynPlug != nullptr)
+            {
+                const bool active = dynPlug->isEnabled();
+                dynBadgeBounds = juce::Rectangle<int> (eqThumbBounds.getRight() - 36, eqThumbBounds.getY() + 4, 32, 13);
+                g.setColour (active ? juce::Colour (0xff36c9b8).darker (0.55f) : TabLogicTheme::kPanelDark);
+                g.fillRoundedRectangle (dynBadgeBounds.toFloat(), 3.0f);
+                g.setColour (active ? juce::Colour (0xff36c9b8).withAlpha (0.85f) : TabLogicTheme::kWalnutEdge);
+                g.drawRoundedRectangle (dynBadgeBounds.toFloat(), 3.0f, 0.8f);
+                g.setColour (active ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f));
+                g.setFont (TabLogicTheme::lcdFont (8.0f));
+                g.drawText ("DYN", dynBadgeBounds, juce::Justification::centred);
+            }
+        }
     }
 
     const int divX = getWidth() / 2 + 12;
@@ -612,17 +637,8 @@ void InspectorView::resized()
         }
     }
 
-    // Logic Pro Dynamic Sends with compact circular Send Wheels!
-    a.removeFromTop (5);
-    sendRow1.setBounds (a.removeFromTop (19));
-    const bool showSend2 = (sendRow1.isAssigned() || sendRow2.isAssigned());
-    sendRow2.setVisible (showSend2);
-    if (showSend2)
-    {
-        a.removeFromTop (3);
-        sendRow2.setBounds (a.removeFromTop (19));
-    }
-    a.removeFromTop (3);
+    // Output routing pill (Bus Send Knobs now live creatively BELOW the Pan Wheel!)
+    a.removeFromTop (4);
     outputRow.setBounds (a.removeFromTop (17));
 
     a.removeFromTop (6);
@@ -635,6 +651,8 @@ void InspectorView::resized()
     trackStripTitle.setBounds (leftStrip.removeFromTop (14));
     leftStrip.removeFromTop (3);
     trackPanWheel.setBounds (leftStrip.removeFromTop (20));
+    leftStrip.removeFromTop (4);
+    busKnobBank.setBounds (leftStrip.removeFromTop (42));
     leftStrip.removeFromTop (4);
 
     auto msrRow = leftStrip.removeFromBottom (21);
@@ -680,6 +698,36 @@ void InspectorView::resized()
 
 void InspectorView::mouseDown (const juce::MouseEvent& e)
 {
+    if (! dynBadgeBounds.isEmpty() && dynBadgeBounds.contains (e.getPosition()))
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            for (auto* p : TabLogicPluginSlots::getTrackAudioFx (*t))
+            {
+                const auto nm = p->getName().toLowerCase();
+                if (nm.contains ("1176") || nm.contains ("la-2a") || nm.contains ("la-6176")
+                    || nm.contains ("2500") || nm.contains ("comp") || nm.contains ("cla-")
+                    || nm.contains ("ssl") || nm.contains ("fairchild") || nm.contains ("distressor")
+                    || nm.contains ("pro-c") || nm.contains ("tube-tech") || nm.contains ("limiter"))
+                {
+                    if (e.mods.isAltDown())
+                    {
+                        p->setEnabled (! p->isEnabled());
+                        refreshFromEdit();
+                        if (onMixChanged) onMixChanged();
+                    }
+                    else
+                    {
+                        p->showWindowExplicitly();
+                        if (p->windowState != nullptr && p->windowState->pluginWindow != nullptr)
+                            p->windowState->pluginWindow->toFront (true);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     if (! eqThumbBounds.contains (e.getPosition()))
         return;
 

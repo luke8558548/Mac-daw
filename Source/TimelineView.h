@@ -82,9 +82,21 @@ public:
 
 private:
     enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
-                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
+                          MoveMarker, MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
+
+    float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
+    float getTracksY()     const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
+    juce::Rectangle<float> getAddMarkerBtnBounds() const noexcept
+    {
+        return { kHeaderW - 26.0f, getMarkerLaneY() + 3.0f, 18.0f, kMarkerH - 6.0f };
+    }
+    int findMarkerAt (juce::Point<float> pos, float gridX, float gridW) const;
+    void beginRenameMarker (int markerIdx);
+    void commitMarkerRename (bool applyChange);
+    void setCycleToMarkerSection (int markerIdx);
+    void showMarkerContextMenu (int markerIdx, int clickedBar);
 
     CycleHitZone hitTestCycleBar (juce::Point<float> pos, float gridX, float gridW) const;
     void showCycleContextMenu();
@@ -113,7 +125,8 @@ private:
 
     static constexpr float kToolBarH    = 30.0f;
     static constexpr float kCycleH      = 18.0f;
-    static constexpr float kRulerH      = 24.0f;
+    static constexpr float kRulerH      = 22.0f;
+    static constexpr float kMarkerH     = 22.0f;
     static constexpr float kHeaderW     = 242.0f;
 
     GridTool leftTool  = GridTool::Pointer;
@@ -155,9 +168,17 @@ private:
     juce::AudioFormatManager waveformFormatMgr;
     std::map<juce::String, std::vector<float>> waveformPeaksCache;
 
-    // Inline track rename editor (Logic Pro double-click or Shift+Return)
+    // Inline track & marker rename editors
     std::unique_ptr<juce::TextEditor> renameEditor;
     int renamingTrackIdx = -1;
+    std::unique_ptr<juce::TextEditor> markerRenameEditor;
+    int renamingMarkerIdx = -1;
+    int selectedMarkerIdx = -1;
+    int hoveredMarkerIdx = -1;
+    int draggedMarkerIdx = -1;
+    int draggedMarkerPreviewBar = -1;
+    bool markerHasDragged = false;
+    bool addMarkerBtnHovered = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };
