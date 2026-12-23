@@ -4,6 +4,7 @@
 #include "TrackSends.h"
 #include "AudioTakesAndFades.h"
 #include "FlexWarpEngine.h"
+#include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
 
 #include <cmath>
@@ -49,6 +50,10 @@ TimelineView::TimelineView (te::Edit& editToUse)
     flexBtn.setTooltip ("Toggle Flex Time & Warp Markers View (Cmd+F) - Signalsmith Stretch");
     flexBtn.onClick = [this] { toggleFlexView(); };
     addAndMakeVisible (flexBtn);
+
+    melodyneBtn.setTooltip ("Open Pitch Editor (Melodyne) at Slot 1 of Selected Track");
+    melodyneBtn.onClick = [this] { openMelodyneOnSelectedTrack(); };
+    addAndMakeVisible (melodyneBtn);
 
     tempoBtn.setTooltip ("Show Global Tempo Track (G) - Add tempo changes & ramps throughout the song");
     tempoBtn.onClick = [this] { toggleTempoTrack(); };
@@ -187,6 +192,24 @@ void TimelineView::toggleFlexView()
                         TabLogicFlexWarp::enableFlex (*wc, true);
     }
     repaint();
+}
+
+void TimelineView::openMelodyneOnSelectedTrack()
+{
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+    if (tracks.isEmpty()) return;
+    auto* t = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
+    juce::String err;
+    if (auto* mel = TabLogicPluginSlots::openOrInsertMelodyne (edit, *t, true, &err))
+    {
+        if (onMixChanged) onMixChanged();
+        if (onStatusMessage)
+            onStatusMessage ("Opened " + mel->getName() + " (Slot 1 Pitch Editor) on " + t->getName());
+    }
+    else if (onStatusMessage)
+    {
+        onStatusMessage (err.isNotEmpty() ? err : "Could not open Melodyne.");
+    }
 }
 
 void TimelineView::toggleTempoTrack()
@@ -1504,6 +1527,7 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                          true, std::abs (curPitch - static_cast<float> (kPitchChoices[pi])) < 0.2f);
         flx.addSubMenu ("Transpose Audio Pitch", pit);
         m.addSubMenu ("Flex Time & Rhythm (Signalsmith)", flx);
+        m.addItem (75, "Edit Pitch in Melodyne (Slot 1)");
 
         // Take Folder & Comping submenu
         juce::PopupMenu tk;
@@ -1678,6 +1702,10 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 break;
             case 72:
                 if (wc != nullptr) { wc->unpackTakes (true); if (safeThis->onMixChanged) safeThis->onMixChanged(); safeThis->repaint(); }
+                break;
+            case 75:
+                safeThis->setSelectedTrackIndex (trackIdx);
+                safeThis->openMelodyneOnSelectedTrack();
                 break;
             case 73:
                 if (auto* tr = dynamic_cast<te::AudioTrack*> (safeThis->selectedClip->getTrack()))
@@ -2925,6 +2953,8 @@ void TimelineView::resized()
         bar.removeFromLeft (4);
     }
     flexBtn.setBounds (bar.removeFromLeft (44));
+    bar.removeFromLeft (4);
+    melodyneBtn.setBounds (bar.removeFromLeft (64));
     bar.removeFromLeft (4);
     tempoBtn.setBounds (bar.removeFromLeft (50));
     bar.removeFromLeft (6);

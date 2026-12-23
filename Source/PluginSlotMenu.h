@@ -580,6 +580,53 @@ namespace TabLogicPluginSlots
         return ext;
     }
 
+    /** Inserts Celemony Melodyne cleanly at Slot 1 (pre-EQ/Comp) or focuses its floating GUI if already loaded! */
+    inline te::ExternalPlugin* openOrInsertMelodyne (te::Edit& edit,
+                                                     te::AudioTrack& track,
+                                                     bool autoOpenGui = true,
+                                                     juce::String* errorOut = nullptr)
+    {
+        for (auto* p : track.pluginList)
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                if (ext->getName().containsIgnoreCase ("Melodyne"))
+                {
+                    if (autoOpenGui)
+                        showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ext));
+                    return ext;
+                }
+
+        juce::PluginDescription melDesc;
+        if (! findPluginByQuery (edit.engine, "Melodyne", false, melDesc, true))
+        {
+            if (errorOut != nullptr)
+                *errorOut = "Melodyne not found in scanned plugins yet (run Plugins -> Scan AU + VST3).";
+            return nullptr;
+        }
+
+        // Studio standard: insert Melodyne FIRST in the Audio FX chain (right before EQ/Comp!)
+        int insertAt = 0;
+        if (TabLogicMidiFx::getTrackMidiFx (track) != nullptr) ++insertAt;
+        if (getTrackInstrument (track) != nullptr) ++insertAt;
+
+        auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, melDesc);
+        auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+        if (ext == nullptr || (! ext->isInitialisingAsync() && ext->getAudioPluginInstance() == nullptr))
+        {
+            if (errorOut != nullptr)
+                *errorOut = "Could not load Melodyne.";
+            return nullptr;
+        }
+
+        track.pluginList.insertPlugin (*plugin, insertAt, nullptr);
+        edit.getTransport().ensureContextAllocated();
+        edit.restartPlayback();
+        recordRecentPlugin (melDesc);
+
+        if (autoOpenGui)
+            showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ext));
+        return ext;
+    }
+
     //==========================================================================
     /**
      * Sleek Logic Pro 11–style Searchable Plugin Picker Popover:

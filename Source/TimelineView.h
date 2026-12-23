@@ -44,6 +44,7 @@ public:
     void setAutomationParam (AutomationParam p);
     void toggleFlexView();
     bool isFlexViewEnabled() const noexcept { return showFlexView; }
+    void openMelodyneOnSelectedTrack();
     void toggleTempoTrack();
     bool isTempoTrackVisible() const noexcept { return showTempoTrack; }
     void addTempoPointAtPlayhead (double bpmOverride = -1.0);
@@ -172,6 +173,7 @@ private:
     juce::TextButton  autoBtn      { "Auto" };
     juce::TextButton  autoModeBtn  { "Vol" };
     juce::TextButton  flexBtn      { "Flex" };
+    juce::TextButton  melodyneBtn  { "Melodyne" };
     juce::TextButton  tempoBtn     { "Tempo" };
     LogicToolSelector toolSelector;
     juce::Label       hZoomLabel   { {}, "H" };
