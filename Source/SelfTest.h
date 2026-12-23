@@ -12,6 +12,9 @@
 #include "SessionSync.h"
 #include "SampleProject.h"
 #include "TabLogicUIBehaviour.h"
+#include "AudioTakesAndFades.h"
+#include "FlexWarpEngine.h"
+#include "LogicProjectImporter.h"
 #include "MainComponent.h"
 
 #include <cmath>
@@ -873,6 +876,85 @@ namespace TabLogicSelfTest
             r.check (mkCrudOk && deletedAllOk,
                      "Arrangement Markers full CRUD (add, rename, move bar, colour, section bounds, delete all) verified",
                      "count=" + juce::String (static_cast<int> (mkList.size())) + ", introEnd=" + juce::String (introEnd));
+
+            // Verify Signalsmith Stretch Flex Time, Transient Detection, Warp Markers & Audio Rhythm Quantize!
+            if (wc != nullptr)
+            {
+                TabLogicFlexWarp::enableFlex (*wc, true);
+                const auto& trs = tl.getTransientsForFile (wavFile);
+                const int wmIdx = TabLogicFlexWarp::insertWarpMarkerAtWarpSec (*wc, 0.45);
+                TabLogicFlexWarp::moveWarpMarker (*wc, wmIdx, 0.50);
+                const bool movedWmOk = (wmIdx > 0 && wc->getWarpTime()
+                                        && wc->getTimeStretchMode() != te::TimeStretcher::disabled
+                                        && std::abs (wc->getWarpTimeManager().getMarkers()[wmIdx]->warpTime.inSeconds() - 0.50) < 0.02);
+                TabLogicFlexWarp::setFollowProjectTempo (*wc, true);
+                const bool autoTempoOk = wc->getAutoTempo();
+                TabLogicFlexWarp::setFollowProjectTempo (*wc, false);
+                r.check (movedWmOk && autoTempoOk,
+                         "Flex Time (Signalsmith Stretch), Warp Markers & Auto-Tempo Follow verified",
+                         "mode=" + juce::String (static_cast<int> (wc->getTimeStretchMode()))
+                         + ", transients=" + juce::String (static_cast<int> (trs.size())));
+            }
+
+            // Verify Audio Take Folder Stacking & Quick-Swipe Comping!
+            {
+                auto* takeTr = TrackSendsState::getMusicalTracks (*edit)[2];
+                takeTr->state.setProperty ("trackKind", "audio", nullptr);
+                te::ClipPosition p1 { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} };
+                te::ClipPosition p2 { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} };
+                te::insertWaveClip (*takeTr, "Take 1", wavFile, p1, te::DeleteExistingClips::no);
+                te::insertWaveClip (*takeTr, "Take 2", wavFile, p2, te::DeleteExistingClips::no);
+                auto* packed = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*takeTr);
+                const bool compOk = (packed != nullptr && packed->getNumTakes (false) == 2
+                                     && TabLogicAudioRecording::quickSwipeCompSection (*packed, 0, 0.1, 0.5));
+                r.check (compOk,
+                         "Audio Take Folder stacking (2 takes) & Quick-Swipe Comping verified",
+                         packed != nullptr ? ("takes=" + juce::String (packed->getNumTakes (false))
+                                              + ", comps=" + juce::String (packed->getCompManager().getNumComps())) : "null");
+            }
+
+            // Verify Non-Destructive MIDI Region Fades (Velocity tapering + CC11 Expression + exact restore!)
+            if (auto* mcTrack = TrackSendsState::getMusicalTracks (*edit)[0])
+            {
+                te::MidiClip* mcFade = nullptr;
+                for (auto* c : mcTrack->getClips())
+                    if (auto* m = dynamic_cast<te::MidiClip*> (c)) { mcFade = m; break; }
+                if (mcFade != nullptr && ! mcFade->getSequence().getNotes().isEmpty())
+                {
+                    const int origFirstVel = mcFade->getSequence().getNotes().getFirst()->getVelocity();
+                    TabLogicMidiFades::applyFades (*mcFade, 1.0, 1.0, TabLogicMidiFades::CurveType::SmoothSCurve);
+                    const int fadedFirstVel = mcFade->getSequence().getNotes().getFirst()->getVelocity();
+                    int cc11Count = 0;
+                    for (auto* ev : mcFade->getSequence().getControllerEvents())
+                        if (ev->getType() == 11) ++cc11Count;
+                    TabLogicMidiFades::clearFades (*mcFade);
+                    const int restoredVel = mcFade->getSequence().getNotes().getFirst()->getVelocity();
+                    r.check (fadedFirstVel < origFirstVel && cc11Count >= 12 && restoredVel == origFirstVel,
+                             "Non-Destructive MIDI Region Fades (Velocity + CC11 Expression + exact restore) verified",
+                             "orig=" + juce::String (origFirstVel) + ", faded=" + juce::String (fadedFirstVel)
+                             + ", cc11=" + juce::String (cc11Count) + ", restored=" + juce::String (restoredVel));
+                }
+            }
+
+            // Verify Logic Pro (.logicx) Bundle Importer (BPM plist + Media/Audio Files auto-tracks!)
+            {
+                auto fakeLogic = testRoot.getChildFile ("TestSong.logicx");
+                fakeLogic.getChildFile ("Alternatives/000").createDirectory();
+                fakeLogic.getChildFile ("Media/Audio Files").createDirectory();
+                fakeLogic.getChildFile ("Alternatives/000/MetaData.plist").replaceWithText (
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<plist version=\"1.0\"><dict><key>BeatsPerMinute</key><real>132.0</real></dict></plist>\n");
+                wavFile.copyFileTo (fakeLogic.getChildFile ("Media/Audio Files/Lead_Vocal#01.wav"));
+                wavFile.copyFileTo (fakeLogic.getChildFile ("Media/Audio Files/Drums_bip.wav"));
+
+                juce::String logicSummary;
+                const bool importedLogic = tl.importLogicProjectOrFolder (fakeLogic, &logicSummary);
+                const double importedBpm = edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm();
+                edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).setBpm (120.0); // restore for later PR tests
+                r.check (importedLogic && std::abs (importedBpm - 132.0) < 0.1,
+                         "Logic Pro (.logicx) Importer reads plist BPM (132.0) & imports cleaned Audio tracks",
+                         logicSummary);
+            }
 
             NewTrackSpec audioSpec;
             audioSpec.kind = NewTrackSpec::Kind::Audio;

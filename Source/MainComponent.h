@@ -280,6 +280,7 @@ private:
     void onRevertToSaved();
     void onPullTabletMix();
     void onImportMediaFile();
+    void onImportLogicProject();
     void onBounceMixToWav();
     void buildWorkspaceViews();
     void destroyWorkspaceViews();

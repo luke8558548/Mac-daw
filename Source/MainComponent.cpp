@@ -2,6 +2,7 @@
 #include "SessionSync.h"
 #include "SampleProject.h"
 #include "EqWindow.h"
+#include "AudioTakesAndFades.h"
 
 #include <array>
 #include <cmath>
@@ -19,6 +20,7 @@ namespace
         kFileSaveAs,
         kFileRevertSaved,
         kFileImportMedia,
+        kFileImportLogic,
         kFilePullMix,
         kFileBounceWav,
         kFileRevealSync,
@@ -45,6 +47,7 @@ namespace
         kTrackLoopClip,
         kTrackDuplicateClip,
         kTrackDeleteClip,
+        kTrackPackTakes,
         kTrackOpenEq,
         kTrackOpenPluginGui,
         kTrackClearPlugins,
@@ -56,6 +59,7 @@ namespace
         kViewTogglePlay,
         kViewTogglePlugins,
         kViewToggleAutomation,
+        kViewToggleFlex,
         kViewAddMarker,
         kViewToggleMusicalTyping,
         kViewToggleCatchPlayhead,
@@ -281,6 +285,7 @@ void MainComponent::buildWorkspaceViews()
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
+    timelineView->onStatusMessage      = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
     smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
 
@@ -600,6 +605,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
 
         m.addSeparator();
         juce::PopupMenu importMenu;
+        importMenu.addItem (kFileImportLogic, "Logic Pro Project (.logicx / Stems Folder)...");
         importMenu.addItem (kFileImportMedia, "Audio / MIDI File...");
         importMenu.addItem (kFilePullMix,     "Tablet Mix Changes (.lukedaw)");
         m.addSubMenu ("Import", importMenu);
@@ -641,6 +647,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackLoopClip,      "Loop Selected Region   L");
         m.addItem (kTrackDuplicateClip, "Duplicate Selected Region");
         m.addItem (kTrackDeleteClip,    "Delete Selected Region   Backspace");
+        m.addItem (kTrackPackTakes,     "Pack Overlapping Audio Clips into Take Folder");
         m.addSeparator();
         m.addItem (kTrackOpenEq,        "Open 7-Band Revamp EQ...");
         m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
@@ -710,7 +717,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",      true, activeBottomPane == BottomPane::Plugins);
         m.addSeparator();
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A", true, timelineView->isAutomationVisible());
-        m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead");
+        m.addItem (kViewToggleFlex,          "Show Flex Time & Warp Markers   Cmd+F", true, timelineView->isFlexViewEnabled());
+        m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead   M");
         m.addItem (kViewToggleMusicalTyping, "Musical Typing Keyboard   Cmd+K", true, musicalTypingEnabled);
         m.addItem (kViewToggleCatchPlayhead, "Catch Playhead in Editor", true, pianoRollView->isCatchEnabled());
         m.addSeparator();
@@ -769,6 +777,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileSaveAs:         onSaveProjectAs(); break;
         case kFileRevertSaved:    onRevertToSaved(); break;
         case kFileImportMedia:    onImportMediaFile(); break;
+        case kFileImportLogic:    onImportLogicProject(); break;
         case kFileBounceWav:      onBounceMixToWav(); break;
         case kFilePullMix:        onPullTabletMix(); break;
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
@@ -794,6 +803,14 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTrackLoopClip:      timelineView->toggleSelectedClipLoop(); break;
         case kTrackDuplicateClip: timelineView->duplicateSelectedClip(); break;
         case kTrackDeleteClip:    timelineView->deleteSelectedClip(); break;
+        case kTrackPackTakes:
+            if (curTrack != nullptr)
+            {
+                if (auto* tf = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*curTrack))
+                    syncStatusLabel.setText ("Packed overlapping clips on " + curTrack->getName() + " into Take Folder (" + juce::String (tf->getNumTakes (false)) + " takes)", juce::dontSendNotification);
+                timelineView->repaint();
+            }
+            break;
         case kTrackOpenEq:        openEqWindow (selectedTrackIdx); break;
         case kTrackOpenPluginGui: pluginHostView->openActivePluginGUI(); break;
         case kTrackClearPlugins:  pluginHostView->clearTrackExternalPlugins(); break;
@@ -805,6 +822,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
+        case kViewToggleFlex:          timelineView->toggleFlexView(); break;
         case kViewAddMarker:           timelineView->addMarkerAtPlayhead(); break;
         case kViewToggleMusicalTyping: toggleMusicalTyping(); break;
         case kViewToggleCatchPlayhead: pianoRollView->setCatchEnabled (! pianoRollView->isCatchEnabled()); break;
@@ -1451,9 +1469,32 @@ void MainComponent::onRecordToggle()
 {
     auto& transport = edit->getTransport();
     if (transport.isRecording())
+    {
         transport.stop (false, false);
+        // Auto-stack overlapping recorded passes into a Take Folder on armed audio tracks!
+        for (auto* tr : TrackSendsState::getMusicalTracks (*edit))
+            if (TabLogicAudioRecording::isAudioTrack (*tr) && TabLogicAudioRecording::isTrackArmed (*edit, *tr))
+                TabLogicAudioRecording::packOverlappingClipsIntoTakes (*tr);
+        timelineView->repaint();
+    }
     else
+    {
+        // Logic Pro–style smart auto-arm: if no track is armed yet, arm the currently selected track!
+        auto tracks = TrackSendsState::getMusicalTracks (*edit);
+        bool anyArmed = false;
+        for (auto* tr : tracks)
+            if (TabLogicAudioRecording::isTrackArmed (*edit, *tr)) { anyArmed = true; break; }
+
+        if (! anyArmed && ! tracks.isEmpty())
+        {
+            auto* sel = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
+            TabLogicAudioRecording::setTrackArmed (*edit, *sel, true);
+            inspectorView->refreshFromEdit();
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            timelineView->repaint();
+        }
         transport.record (false);
+    }
     updateToolbarStates();
 }
 
@@ -1515,6 +1556,39 @@ void MainComponent::onImportMediaFile()
                                                    juce::dontSendNotification);
             else
                 safeThis->syncStatusLabel.setText ("Could not import " + f.getFileName(), juce::dontSendNotification);
+        });
+}
+
+void MainComponent::onImportLogicProject()
+{
+    auto defaultDir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Logic");
+    if (! defaultDir.isDirectory())
+        defaultDir = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Import Logic Pro Project (.logicx) or Exported Stems Folder",
+        defaultDir,
+        "*.logicx");
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories
+                                    | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr) return;
+            const auto dir = fc.getResult();
+            if (! dir.exists()) return;
+
+            juce::String summary;
+            if (safeThis->timelineView->importLogicProjectOrFolder (dir, &summary))
+            {
+                safeThis->inspectorView->refreshFromEdit();
+                safeThis->smartControlsView->refreshTargets();
+                if (safeThis->activeBottomPane == BottomPane::Mixer)
+                    safeThis->mixerView->rebuildStrips();
+                safeThis->repaint (safeThis->lcdBounds);
+            }
+            safeThis->syncStatusLabel.setText (summary, juce::dontSendNotification);
         });
 }
 
@@ -1794,6 +1868,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             return true;
         }
         if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
+        if (c == 'f') { timelineView->toggleFlexView(); menuItemsChanged(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
         if (c == 'g') { pluginHostView->openActivePluginGUI(); return true; }
         if (c == 't') { pianoRollView->splitAtPlayhead(); timelineView->repaint(); return true; }

@@ -1,0 +1,368 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <tracktion_engine/tracktion_engine.h>
+#include "TrackSends.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace te = tracktion;
+
+/**
+ * 1-Click Logic Pro Project (.logicx bundle) & Exported Stems Folder Importer!
+ *  - Reads Logic Pro .logicx metadata plists (XML or binary macOS plist via /usr/bin/plutil) to
+ *    recover exact Project Tempo (BPM) & project title.
+ *  - Discovers all audio stems inside Media/Audio Files/ (or Bounces/, or a flat exported stems folder)
+ *    plus any .mid/.midi files.
+ *  - Automatically creates cleanly named, auto-coloured tracks (Drums, Bass, Piano/Keys, Guitar, Vocals,
+ *    Synth) and aligns Broadcast WAV (bext chunk) timestamps when valid!
+ */
+namespace LogicProjectImporter
+{
+    struct ImportResult
+    {
+        bool ok = false;
+        juce::String projectName;
+        double detectedBpm = 0.0;
+        int audioTracksCreated = 0;
+        int midiTracksCreated = 0;
+        juce::String summary;
+    };
+
+    inline bool isSupportedAudioFile (const juce::File& f)
+    {
+        if (! f.existsAsFile() || f.getFileName().startsWithChar ('.'))
+            return false;
+        const auto ext = f.getFileExtension().toLowerCase();
+        return ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".caf"
+            || ext == ".m4a" || ext == ".mp3" || ext == ".flac" || ext == ".ogg";
+    }
+
+    inline bool isSupportedMidiFile (const juce::File& f)
+    {
+        if (! f.existsAsFile() || f.getFileName().startsWithChar ('.'))
+            return false;
+        const auto ext = f.getFileExtension().toLowerCase();
+        return ext == ".mid" || ext == ".midi";
+    }
+
+    inline bool isLogicBundleOrStemsFolder (const juce::File& f)
+    {
+        if (! f.isDirectory())
+            return false;
+        if (f.getFileExtension().equalsIgnoreCase (".logicx"))
+            return true;
+        for (const auto& child : f.findChildFiles (juce::File::findFiles, false))
+            if (isSupportedAudioFile (child) || isSupportedMidiFile (child))
+                return true;
+        return false;
+    }
+
+    inline double parseBpmFromPlistXml (const juce::String& xmlText)
+    {
+        if (xmlText.isEmpty())
+            return 0.0;
+
+        auto xml = juce::XmlDocument::parse (xmlText);
+        if (xml == nullptr)
+            return 0.0;
+
+        double foundBpm = 0.0;
+        std::function<void (const juce::XmlElement&)> walk = [&] (const juce::XmlElement& el)
+        {
+            if (foundBpm > 0.0) return;
+            juce::String lastKey;
+            for (auto* child = el.getFirstChildElement(); child != nullptr; child = child->getNextElement())
+            {
+                if (child->hasTagName ("key"))
+                {
+                    lastKey = child->getAllSubText().trim();
+                }
+                else if (lastKey.equalsIgnoreCase ("BeatsPerMinute")
+                         || lastKey.equalsIgnoreCase ("Tempo")
+                         || lastKey.equalsIgnoreCase ("SongTempo"))
+                {
+                    const double v = child->getAllSubText().trim().getDoubleValue();
+                    if (v >= 40.0 && v <= 260.0)
+                    {
+                        foundBpm = v;
+                        return;
+                    }
+                    lastKey.clear();
+                }
+                else
+                {
+                    if (child->getNumChildElements() > 0)
+                        walk (*child);
+                    lastKey.clear();
+                }
+            }
+        };
+        walk (*xml);
+        return foundBpm;
+    }
+
+    inline double extractLogicBpmFromBundle (const juce::File& logicxDir)
+    {
+        const juce::File candidates[] = {
+            logicxDir.getChildFile ("Alternatives/000/MetaData.plist"),
+            logicxDir.getChildFile ("Alternatives/000/ProjectInformation.plist"),
+            logicxDir.getChildFile ("Resources/ProjectInformation.plist")
+        };
+
+        for (const auto& plist : candidates)
+        {
+            if (! plist.existsAsFile())
+                continue;
+
+            juce::String text = plist.loadFileAsString();
+            // Binary macOS plist ("bplist00") -> decode cleanly with built-in macOS /usr/bin/plutil
+            if (! text.contains ("<plist"))
+            {
+                juce::ChildProcess proc;
+                if (proc.start (juce::StringArray { "/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist.getFullPathName() }))
+                {
+                    text = proc.readAllProcessOutput();
+                    proc.waitForProcessToFinish (2500);
+                }
+            }
+            const double bpm = parseBpmFromPlistXml (text);
+            if (bpm >= 40.0 && bpm <= 260.0)
+                return bpm;
+        }
+        return 0.0;
+    }
+
+    inline juce::String cleanLogicTrackName (const juce::String& rawStemName)
+    {
+        auto s = rawStemName.trim();
+        // Strip Logic Pro bounce/recording suffixes like "_bip", "#01", "_1"
+        if (s.endsWithIgnoreCase ("_bip"))
+            s = s.dropLastCharacters (4);
+        const int hashIdx = s.lastIndexOfChar ('#');
+        if (hashIdx > 0 && s.substring (hashIdx + 1).containsOnly ("0123456789"))
+            s = s.substring (0, hashIdx);
+        s = s.replaceCharacters ("_", " ").trim();
+        return s.isNotEmpty() ? s : rawStemName;
+    }
+
+    inline int guessColourSwatchIndex (const juce::String& name)
+    {
+        const auto low = name.toLowerCase();
+        if (low.contains ("drum") || low.contains ("kick") || low.contains ("snare") || low.contains ("hat") || low.contains ("perc"))
+            return 2; // Coral / Warm red-orange
+        if (low.contains ("bass") || low.contains ("808") || low.contains ("sub"))
+            return 4; // Purple / Orchid
+        if (low.contains ("vox") || low.contains ("vocal") || low.contains ("lead") || low.contains ("bgv") || low.contains ("choir"))
+            return 1; // Ocean Blue
+        if (low.contains ("gtr") || low.contains ("guitar") || low.contains ("acoustic"))
+            return 3; // Warm Amber
+        if (low.contains ("piano") || low.contains ("keys") || low.contains ("rhodes") || low.contains ("organ") || low.contains ("keyscape"))
+            return 0; // Forest Emerald
+        if (low.contains ("synth") || low.contains ("pad") || low.contains ("string") || low.contains ("arp"))
+            return 5; // Luminous Teal
+        return -1;
+    }
+
+    inline ImportResult importIntoEdit (te::Edit& edit,
+                                        const juce::File& sourceDir,
+                                        juce::AudioFormatManager& formatMgr,
+                                        bool alignBroadcastWav = true)
+    {
+        ImportResult res;
+        if (! sourceDir.isDirectory())
+        {
+            res.summary = "Selected item is not a Logic Pro (.logicx) bundle or stems folder.";
+            return res;
+        }
+
+        res.projectName = sourceDir.getFileNameWithoutExtension();
+        const bool isLogicx = sourceDir.getFileExtension().equalsIgnoreCase (".logicx");
+
+        // 1. Extract BPM from .logicx metadata plist if present
+        if (isLogicx)
+        {
+            res.detectedBpm = extractLogicBpmFromBundle (sourceDir);
+            if (res.detectedBpm >= 40.0 && res.detectedBpm <= 260.0)
+                edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).setBpm (res.detectedBpm);
+        }
+
+        // 2. Collect audio & MIDI files
+        juce::Array<juce::File> audioFiles;
+        juce::Array<juce::File> midiFiles;
+
+        auto collectDir = [&] (const juce::File& d)
+        {
+            if (! d.isDirectory()) return;
+            for (const auto& f : d.findChildFiles (juce::File::findFiles, false))
+            {
+                if (isSupportedAudioFile (f)) audioFiles.add (f);
+                else if (isSupportedMidiFile (f)) midiFiles.add (f);
+            }
+        };
+
+        if (isLogicx)
+        {
+            collectDir (sourceDir.getChildFile ("Media/Audio Files"));
+            if (audioFiles.isEmpty())
+                collectDir (sourceDir.getChildFile ("Audio Files"));
+            if (audioFiles.isEmpty())
+                collectDir (sourceDir.getChildFile ("Bounces"));
+            collectDir (sourceDir); // catch any exported .mid files dropped in bundle
+        }
+        else
+        {
+            collectDir (sourceDir);
+            if (audioFiles.isEmpty())
+                collectDir (sourceDir.getChildFile ("Audio Files"));
+        }
+
+        std::sort (audioFiles.begin(), audioFiles.end(), [] (const juce::File& a, const juce::File& b)
+        {
+            return a.getFileName().compareNatural (b.getFileName()) < 0;
+        });
+        std::sort (midiFiles.begin(), midiFiles.end(), [] (const juce::File& a, const juce::File& b)
+        {
+            return a.getFileName().compareNatural (b.getFileName()) < 0;
+        });
+
+        if (audioFiles.isEmpty() && midiFiles.isEmpty())
+        {
+            res.summary = isLogicx
+                ? "No audio files found inside " + sourceDir.getFileName() + " (in Logic Pro, use File -> Export -> All Tracks as Audio Files or consolidate Media)."
+                : "No supported audio (.wav/.aif/.caf/.m4a/.mp3/.flac) or MIDI (.mid) files found in " + sourceDir.getFileName() + ".";
+            return res;
+        }
+
+        auto musical = TrackSendsState::getMusicalTracks (edit);
+        te::AudioTrack* insertAfter = musical.isEmpty() ? nullptr : musical.getLast();
+
+        // 3. Create one clean named Audio Track per Logic stem
+        for (const auto& af : audioFiles)
+        {
+            te::TrackInsertPoint tip (nullptr, insertAfter);
+            auto track = edit.insertNewAudioTrack (tip, nullptr);
+            if (track == nullptr) break;
+            insertAfter = track.get();
+
+            const auto cleanName = cleanLogicTrackName (af.getFileNameWithoutExtension());
+            track->setName (cleanName);
+            track->state.setProperty ("trackKind", "audio", nullptr);
+            const int colIdx = guessColourSwatchIndex (cleanName);
+            if (colIdx >= 0)
+                track->state.setProperty ("tabLogicColour", colIdx, nullptr);
+
+            double lenSec = 4.0;
+            if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (af)))
+                if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
+                    lenSec = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
+
+            te::ClipPosition pos {
+                te::TimeRange (te::TimePosition::fromSeconds (0.0),
+                               te::TimePosition::fromSeconds (juce::jmax (0.25, lenSec))),
+                {}
+            };
+            if (auto clip = te::insertWaveClip (*track, cleanName, af, pos, te::DeleteExistingClips::no))
+            {
+                // Snap to Broadcast WAV original timestamp if valid and within 30 minutes
+                if (alignBroadcastWav && clip->canSnapToOriginalBWavTime())
+                {
+                    const auto prevPos = clip->getPosition();
+                    clip->snapToOriginalBWavTime();
+                    if (clip->getPosition().getStart().inSeconds() < 0.0
+                        || clip->getPosition().getStart().inSeconds() > 1800.0)
+                        clip->setPosition (prevPos);
+                }
+                ++res.audioTracksCreated;
+            }
+        }
+
+        // 4. Import any accompanying MIDI tracks (e.g. Logic Pro Export Selection as MIDI File)
+        const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+        for (const auto& mfFile : midiFiles)
+        {
+            juce::FileInputStream fis (mfFile);
+            juce::MidiFile mf;
+            if (! fis.openedOk() || ! mf.readFrom (fis))
+                continue;
+
+            const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
+            for (int ti = 0; ti < mf.getNumTracks(); ++ti)
+            {
+                auto* seq = mf.getTrack (ti);
+                if (seq == nullptr) continue;
+
+                juce::MidiMessageSequence copy (*seq);
+                copy.updateMatchedPairs();
+                bool hasNotes = false;
+                double maxBeat = 4.0;
+                juce::String trackLabel;
+                for (int i = 0; i < copy.getNumEvents(); ++i)
+                {
+                    const auto& msg = copy.getEventPointer (i)->message;
+                    if (msg.isTrackNameEvent())
+                        trackLabel = msg.getTextFromTextMetaEvent().trim();
+                    if (msg.isNoteOn())
+                    {
+                        hasNotes = true;
+                        maxBeat = juce::jmax (maxBeat, msg.getTimeStamp() / tpq + 1.0);
+                    }
+                }
+                if (! hasNotes) continue;
+
+                te::TrackInsertPoint tip (nullptr, insertAfter);
+                auto track = edit.insertNewAudioTrack (tip, nullptr);
+                if (track == nullptr) break;
+                insertAfter = track.get();
+
+                const auto cleanName = trackLabel.isNotEmpty()
+                                           ? cleanLogicTrackName (trackLabel)
+                                           : cleanLogicTrackName (mfFile.getFileNameWithoutExtension());
+                track->setName (cleanName);
+                track->state.setProperty ("trackKind", "software", nullptr);
+                const int colIdx = guessColourSwatchIndex (cleanName);
+                if (colIdx >= 0)
+                    track->state.setProperty ("tabLogicColour", colIdx, nullptr);
+
+                const double lenSec = std::ceil (maxBeat / 4.0) * 4.0 * (60.0 / bpm);
+                te::TimeRange r (te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (lenSec));
+                if (auto mc = track->insertMIDIClip (cleanName, r, nullptr))
+                {
+                    for (int i = 0; i < copy.getNumEvents(); ++i)
+                    {
+                        const auto* ev = copy.getEventPointer (i);
+                        if (ev->message.isNoteOn())
+                        {
+                            const double onB = ev->message.getTimeStamp() / tpq;
+                            const double offB = (ev->noteOffObject != nullptr)
+                                                    ? (ev->noteOffObject->message.getTimeStamp() / tpq)
+                                                    : (onB + 0.5);
+                            mc->getSequence().addNote (ev->message.getNoteNumber(),
+                                                       te::BeatPosition::fromBeats (onB),
+                                                       te::BeatDuration::fromBeats (juce::jmax (0.125, offB - onB)),
+                                                       ev->message.getVelocity(), 0, nullptr);
+                        }
+                        else if (ev->message.isController())
+                        {
+                            mc->getSequence().addControllerEvent (
+                                te::BeatPosition::fromBeats (ev->message.getTimeStamp() / tpq),
+                                ev->message.getControllerNumber(),
+                                ev->message.getControllerValue() << 7,
+                                nullptr);
+                        }
+                    }
+                    ++res.midiTracksCreated;
+                }
+            }
+        }
+
+        res.ok = (res.audioTracksCreated > 0 || res.midiTracksCreated > 0);
+        res.summary = "Imported '" + res.projectName + "': "
+                    + juce::String (res.audioTracksCreated) + " audio, "
+                    + juce::String (res.midiTracksCreated) + " MIDI track(s)"
+                    + (res.detectedBpm > 0.0 ? (" @ " + juce::String (res.detectedBpm, 1) + " BPM") : "");
+        return res;
+    }
+}

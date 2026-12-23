@@ -45,6 +45,9 @@ target_sources(TabLogicDAW PRIVATE
     Source/MusicalTypingWindow.h
     Source/LogicToolSelector.h
     Source/ProQ4CurveReader.h
+    Source/AudioTakesAndFades.h
+    Source/FlexWarpEngine.h
+    Source/LogicProjectImporter.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h
@@ -74,6 +77,8 @@ target_compile_definitions(TabLogicDAW PRIVATE
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LADSPA=0
     JUCE_PLUGINHOST_LV2=0
+    TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1
+    TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
 )
 
 if (CMAKE_SYSTEM_NAME MATCHES "Darwin")

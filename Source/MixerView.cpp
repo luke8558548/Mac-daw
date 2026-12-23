@@ -1,6 +1,7 @@
 #include "MixerView.h"
 #include "TabLogicLookAndFeel.h"
 #include "ProQ4CurveReader.h"
+#include "AudioTakesAndFades.h"
 
 #include <cmath>
 
@@ -238,11 +239,11 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     addAndMakeVisible (soloBtn);
 
     armBtn.setClickingTogglesState (true);
+    armBtn.setToggleState (TabLogicAudioRecording::isTrackArmed (edit, t), juce::dontSendNotification);
     armBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kRecordRed);
     armBtn.onClick = [this]
     {
-        for (auto* input : track->edit.getAllInputDevices())
-            input->setRecordingEnabled (track->itemID, armBtn.getToggleState());
+        TabLogicAudioRecording::setTrackArmed (edit, *track, armBtn.getToggleState());
         if (onChange) onChange();
     };
     armBtn.setVisible (! isAuxBus);

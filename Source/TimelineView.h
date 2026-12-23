@@ -42,6 +42,8 @@ public:
     void toggleAutomation();
     bool isAutomationVisible() const noexcept { return showAutomation; }
     void setAutomationParam (AutomationParam p);
+    void toggleFlexView();
+    bool isFlexViewEnabled() const noexcept { return showFlexView; }
     void addMarkerAtPlayhead();
     void setLeftTool (GridTool t);
     void setRightTool (GridTool t);
@@ -52,11 +54,13 @@ public:
     void beginRenameTrack (int trackIdx);
     bool renameTrack (int trackIdx, const juce::String& newName);
     bool importMediaFile (const juce::File& file, int trackIdx, double startSec);
+    bool importLogicProjectOrFolder (const juce::File& dir, juce::String* outSummary = nullptr);
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
     bool deleteSelectedClip();
     bool setCycleToSelectedClip();
     int  getCachedWaveformBinsForFile (const juce::File& file);
+    const std::vector<double>& getTransientsForFile (const juce::File& file);
 
     // FileDragAndDropTarget
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -79,12 +83,22 @@ public:
     std::function<void (int trackIdx)> onOpenClipInEditor;
     std::function<void ()>             onAddTrack;
     std::function<void ()>             onMixChanged;
+    std::function<void (const juce::String&)> onStatusMessage;
 
 private:
     enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
-                          MoveMarker, MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
-    enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle };
+                          MoveMarker, MoveWarpMarker, QuickSwipeTake,
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
+    enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeBadge, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
+
+    static constexpr float kTakeLaneH = 30.0f;
+    float getTrackRowHeight (const te::AudioTrack& track) const;
+    float getTrackRowY (int trackIdx, const juce::Array<te::AudioTrack*>& tracks) const;
+    int   trackIndexAtY (float y, const juce::Array<te::AudioTrack*>& tracks) const;
+    te::WaveAudioClip* getExpandedTakeClip (const te::AudioTrack& track) const;
+    int   findWarpMarkerAt (te::WaveAudioClip& wc, juce::Point<float> pos, float gridX, float gridW) const;
+    void  showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx);
 
     float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
     float getTracksY()     const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
@@ -121,6 +135,7 @@ private:
     double scrollSec = 0.0;
     float trackHeight = 68.0f;
     bool showAutomation = false;
+    bool showFlexView = false;
     AutomationParam autoParam = AutomationParam::Volume;
 
     static constexpr float kToolBarH    = 30.0f;
@@ -135,6 +150,7 @@ private:
     juce::TextButton  addTrackBtn  { "+" };
     juce::TextButton  autoBtn      { "Auto" };
     juce::TextButton  autoModeBtn  { "Vol" };
+    juce::TextButton  flexBtn      { "Flex" };
     LogicToolSelector toolSelector;
     juce::Label       hZoomLabel   { {}, "H" };
     juce::Slider hZoomSlider;
@@ -164,9 +180,18 @@ private:
     int fileDragTrackIdx = -1;
     double fileDragSec = 0.0;
 
-    // Fast cached peak bins per audio file (256 bins per file)
+    // Fast cached peak bins (256 bins) & detected audio transients per audio file
     juce::AudioFormatManager waveformFormatMgr;
     std::map<juce::String, std::vector<float>> waveformPeaksCache;
+    std::map<juce::String, std::vector<double>> transientsCache;
+
+    // Flex Warp Marker drag & Quick-Swipe Comp drag state
+    te::WaveAudioClip* draggedWarpClip = nullptr;
+    int draggedWarpMarkerIdx = -1;
+    te::WaveAudioClip* swipedTakeClip = nullptr;
+    int swipedTakeIdx = -1;
+    double swipeStartRelSec = 0.0;
+    double swipeCurRelSec = 0.0;
 
     // Inline track & marker rename editors
     std::unique_ptr<juce::TextEditor> renameEditor;

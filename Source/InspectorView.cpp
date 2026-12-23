@@ -1,6 +1,7 @@
 #include "InspectorView.h"
 #include "TabLogicLookAndFeel.h"
 #include "ProQ4CurveReader.h"
+#include "AudioTakesAndFades.h"
 
 #include <cmath>
 
@@ -294,8 +295,7 @@ InspectorView::InspectorView (te::Edit& editToUse)
     armBtn.onClick = [this]
     {
         if (auto* t = getSelectedTrack())
-            for (auto* input : edit.getAllInputDevices())
-                input->setRecordingEnabled (t->itemID, armBtn.getToggleState());
+            TabLogicAudioRecording::setTrackArmed (edit, *t, armBtn.getToggleState());
         if (onMixChanged) onMixChanged();
     };
     addAndMakeVisible (armBtn);
@@ -512,6 +512,7 @@ void InspectorView::refreshFromEdit()
         }
         muteBtn.setToggleState (t->isMuted (false), juce::dontSendNotification);
         soloBtn.setToggleState (t->isSolo (false), juce::dontSendNotification);
+        armBtn.setToggleState (TabLogicAudioRecording::isTrackArmed (edit, *t), juce::dontSendNotification);
         monBtn.setToggleState (static_cast<bool> (t->state.getProperty ("inputMonitoring", false)), juce::dontSendNotification);
 
         if (auto* lm = t->getLevelMeterPlugin())

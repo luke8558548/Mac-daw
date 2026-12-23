@@ -5,6 +5,7 @@
 #include "TabLogicLookAndFeel.h"
 #include "TrackSends.h"
 #include "PluginSlotMenu.h"
+#include "AudioTakesAndFades.h"
 
 #include <functional>
 
@@ -82,6 +83,7 @@ namespace TabLogicTrackFactory
             {
                 created->state.setProperty ("audioChannels", spec.audioStereo ? 2 : 1, nullptr);
                 created->state.setProperty ("inputMonitoring", spec.enableInputMonitoring, nullptr);
+                TabLogicAudioRecording::assignAudioInputToTrack (edit, *created);
             }
             else if (hasInstDesc)
             {
