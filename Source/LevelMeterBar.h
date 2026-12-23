@@ -72,9 +72,9 @@ public:
 
             auto drawV = [&g] (juce::Rectangle<float> r, float norm, float peakDb)
             {
-                // Segmented Studio LED Meter (2.5px LED bars + 1px dark spacing)
-                constexpr float segPitch = 3.5f;
-                constexpr float segH = 2.4f;
+                // Option 1 Botanical Analog Segmented Phosphor LED Meter (crisp 2.2px LED bars + 1.1px dark groove)
+                constexpr float segPitch = 3.3f;
+                constexpr float segH = 2.2f;
                 const int totalSegs = juce::jmax (1, static_cast<int> (r.getHeight() / segPitch));
                 const int litSegs = juce::roundToInt (norm * static_cast<float> (totalSegs));
 
@@ -84,23 +84,31 @@ public:
                     const float sy = r.getBottom() - static_cast<float> (s + 1) * segPitch;
                     if (sy < r.getY()) break;
 
-                    juce::Colour ledCol = (frac > 0.88f) ? TabLogicTheme::kRecordRed
-                                        : (frac > 0.72f) ? TabLogicTheme::kAmberTape
-                                        : (frac > 0.42f) ? juce::Colour (0xff7ac74f)
-                                                         : TabLogicTheme::kForestAccent;
+                    juce::Colour ledCol = (frac > 0.90f) ? TabLogicTheme::kRecordRed
+                                        : (frac > 0.78f) ? juce::Colour (0xffe89c3e)
+                                        : (frac > 0.64f) ? juce::Colour (0xffe6c754)
+                                        : (frac > 0.36f) ? juce::Colour (0xff78d45a)
+                                                         : juce::Colour (0xff46b872);
 
                     if (s < litSegs)
+                    {
                         g.setColour (ledCol);
+                        g.fillRoundedRectangle (r.getX(), sy, r.getWidth(), segH, 0.7f);
+                        g.setColour (juce::Colours::white.withAlpha (0.20f));
+                        g.fillRect (r.getX() + 0.5f, sy, r.getWidth() - 1.0f, 0.7f);
+                    }
                     else
-                        g.setColour (ledCol.withAlpha (0.09f));
-                    g.fillRect (r.getX(), sy, r.getWidth(), segH);
+                    {
+                        g.setColour (ledCol.withAlpha (0.12f));
+                        g.fillRect (r.getX(), sy, r.getWidth(), segH);
+                    }
                 }
 
                 if (peakDb > -58.0f)
                 {
                     const float pNorm = juce::jlimit (0.0f, 1.0f, (peakDb + 60.0f) / 66.0f);
                     const float py = r.getBottom() - r.getHeight() * pNorm;
-                    g.setColour (peakDb >= -0.3f ? TabLogicTheme::kRecordRed : TabLogicTheme::kCreamText);
+                    g.setColour (peakDb >= -0.3f ? TabLogicTheme::kRecordRed : TabLogicTheme::kLcdText);
                     g.fillRect (r.getX(), py, r.getWidth(), 1.8f);
                 }
             };

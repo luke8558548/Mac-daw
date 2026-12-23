@@ -2096,50 +2096,59 @@ bool MainComponent::keyStateChanged (bool /*isKeyDown*/)
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (TabLogicTheme::kForestBg);
+    // Option 1 Botanical Analog deep forest desk bed with subtle walnut-bronze perimeter rail
+    g.fillAll (TabLogicTheme::kForestBg.darker (0.14f));
 
-    // Anodized Studio Hardware Control Bar (subtle vertical gradient + top specular + bottom drop shadow)
+    // Anodized Botanical Studio Control Bar + Walnut-Bronze Structural Rail
     auto header = getLocalBounds().removeFromTop (56);
     {
-        juce::ColourGradient hdrGrad (TabLogicTheme::kHeaderBg.brighter (0.06f), 0.0f, 0.0f,
-                                      TabLogicTheme::kPanelDark, 0.0f, static_cast<float> (header.getBottom()), false);
+        juce::ColourGradient hdrGrad (TabLogicTheme::kHeaderBg.brighter (0.05f), 0.0f, 0.0f,
+                                      TabLogicTheme::kPanelDark.darker (0.08f), 0.0f, static_cast<float> (header.getBottom()), false);
         g.setGradientFill (hdrGrad);
         g.fillRect (header);
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
         g.drawHorizontalLine (0, 0.0f, static_cast<float> (header.getWidth()));
+
+        // Signature Option 1 machined Walnut-Bronze console rail under the transport bar
+        g.setColour (TabLogicTheme::kWalnutRail);
+        g.fillRect (0.0f, static_cast<float> (header.getBottom() - 3), static_cast<float> (header.getWidth()), 3.0f);
+        g.setColour (TabLogicTheme::kWalnutHighlight.withAlpha (0.65f));
+        g.drawHorizontalLine (header.getBottom() - 3, 0.0f, static_cast<float> (header.getWidth()));
         TabLogicTheme::drawTapeThread (g, 0.0f, static_cast<float> (header.getBottom() - 2), static_cast<float> (header.getWidth()));
 
         // Soft cast shadow below Control Bar
-        juce::ColourGradient sh (juce::Colours::black.withAlpha (0.28f), 0.0f, static_cast<float> (header.getBottom()),
-                                 juce::Colours::transparentBlack, 0.0f, static_cast<float> (header.getBottom() + 6), false);
+        juce::ColourGradient sh (juce::Colours::black.withAlpha (0.34f), 0.0f, static_cast<float> (header.getBottom()),
+                                 juce::Colours::transparentBlack, 0.0f, static_cast<float> (header.getBottom() + 7), false);
         g.setGradientFill (sh);
-        g.fillRect (0, header.getBottom(), header.getWidth(), 6);
+        g.fillRect (0, header.getBottom(), header.getWidth(), 7);
     }
 
     // Recessed Segmented Trays behind Left View & Center Transport clusters
     auto drawTray = [&g] (juce::Rectangle<int> tray)
     {
         if (tray.isEmpty()) return;
-        g.setColour (TabLogicTheme::kForestBg.darker (0.25f));
+        g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
         g.fillRoundedRectangle (tray.toFloat(), 6.5f);
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.55f));
         g.drawRoundedRectangle (tray.toFloat().reduced (0.5f), 6.5f, 0.9f);
     };
     drawTray (leftTrayBounds);
     drawTray (transportTrayBounds);
 
-    // 3-Zone Studio Hardware LCD Module (BAR • BEAT | TEMPO | KEY • SIG)
+    // 3-Zone Studio Hardware LCD Module (Warm Option 1 Amber-Bronze Vacuum-Fluorescent Bezel!)
     if (! lcdBounds.isEmpty())
     {
         auto lb = lcdBounds.toFloat();
-        juce::ColourGradient lcdGrad (juce::Colour (0xff0e1310), lb.getX(), lb.getY(),
-                                      juce::Colour (0xff161e19), lb.getX(), lb.getBottom(), false);
+        juce::ColourGradient lcdGrad (juce::Colour (0xff15120d), lb.getX(), lb.getY(),
+                                      juce::Colour (0xff1f1911), lb.getX(), lb.getBottom(), false);
         g.setGradientFill (lcdGrad);
         g.fillRoundedRectangle (lb, 6.5f);
 
-        // Recessed bezel + subtle inner highlight
-        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge.brighter (0.12f));
-        g.drawRoundedRectangle (lb.reduced (0.5f), 6.5f, musicalTypingEnabled ? 1.5f : 1.0f);
+        // Recessed walnut-bronze bezel + subtle warm inner top sheen
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.10f));
+        g.drawHorizontalLine (static_cast<int> (lb.getY() + 1.5f), lb.getX() + 6.0f, lb.getRight() - 6.0f);
+        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutRail.brighter (0.14f));
+        g.drawRoundedRectangle (lb.reduced (0.5f), 6.5f, musicalTypingEnabled ? 1.6f : 1.15f);
 
         const double bpm = getBpm();
         const double posSec = juce::jmax (0.0, edit->getTransport().getPosition().inSeconds());
@@ -2162,12 +2171,12 @@ void MainComponent::paint (juce::Graphics& g)
         auto keyZone = getLcdKeyBounds();
 
         // Crisp hairline dividers between the 3 LCD compartments
-        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.12f));
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.18f));
         g.drawVerticalLine (bpmZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
         g.drawVerticalLine (keyZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
 
         // Zone 1: BAR • BEAT + Time
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
         g.drawText ("BAR / BEAT", posZone.withHeight (10).reduced (4, 0), juce::Justification::centredLeft);
         g.setColour (TabLogicTheme::kLcdText);
@@ -2178,37 +2187,75 @@ void MainComponent::paint (juce::Graphics& g)
         g.drawText (timeStr, posZone.withTrimmedTop (24).reduced (4, 0), juce::Justification::centredLeft);
 
         // Zone 2: TEMPO (drag / scroll / double-click!)
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
         g.drawText ("TEMPO", bpmZone.withHeight (10), juce::Justification::centred);
-        g.setColour (TabLogicTheme::kAmberCenter);
+        g.setColour (TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (14.0f));
         g.drawText (juce::String (bpm, 1), bpmZone.withTrimmedTop (9).withHeight (18), juce::Justification::centred);
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.75f));
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.80f));
         g.setFont (TabLogicTheme::uiFont (7.8f, true));
         g.drawText ("BPM", bpmZone.withTrimmedTop (25), juce::Justification::centred);
 
         // Zone 3: KEY • SIG (clickable!)
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
         g.drawText (musicalTypingEnabled ? "TYPING" : "KEY / SIG", keyZone.withHeight (10), juce::Justification::centred);
         g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (11.5f));
         g.drawText (musicalTypingEnabled ? ("C" + juce::String (musicalTypingOctave)) : "4/4",
                     keyZone.withTrimmedTop (9).withHeight (15), juce::Justification::centred);
-        g.setColour (TabLogicTheme::kAmberCenter.withAlpha (0.9f));
+        g.setColour (TabLogicTheme::kAmberCenter.withAlpha (0.92f));
         g.setFont (TabLogicTheme::uiFont (8.8f, true));
         g.drawText (musicalTypingEnabled ? "Cmd+K" : currentMusicalKey,
                     keyZone.withTrimmedTop (23), juce::Justification::centred, true);
+
+        // Option 1 Live Segmented Phosphor CPU Load Meter tucked cleanly beside the LCD when width permits
+        const int cpuX = lcdBounds.getRight() + 12;
+        const int cpuLimit = tunerCard.getX() - 10;
+        if (cpuLimit - cpuX >= 36)
+        {
+            const float cpuFrac = juce::jlimit (0.0f, 1.0f,
+                static_cast<float> (engine.getDeviceManager().deviceManager.getCpuUsage()));
+            juce::Rectangle<float> cpuBox (static_cast<float> (cpuX), static_cast<float> (lcdBounds.getY() + 3),
+                                           28.0f, static_cast<float> (lcdBounds.getHeight() - 6));
+            g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
+            g.fillRoundedRectangle (cpuBox, 4.0f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+            g.drawRoundedRectangle (cpuBox, 4.0f, 0.8f);
+
+            const int segs = 5;
+            const int lit = juce::jmax (1, juce::roundToInt (cpuFrac * static_cast<float> (segs)));
+            const float segW = cpuBox.getWidth() - 8.0f;
+            for (int s = 0; s < segs; ++s)
+            {
+                const float sy = cpuBox.getY() + 3.0f + static_cast<float> (segs - 1 - s) * 3.8f;
+                const juce::Colour sc = (s == 4) ? TabLogicTheme::kRecordRed
+                                      : (s == 3) ? TabLogicTheme::kAmberTape
+                                                 : juce::Colour (0xff66d687);
+                g.setColour (s < lit ? sc : sc.withAlpha (0.14f));
+                g.fillRoundedRectangle (cpuBox.getX() + 4.0f, sy, segW, 2.4f, 0.8f);
+            }
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
+            g.setFont (TabLogicTheme::lcdFont (7.0f));
+            g.drawText ("CPU", cpuBox.withTrimmedTop (22.0f).toNearestInt(), juce::Justification::centred);
+        }
     }
 
-    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | Play | Plugins)
+    // Subtle Option 1 Walnut-Bronze outer console rim around the main workspace
+    {
+        auto wsRim = getLocalBounds().withTrimmedTop (57).withTrimmedBottom (24).toFloat().reduced (3.0f);
+        g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.45f));
+        g.drawRoundedRectangle (wsRim, 10.0f, 1.2f);
+    }
+
+    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | MIDI | Plugins)
     if (activeBottomPane != BottomPane::None && ! dockHeaderBounds.isEmpty())
     {
         auto db = dockHeaderBounds.toFloat();
         g.setColour (TabLogicTheme::kPanelDark);
         g.fillRoundedRectangle (db, 5.0f);
-        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
         static const char* kTabLabels[5] = { "Piano Roll", "Smart Controls", "Mixer", "MIDI", "Plugins" };

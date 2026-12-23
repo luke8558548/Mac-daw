@@ -1734,7 +1734,7 @@ void TimelineView::paint (juce::Graphics& g)
     // Sub-toolbar background
     g.setColour (TabLogicTheme::kHeaderBg);
     g.fillRect (0.0f, 0.0f, bounds.getWidth(), kToolBarH);
-    g.setColour (TabLogicTheme::kWalnutEdge);
+    g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
     g.drawHorizontalLine (static_cast<int> (kToolBarH - 1.0f), 0.0f, bounds.getWidth());
 
     const float cycleY  = kToolBarH;
@@ -1743,6 +1743,10 @@ void TimelineView::paint (juce::Graphics& g)
     const float tracksY = getTracksY();
     const float gridX = kHeaderW;
     const float gridW = juce::jmax (10.0f, bounds.getWidth() - kHeaderW - 4.0f);
+
+    // Option 3 Luminous Studio deep slate-forest grid canvas so glowing waveforms pop!
+    g.setColour (juce::Colour (0xff0f1412));
+    g.fillRect (gridX, tracksY, bounds.getWidth() - gridX, bounds.getHeight() - tracksY);
 
     auto tracks = TrackSendsState::getMusicalTracks (edit);
     const double bpm = getBpm();
@@ -1825,7 +1829,7 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
-    // Crisp white grid lines + bar numbers (follows real TempoSequence changes & ramps!)
+    // Crisp architectural grid lines + alternating bar shading + bar numbers (follows real TempoSequence!)
     const int firstBeat = juce::jmax (0, static_cast<int> (std::floor (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (scrollSec)).inBeats())));
     const int lastBeat  = static_cast<int> (std::ceil (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (scrollSec + getViewLengthSec())).inBeats())) + 4;
     for (int b = firstBeat; b <= lastBeat; ++b)
@@ -1835,15 +1839,27 @@ void TimelineView::paint (juce::Graphics& g)
         if (x < gridX - 2.0f || x > bounds.getWidth() + 2.0f) continue;
         const bool isBar = (b % 4 == 0);
 
-        g.setColour (isBar ? TabLogicTheme::kGridBar : TabLogicTheme::kGridSub);
+        if (isBar && ((b / 4) % 2 == 1))
+        {
+            const double nextBarSec = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (static_cast<double> (b + 4))).inSeconds();
+            const float x2 = juce::jmin (bounds.getWidth(), timeToX (nextBarSec, gridX, gridW));
+            const float bx1 = juce::jmax (gridX, x);
+            if (x2 > bx1)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.024f));
+                g.fillRect (bx1, tracksY, x2 - bx1, bounds.getHeight() - tracksY);
+            }
+        }
+
+        g.setColour (isBar ? juce::Colours::white.withAlpha (0.24f) : juce::Colours::white.withAlpha (0.09f));
         if (isBar)
-            g.fillRect (x, rulerY, 1.5f, bounds.getHeight() - rulerY);
+            g.fillRect (x, rulerY, 1.0f, bounds.getHeight() - rulerY);
         else
             g.drawVerticalLine (static_cast<int> (x), tracksY, bounds.getHeight());
 
         if (isBar)
         {
-            g.setColour (TabLogicTheme::kCreamText);
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.88f));
             g.setFont (TabLogicTheme::lcdFont (10.5f));
             g.drawText (juce::String (b / 4 + 1), static_cast<int> (x) + 4, static_cast<int> (rulerY) + 2,
                         32, static_cast<int> (kRulerH) - 4, juce::Justification::centredLeft);
@@ -1903,8 +1919,12 @@ void TimelineView::paint (juce::Graphics& g)
             }
 
             juce::Rectangle<float> block (mx1 + 1.0f, markerY + 2.0f, blockW - 2.0f, kMarkerH - 4.0f);
-            g.setColour (col.withAlpha (isActiveDrag ? 0.56f : (isSel ? 0.44f : (isHov ? 0.38f : 0.26f))));
-            g.fillRoundedRectangle (block, 3.5f);
+            juce::ColourGradient mkGrad (col.brighter (0.10f).withAlpha (isActiveDrag ? 0.92f : (isSel ? 0.84f : 0.72f)),
+                                         block.getX(), block.getY(),
+                                         col.darker (0.28f).withAlpha (isActiveDrag ? 0.92f : (isSel ? 0.84f : 0.72f)),
+                                         block.getX(), block.getBottom(), false);
+            g.setGradientFill (mkGrad);
+            g.fillRoundedRectangle (block, 5.0f);
 
             // Dedicated always-visible Left & Right Resize Handle Zones (easy to spot & grab!)
             const float gripCapW = juce::jlimit (9.0f, 13.0f, block.getWidth() * 0.24f);
@@ -1914,15 +1934,15 @@ void TimelineView::paint (juce::Graphics& g)
             juce::Rectangle<float> leftGrip  (block.getX(), block.getY(), gripCapW, block.getHeight());
             juce::Rectangle<float> rightGrip (block.getRight() - gripCapW, block.getY(), gripCapW, block.getHeight());
 
-            g.setColour (hovL ? TabLogicTheme::kAmberTape.withAlpha (0.85f) : col.withAlpha (0.48f));
-            g.fillRoundedRectangle (leftGrip, 3.0f);
-            g.setColour (hovR ? TabLogicTheme::kAmberTape.withAlpha (0.85f) : col.withAlpha (0.48f));
-            g.fillRoundedRectangle (rightGrip, 3.0f);
+            g.setColour (hovL ? TabLogicTheme::kAmberTape.withAlpha (0.92f) : juce::Colours::black.withAlpha (0.22f));
+            g.fillRoundedRectangle (leftGrip, 4.5f);
+            g.setColour (hovR ? TabLogicTheme::kAmberTape.withAlpha (0.92f) : juce::Colours::black.withAlpha (0.22f));
+            g.fillRoundedRectangle (rightGrip, 4.5f);
 
             // Crisp tactile double-tick grip bars ("||") on both ends
             auto drawGripTicks = [&g] (juce::Rectangle<float> gr, bool lit)
             {
-                g.setColour (lit ? TabLogicTheme::kForestBg.darker (0.25f) : TabLogicTheme::kCreamText.withAlpha (0.72f));
+                g.setColour (lit ? TabLogicTheme::kForestBg.darker (0.25f) : TabLogicTheme::kCreamText.withAlpha (0.85f));
                 const float cx = gr.getCentreX();
                 g.fillRect (cx - 1.8f, gr.getY() + 4.0f, 1.2f, gr.getHeight() - 8.0f);
                 g.fillRect (cx + 0.8f, gr.getY() + 4.0f, 1.2f, gr.getHeight() - 8.0f);
@@ -1930,12 +1950,12 @@ void TimelineView::paint (juce::Graphics& g)
             drawGripTicks (leftGrip,  hovL);
             drawGripTicks (rightGrip, hovR);
 
-            // Crisp top accent bar
-            g.setColour (col.withAlpha (0.95f));
-            g.fillRoundedRectangle (block.withHeight (2.5f), 1.5f);
+            // Option 3 crisp specular top edge gloss on capsule markers
+            g.setColour (juce::Colours::white.withAlpha (0.26f));
+            g.drawHorizontalLine (static_cast<int> (block.getY() + 1.0f), block.getX() + 4.0f, block.getRight() - 4.0f);
 
-            g.setColour (isSel || isActiveDrag ? TabLogicTheme::kAmberTape : col.withAlpha (0.68f));
-            g.drawRoundedRectangle (block, 3.5f, (isSel || isActiveDrag) ? 1.2f : 0.75f);
+            g.setColour (isSel || isActiveDrag ? TabLogicTheme::kAmberTape : col.brighter (0.25f).withAlpha (0.80f));
+            g.drawRoundedRectangle (block, 5.0f, (isSel || isActiveDrag) ? 1.3f : 0.85f);
 
             // Marker title + live bar/length badge cleanly centered between left & right resize grips
             auto txtArea = block.toNearestInt().withTrimmedLeft (static_cast<int> (gripCapW) + 4)
@@ -2341,24 +2361,34 @@ void TimelineView::paint (juce::Graphics& g)
             juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
             const bool isClipSel = (clip == draggedClip || clip == selectedClip);
 
-            // Matte-gradient studio Region with subtle top specular highlight
-            if (clip == draggedClip)
-            {
-                g.setColour (juce::Colours::black.withAlpha (0.35f));
-                g.fillRoundedRectangle (r.translated (0.0f, 3.0f), 5.0f);
-            }
-            juce::ColourGradient regGrad (tCol.brighter (0.08f).withAlpha (isClipSel ? 0.96f : 0.84f), r.getX(), r.getY(),
-                                          tCol.darker (0.14f).withAlpha (isClipSel ? 0.94f : 0.80f),   r.getX(), r.getBottom(), false);
-            g.setGradientFill (regGrad);
-            g.fillRoundedRectangle (r, 5.0f);
+            // Option 3 Luminous Smoked-Glass Region: soft shadow + dark tinted glass body + vivid saturated header strip!
+            g.setColour (juce::Colours::black.withAlpha (clip == draggedClip ? 0.48f : 0.28f));
+            g.fillRoundedRectangle (r.translated (0.0f, clip == draggedClip ? 3.5f : 1.5f), 5.5f);
 
-            // Title bar strip
+            // Translucent dark tinted glass body so glowing waveforms & MIDI notes pop cleanly!
+            juce::ColourGradient glassGrad (tCol.darker (0.76f).withAlpha (isClipSel ? 0.92f : 0.85f), r.getX(), r.getY() + 16.0f,
+                                            tCol.darker (0.86f).withAlpha (isClipSel ? 0.95f : 0.90f), r.getX(), r.getBottom(), false);
+            g.setGradientFill (glassGrad);
+            g.fillRoundedRectangle (r, 5.5f);
+
+            // Vibrant saturated top header bar (Option 3 signature)
             auto titleStrip = r.withHeight (16.0f);
-            g.setColour (tCol.darker (0.48f).withAlpha (0.90f));
-            g.fillRoundedRectangle (titleStrip, 5.0f);
-            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            {
+                juce::Graphics::ScopedSaveState hdrSs (g);
+                g.reduceClipRegion (titleStrip.toNearestInt());
+                juce::ColourGradient hdrGrad (tCol.brighter (0.14f), r.getX(), r.getY(),
+                                              tCol.darker (0.08f),   r.getX(), r.getY() + 16.0f, false);
+                g.setGradientFill (hdrGrad);
+                g.fillRoundedRectangle (r, 5.5f);
+            }
+            // Crisp specular top bevel + hairline under header
+            g.setColour (juce::Colours::white.withAlpha (0.26f));
             g.drawHorizontalLine (static_cast<int> (r.getY() + 1.0f), r.getX() + 4.0f, r.getRight() - 4.0f);
-            g.setColour (TabLogicTheme::kCreamText);
+            g.setColour (juce::Colours::black.withAlpha (0.28f));
+            g.drawHorizontalLine (static_cast<int> (r.getY() + 16.0f), r.getX() + 1.0f, r.getRight() - 1.0f);
+
+            const bool brightHdr = (tCol.getPerceivedBrightness() > 0.54f);
+            g.setColour (brightHdr ? TabLogicTheme::kForestBg.darker (0.60f) : TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::uiFont (10.2f, true));
             const juce::String clipTitle = clip->getName() + (clip->isLooping() ? " [Loop]" : "");
             g.drawText (clipTitle, titleStrip.toNearestInt().reduced (6, 0),
@@ -2399,15 +2429,22 @@ void TimelineView::paint (juce::Graphics& g)
                     const int span = juce::jmax (12, maxNote - minNote + 2);
                     const double clipLenBeats = juce::jmax (0.25, clip->getPosition().getLength().inSeconds() * (bpm / 60.0));
 
-                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.78f));
+                    // Option 3 luminous MIDI note silhouettes floating in smoked-glass region
+                    const auto noteGlow = tCol.brighter (0.44f);
                     for (auto* n : notes)
                     {
                         const float nx = body.getX() + static_cast<float> (n->getStartBeat().inBeats() / clipLenBeats) * body.getWidth();
-                        const float nw = juce::jmax (2.5f, static_cast<float> (n->getLengthBeats().inBeats() / clipLenBeats) * body.getWidth());
+                        const float nw = juce::jmax (3.0f, static_cast<float> (n->getLengthBeats().inBeats() / clipLenBeats) * body.getWidth());
                         const float normPitch = static_cast<float> (n->getNoteNumber() - minNote) / static_cast<float> (span);
-                        const float ny = body.getBottom() - normPitch * (body.getHeight() - 3.0f) - 3.0f;
+                        const float ny = body.getBottom() - normPitch * (body.getHeight() - 4.0f) - 3.5f;
                         if (nx >= body.getX() && nx < body.getRight())
-                            g.fillRect (nx, ny, juce::jmin (nw, body.getRight() - nx), 2.5f);
+                        {
+                            const float drawW = juce::jmin (nw, body.getRight() - nx);
+                            g.setColour (noteGlow.withAlpha (0.92f));
+                            g.fillRoundedRectangle (nx, ny, drawW, 3.0f, 1.2f);
+                            g.setColour (juce::Colours::white.withAlpha (0.30f));
+                            g.fillRect (nx + 0.5f, ny, juce::jmax (1.0f, drawW - 1.0f), 0.9f);
+                        }
                     }
                 }
 
@@ -2492,19 +2529,23 @@ void TimelineView::paint (juce::Graphics& g)
                     }
                 }
 
-                // Draw cached Audio Waveform peaks!
+                // Option 3 Luminous Two-Tone Glowing Audio Waveforms inside smoked-glass region!
                 const auto& peaks = getWaveformPeaks (wc->getCurrentSourceFile());
                 const float midY = body.getCentreY();
                 const float halfH = body.getHeight() * 0.46f;
 
-                g.setColour (TabLogicTheme::kForestBg.withAlpha (0.28f));
+                // Subtle luminous 0 dB center axis line
+                g.setColour (tCol.brighter (0.35f).withAlpha (0.32f));
                 g.drawHorizontalLine (static_cast<int> (midY), body.getX(), body.getRight());
 
                 if (! peaks.empty())
                 {
                     const float gainLin = juce::Decibels::decibelsToGain (wc->getGainDB());
-                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.82f));
                     const int numCols = juce::jmax (1, static_cast<int> (body.getWidth()));
+                    const auto outerWaveCol = tCol.brighter (0.16f).withAlpha (0.86f);
+                    const auto innerCoreCol = tCol.brighter (0.52f).withAlpha (0.74f);
+                    const auto crestGlowCol = tCol.brighter (0.72f).withAlpha (0.45f);
+
                     for (int col = 0; col < numCols; ++col)
                     {
                         const size_t idx = juce::jmin (peaks.size() - 1,
@@ -2512,15 +2553,35 @@ void TimelineView::paint (juce::Graphics& g)
                                                                             * static_cast<double> (peaks.size())));
                         const float scaled = juce::jlimit (0.04f, 1.0f, peaks[idx] * gainLin);
                         const float amp = scaled * halfH;
-                        g.fillRect (body.getX() + static_cast<float> (col), midY - amp, 1.2f, amp * 2.0f);
+                        const float cx = body.getX() + static_cast<float> (col);
+
+                        // Outer saturated peak silhouette
+                        g.setColour (outerWaveCol);
+                        g.fillRect (cx, midY - amp, 1.25f, amp * 2.0f);
+
+                        // Bright luminous RMS inner spine
+                        const float coreAmp = amp * 0.54f;
+                        if (coreAmp >= 1.2f)
+                        {
+                            g.setColour (innerCoreCol);
+                            g.fillRect (cx, midY - coreAmp, 1.2f, coreAmp * 2.0f);
+                        }
+
+                        // Subtle shimmering crest tips on prominent transients
+                        if (amp >= 4.0f)
+                        {
+                            g.setColour (crestGlowCol);
+                            g.fillRect (cx, midY - amp, 1.2f, 1.2f);
+                            g.fillRect (cx, midY + amp - 1.2f, 1.2f, 1.2f);
+                        }
                     }
                 }
 
-                // Draw Flex Transient Ticks & Ableton-style Draggable Warp Marker Pins when Flex View is ON!
+                // Draw Flex Transient Ticks & Option 3 Glowing Dual-Diamond Warp Marker Pins when Flex View is ON!
                 if (showFlexView)
                 {
                     const auto& transients = getTransientsForFile (wc->getCurrentSourceFile());
-                    g.setColour (juce::Colour (0xff36c9b8).withAlpha (0.45f));
+                    g.setColour (juce::Colour (0xff5ce6ff).withAlpha (0.35f));
                     for (double trSec : transients)
                     {
                         double drawSec = trSec;
@@ -2539,14 +2600,20 @@ void TimelineView::paint (juce::Graphics& g)
                             const float wx = timeToX (startS + wms[wi]->warpTime.inSeconds(), gridX, gridW);
                             if (wx < body.getX() || wx > body.getRight()) continue;
                             const bool activePin = (dragMode == DragMode::MoveWarpMarker && draggedWarpClip == wc && draggedWarpMarkerIdx == wi);
-                            g.setColour (activePin ? TabLogicTheme::kAmberTape : juce::Colour (0xff36c9b8));
+                            const auto pinCol = activePin ? TabLogicTheme::kAmberTape : juce::Colour (0xff6be8ff);
+                            g.setColour (pinCol.withAlpha (0.35f));
+                            g.fillRect (wx - 2.2f, body.getY(), 4.4f, body.getHeight());
+                            g.setColour (pinCol);
                             g.fillRect (wx - 0.8f, body.getY(), 1.6f, body.getHeight());
 
-                            juce::Path pin;
-                            pin.addTriangle (wx - 5.0f, body.getY(), wx + 5.0f, body.getY(), wx, body.getY() + 7.5f);
-                            g.fillPath (pin);
+                            juce::Path topPin, botPin;
+                            topPin.addTriangle (wx - 4.5f, body.getY(), wx + 4.5f, body.getY(), wx, body.getY() + 7.0f);
+                            botPin.addTriangle (wx - 4.5f, body.getBottom(), wx + 4.5f, body.getBottom(), wx, body.getBottom() - 7.0f);
+                            g.fillPath (topPin);
+                            g.fillPath (botPin);
                             g.setColour (TabLogicTheme::kForestBg);
-                            g.strokePath (pin, juce::PathStrokeType (0.8f));
+                            g.strokePath (topPin, juce::PathStrokeType (0.8f));
+                            g.strokePath (botPin, juce::PathStrokeType (0.8f));
                         }
                     }
 
@@ -2663,8 +2730,8 @@ void TimelineView::paint (juce::Graphics& g)
                 }
             }
 
-            g.setColour (isClipSel ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.4f));
-            g.drawRoundedRectangle (r, 5.0f, isClipSel ? 1.8f : 1.0f);
+            g.setColour (isClipSel ? TabLogicTheme::kAmberTape : tCol.brighter (0.16f).withAlpha (0.72f));
+            g.drawRoundedRectangle (r, 5.5f, isClipSel ? 1.8f : 1.0f);
         }
 
         // Live Red Recording Region while transport.isRecording() on armed tracks!
@@ -2824,7 +2891,7 @@ void TimelineView::paint (juce::Graphics& g)
         g.setGradientFill (shadow);
         g.fillRect (kHeaderW, kToolBarH, 8.0f, bounds.getHeight() - kToolBarH);
     }
-    g.setColour (TabLogicTheme::kWalnutEdge);
+    g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.88f));
     g.drawVerticalLine (static_cast<int> (kHeaderW - 1.0f), kToolBarH, bounds.getHeight());
 
     // Amber tape thread playhead
@@ -2832,6 +2899,8 @@ void TimelineView::paint (juce::Graphics& g)
     const float px = timeToX (playSec, gridX, gridW);
     if (px >= gridX && px <= bounds.getWidth())
     {
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.25f));
+        g.fillRect (px - 2.0f, rulerY, 4.0f, bounds.getHeight() - rulerY);
         g.setColour (TabLogicTheme::kAmberTape);
         g.drawVerticalLine (static_cast<int> (px), rulerY, bounds.getHeight());
         juce::Path cap;
@@ -2839,8 +2908,7 @@ void TimelineView::paint (juce::Graphics& g)
         g.fillPath (cap);
     }
 
-    g.setColour (TabLogicTheme::kWalnutEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 8.0f, 1.0f);
+    TabLogicTheme::drawConsoleCardFrame (g, bounds, 8.0f);
 }
 
 void TimelineView::resized()

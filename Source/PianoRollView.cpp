@@ -1244,7 +1244,8 @@ void PianoRollView::paint (juce::Graphics& g)
 
         if (auto* mc = getOrCreateMidiClip())
         {
-            auto baseCol = TabLogicTheme::trackColour (selectedTrackIdx);
+            // Option 1 Botanical Analog warm luminous amber-gold MIDI notes!
+            const auto amberBase = TabLogicTheme::kAmberTape.interpolatedWith (TabLogicTheme::trackColour (selectedTrackIdx), 0.18f);
             for (auto* n : mc->getSequence().getNotes())
             {
                 const float nx = beatToX (n->getStartBeat().inBeats());
@@ -1255,16 +1256,16 @@ void PianoRollView::paint (juce::Graphics& g)
                 const float nh = juce::jmax (4.0f, rowHeightPx - 2.0f);
                 const bool isHighlighted = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
 
-                auto noteCol = isHighlighted ? TabLogicTheme::kAmberTape
-                                             : velocityTintedColour (baseCol, n->getVelocity()).withAlpha (0.96f);
-                juce::ColourGradient nGrad (noteCol.brighter (0.14f), nx, ny,
-                                            noteCol.darker (0.12f),   nx, ny + nh, false);
+                auto noteCol = isHighlighted ? TabLogicTheme::kLcdText
+                                             : velocityTintedColour (amberBase, n->getVelocity()).withAlpha (0.96f);
+                juce::ColourGradient nGrad (noteCol.brighter (0.18f), nx, ny,
+                                            noteCol.darker (0.18f),   nx, ny + nh, false);
                 g.setGradientFill (nGrad);
-                g.fillRoundedRectangle (nx, ny, nw, nh, 2.5f);
-                g.setColour (juce::Colours::white.withAlpha (0.18f));
-                g.drawHorizontalLine (static_cast<int> (ny + 1.0f), nx + 2.0f, nx + nw - 2.0f);
-                g.setColour (isHighlighted ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg.withAlpha (0.65f));
-                g.drawRoundedRectangle (nx, ny, nw, nh, 2.5f, isHighlighted ? 1.4f : 1.0f);
+                g.fillRoundedRectangle (nx, ny, nw, nh, 3.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.28f));
+                g.drawHorizontalLine (static_cast<int> (ny + 1.0f), nx + 2.5f, nx + nw - 2.5f);
+                g.setColour (isHighlighted ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg.withAlpha (0.72f));
+                g.drawRoundedRectangle (nx, ny, nw, nh, 3.0f, isHighlighted ? 1.5f : 1.0f);
 
                 // Logic Pro–style inline horizontal velocity bar inside chunky notes!
                 if (nh >= 13.0f && nw >= 14.0f)
@@ -1339,10 +1340,16 @@ void PianoRollView::paint (juce::Graphics& g)
                 if (nx < lane.getX() - 6.0f || nx > lane.getRight() + 6.0f) continue;
                 const float barH = (static_cast<float> (n->getVelocity()) / 127.0f) * usableH;
                 const float barY = baseY - barH;
-                const bool hi = (n == draggedNote || n == selectedNote);
-                g.setColour (hi ? TabLogicTheme::kCreamText : TabLogicTheme::kAmberTape);
-                g.fillRect (nx, barY, 3.5f, barH);
-                g.fillEllipse (nx - 1.5f, barY - 3.0f, 6.5f, 6.5f);
+                const bool hi = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
+                const auto stemCol = hi ? TabLogicTheme::kCreamText : TabLogicTheme::kAmberTape;
+
+                // Clean studio lollipop velocity stem + luminous dot head!
+                g.setColour (stemCol.withAlpha (0.24f));
+                g.fillEllipse (nx - 4.0f, barY - 5.5f, 11.0f, 11.0f);
+                g.setColour (stemCol.withAlpha (0.85f));
+                g.fillRect (nx + 0.5f, barY, 2.0f, barH);
+                g.setColour (hi ? TabLogicTheme::kCreamText : TabLogicTheme::kLcdText);
+                g.fillEllipse (nx - 1.75f, barY - 3.25f, 6.5f, 6.5f);
             }
         }
         else
@@ -1428,8 +1435,7 @@ void PianoRollView::paint (juce::Graphics& g)
         g.fillPath (cap);
     }
 
-    g.setColour (TabLogicTheme::kWalnutEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 8.0f, 1.0f);
+    TabLogicTheme::drawConsoleCardFrame (g, bounds, 8.0f);
 }
 
 void PianoRollView::resized()

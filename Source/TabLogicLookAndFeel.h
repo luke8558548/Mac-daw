@@ -20,7 +20,10 @@ namespace TabLogicTheme
     inline const juce::Colour kAmberEdge       { 0xffc79d5e }; // hsl(36,48%,58%)
     inline const juce::Colour kAmberCenter     { 0xffdbcca6 }; // hsl(42,42%,76%)
     inline const juce::Colour kWalnutEdge      { 0xff56412e }; // hsl(28,30%,26%)
-    inline const juce::Colour kLcdText         { 0xffe4d6b4 }; // hsl(42,48%,80%)
+    inline const juce::Colour kWalnutRail      { 0xff6b4f35 }; // Boutique machined walnut-bronze rail
+    inline const juce::Colour kWalnutHighlight { 0xff8c6a48 }; // Warm bronze top bevel specular
+    inline const juce::Colour kWalnutShadow    { 0xff281c12 }; // Recessed walnut shadow groove
+    inline const juce::Colour kLcdText         { 0xfff0c882 }; // Warm vintage amber LCD glow
 
     // Purple play surfaces
     inline const juce::Colour kPlaySurfaceTop  { 0xff312541 }; // hsl(265,28%,20%)
@@ -47,16 +50,16 @@ namespace TabLogicTheme
     inline juce::Colour trackColour (int index)
     {
         static const juce::uint32 palette[] = {
-            0xff7ac74f, // Piano (from tablet contract)
-            0xffe0a458, // Vocal (from tablet contract)
-            0xff4d8966, // Forest / Bass
-            0xff633b9b, // Pad / Synth
-            0xffcfac77, // Drums / Amber
-            0xff5d8ac9, // Guitar / Cerulean
-            0xffd46158, // Lead / Coral
-            0xff43a69b, // Keys / Teal
-            0xffc97a9b, // Vox / Rose
-            0xff9db54a  // Strings / Olive Gold
+            0xff46b5d8, // Luminous Cyan (Lead / Keys)
+            0xffe08b3e, // Warm Analog Amber (Bass / Vocal)
+            0xff46c77c, // Botanical Emerald (Drums / Rhythm)
+            0xff9b66e0, // Luminous Orchid (Pad / Atmos)
+            0xffd96357, // Terracotta Coral (Guitar / Lead)
+            0xffcfac77, // Vintage Tape Gold (Rhodes / Brass)
+            0xff36c9b8, // Studio Teal (Synth / FX)
+            0xffd479a8, // Rose Quartz (Backing Vox)
+            0xff6b9ef5, // Cerulean Sky (Strings)
+            0xffa6c94f  // Olive Mint (Percussion)
         };
         return juce::Colour (palette[static_cast<size_t> (std::abs (index)) % 10]);
     }
@@ -64,10 +67,25 @@ namespace TabLogicTheme
     inline const char* trackPaletteName (int index)
     {
         static const char* kNames[10] = {
-            "Meadow Green", "Warm Honey", "Forest", "Studio Violet", "Amber",
-            "Cerulean", "Coral", "Teal", "Rose", "Olive Gold"
+            "Luminous Cyan", "Analog Amber", "Botanical Emerald", "Studio Orchid", "Terracotta Coral",
+            "Vintage Gold", "Studio Teal", "Rose Quartz", "Cerulean Sky", "Olive Mint"
         };
         return kNames[static_cast<size_t> (std::abs (index)) % 10];
+    }
+
+    /** Draws Option 1's boutique Walnut-Bronze floating console card border & top specular bevel. */
+    inline void drawConsoleCardFrame (juce::Graphics& g, juce::Rectangle<float> bounds, float radius = 8.0f)
+    {
+        // Outer recessed walnut shadow + warm walnut-bronze rim
+        g.setColour (kWalnutShadow.withAlpha (0.80f));
+        g.drawRoundedRectangle (bounds.reduced (0.5f), radius, 2.2f);
+        g.setColour (kWalnutRail.withAlpha (0.92f));
+        g.drawRoundedRectangle (bounds.reduced (1.0f), radius - 0.5f, 1.35f);
+
+        // Crisp 1px warm bronze specular highlight along top edge
+        g.setColour (kWalnutHighlight.withAlpha (0.55f));
+        g.drawHorizontalLine (static_cast<int> (bounds.getY() + 1.0f),
+                              bounds.getX() + radius, bounds.getRight() - radius);
     }
 
     template <typename TrackType>

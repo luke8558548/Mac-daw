@@ -734,11 +734,10 @@ void InspectorView::paint (juce::Graphics& g)
     }
 
     const int divX = getWidth() / 2 + 12;
-    g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.6f));
+    g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.65f));
     g.drawVerticalLine (divX, static_cast<float> (trackStripTitle.getY()), static_cast<float> (getHeight() - 10));
 
-    g.setColour (TabLogicTheme::kWalnutEdge);
-    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
+    TabLogicTheme::drawConsoleCardFrame (g, getLocalBounds().toFloat(), 8.0f);
 }
 
 void InspectorView::resized()

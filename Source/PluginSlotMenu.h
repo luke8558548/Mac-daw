@@ -125,37 +125,44 @@ namespace TabLogicPluginSlots
             else if (isBypassed)
                 bg = TabLogicTheme::kPanelDark.brighter (0.04f);
             else
-                bg = (kind == SlotKind::MidiFx) ? TabLogicTheme::kForestAccent.darker (0.08f)
-                                                : TabLogicTheme::kMenuActive;
+                bg = (kind == SlotKind::MidiFx) ? TabLogicTheme::kForestAccent.darker (0.14f)
+                                                : TabLogicTheme::kHeaderBg.brighter (0.06f);
 
             if (isHovered)
                 bg = bg.brighter (0.10f);
 
-            // Subtle machined top-to-bottom Logic Pro pill gradient
+            // Option 1 Botanical Analog hardware module faceplate gradient
             juce::ColourGradient grad (bg.brighter (0.07f), b.getX(), b.getY(),
-                                       bg.darker (0.08f),   b.getX(), b.getBottom(), false);
+                                       bg.darker (0.10f),   b.getX(), b.getBottom(), false);
             g.setGradientFill (grad);
             g.fillRoundedRectangle (b, 4.0f);
 
-            // Subtle 1px top specular highlight on occupied slots
+            // Subtle 1px top specular highlight on occupied hardware slots
             if (hasPlugin)
             {
-                g.setColour (juce::Colours::white.withAlpha (0.07f));
+                g.setColour (juce::Colours::white.withAlpha (0.09f));
                 g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 3.0f, b.getRight() - 3.0f);
             }
 
             auto textArea = getLocalBounds().reduced (5, 0);
             if (hasPlugin)
             {
-                // Left Logic Pro power LED dot (direct click bypasses!)
-                g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.30f)
-                                        : TabLogicTheme::kAmberTape);
+                // Glowing phosphor hardware status LED (click left edge to bypass!)
+                const juce::Colour ledCol = isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.28f)
+                                                       : (kind == SlotKind::MidiFx ? TabLogicTheme::kAmberTape
+                                                                                   : juce::Colour (0xff66d687));
+                if (! isBypassed)
+                {
+                    g.setColour (ledCol.withAlpha (0.28f));
+                    g.fillEllipse (b.getX() + 3.0f, b.getCentreY() - 4.25f, 8.5f, 8.5f);
+                }
+                g.setColour (ledCol);
                 g.fillEllipse (b.getX() + 4.5f, b.getCentreY() - 2.75f, 5.5f, 5.5f);
-                textArea.removeFromLeft (10);
+                textArea.removeFromLeft (11);
             }
 
             auto arrowArea = textArea.removeFromRight (14);
-            g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.92f : 0.40f));
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.92f : 0.42f));
             g.setFont (TabLogicTheme::uiFont (8.0f, true));
             g.drawText (isHovered && hasPlugin ? "<>" : "v", arrowArea, juce::Justification::centred);
 
@@ -164,9 +171,9 @@ namespace TabLogicPluginSlots
             g.setFont (TabLogicTheme::uiFont (hasPlugin ? 9.5f : 8.8f, hasPlugin));
             g.drawText (labelText, textArea, juce::Justification::centredLeft, true);
 
-            g.setColour (hasPlugin ? TabLogicTheme::kCreamText.withAlpha (0.24f)
-                                   : TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
-            g.drawRoundedRectangle (b, 4.0f, 0.85f);
+            g.setColour (hasPlugin ? TabLogicTheme::kWalnutRail.withAlpha (0.78f)
+                                   : TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
+            g.drawRoundedRectangle (b, 4.0f, 0.9f);
         }
 
         void mouseEnter (const juce::MouseEvent&) override { isHovered = true; repaint(); }
