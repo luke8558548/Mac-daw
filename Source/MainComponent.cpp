@@ -74,6 +74,11 @@ namespace
         kTransCycle,
         kTransClick,
         kTransCountIn,
+        kTransCountInOff,
+        kTransCountIn1Beat,
+        kTransCountIn2Beats,
+        kTransCountIn1Bar,
+        kTransCountIn2Bars,
         kTransLowLatency,
         kTransBpmUp,
         kTransBpmDown,
@@ -131,6 +136,7 @@ MainComponent::MainComponent()
 
     engine.getDeviceManager().initialise (2, 2);
     TabLogicMidiFxPlugin::registerWithEngine (engine);
+    TabLogicMidiControlPlugin::registerWithEngine (engine);
 
     auto editFile = syncRootDir.getChildFile (currentSongName + ".lukedaw")
                         .getChildFile ("mac_project.tracktionedit");
@@ -193,6 +199,35 @@ MainComponent::MainComponent()
     cycleBtn.onClick = [this] { toggleCycle(); };
     addAndMakeVisible (cycleBtn);
 
+    countInBtn.onClick = [this] { toggleCountIn(); };
+    countInBtn.onRightClick = [this]
+    {
+        const auto cur = edit->getCountInMode();
+        juce::PopupMenu m;
+        m.addSectionHeader ("RECORDING COUNT-IN (LOGIC PRO)");
+        m.addItem (1, "Off",           true, cur == te::Edit::CountIn::none);
+        m.addItem (2, "1 Beat",        true, cur == te::Edit::CountIn::oneBeat);
+        m.addItem (3, "2 Beats",       true, cur == te::Edit::CountIn::twoBeat);
+        m.addItem (4, "1 Bar",         true, cur == te::Edit::CountIn::oneBar);
+        m.addItem (5, "2 Bars",        true, cur == te::Edit::CountIn::twoBar);
+
+        juce::Component::SafePointer<MainComponent> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&countInBtn), [safeThis] (int id)
+        {
+            if (safeThis == nullptr || id == 0) return;
+            switch (id)
+            {
+                case 1: safeThis->setCountInMode (te::Edit::CountIn::none);    break;
+                case 2: safeThis->setCountInMode (te::Edit::CountIn::oneBeat); break;
+                case 3: safeThis->setCountInMode (te::Edit::CountIn::twoBeat); break;
+                case 4: safeThis->setCountInMode (te::Edit::CountIn::oneBar);  break;
+                case 5: safeThis->setCountInMode (te::Edit::CountIn::twoBar);  break;
+                default: break;
+            }
+        });
+    };
+    addAndMakeVisible (countInBtn);
+
     clickBtn.onClick = [this] { toggleClick(); };
     addAndMakeVisible (clickBtn);
 
@@ -251,7 +286,7 @@ void MainComponent::destroyWorkspaceViews()
     pianoRollView.reset();
     smartControlsView.reset();
     mixerView.reset();
-    playView.reset();
+    midiControlView.reset();
     pluginHostView.reset();
 }
 
@@ -264,7 +299,7 @@ void MainComponent::buildWorkspaceViews()
     pianoRollView     = std::make_unique<PianoRollView> (*edit);
     smartControlsView = std::make_unique<SmartControlsView> (*edit);
     mixerView         = std::make_unique<MixerView> (*edit);
-    playView          = std::make_unique<PlayView> (*edit);
+    midiControlView   = std::make_unique<MidiControllerView> (*edit);
     pluginHostView    = std::make_unique<PluginHostView> (engine, *edit);
 
     auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
@@ -294,10 +329,24 @@ void MainComponent::buildWorkspaceViews()
     mixerView->onOpenPluginBrowser     = openFilteredPlugins;
     mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
 
+    midiControlView->onMidiInputSelected = [this] (const juce::String& name)
+    {
+        selectedMidiInputName = name;
+        routeMidiInputsToSelectedTrack();
+        syncStatusLabel.setText ("MIDI Input -> " + selectedMidiInputName, juce::dontSendNotification);
+    };
+    midiControlView->onMixChanged = [this]
+    {
+        inspectorView->refreshFromEdit();
+        if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+        timelineView->repaint();
+    };
+
     pluginHostView->onPluginChanged    = [this]
     {
         inspectorView->refreshFromEdit();
         smartControlsView->refreshTargets();
+        midiControlView->refreshFromTrack();
         mixerView->rebuildStrips();
         timelineView->repaint();
         routeMidiInputsToSelectedTrack();
@@ -308,7 +357,7 @@ void MainComponent::buildWorkspaceViews()
     addChildComponent (*pianoRollView);
     addChildComponent (*smartControlsView);
     addChildComponent (*mixerView);
-    addChildComponent (*playView);
+    addChildComponent (*midiControlView);
     addChildComponent (*pluginHostView);
     inspectorView->setVisible (showInspector);
     dockSplitter.toFront (false);
@@ -712,9 +761,9 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewToggleInspector,     "Show Inspector   I",        true, showInspector);
         m.addItem (kViewToggleEditor,        "Show Piano Roll   E",       true, activeBottomPane == BottomPane::PianoRoll);
         m.addItem (kViewToggleSmartControls, "Show Smart Controls   B",   true, activeBottomPane == BottomPane::SmartControls);
-        m.addItem (kViewToggleMixer,         "Show Mixer Console   X",    true, activeBottomPane == BottomPane::Mixer);
-        m.addItem (kViewTogglePlay,          "Show Chord Pads",          true, activeBottomPane == BottomPane::Play);
-        m.addItem (kViewTogglePlugins,       "Show Plugin Browser",      true, activeBottomPane == BottomPane::Plugins);
+        m.addItem (kViewToggleMixer,         "Show Mixer Console   X",          true, activeBottomPane == BottomPane::Mixer);
+        m.addItem (kViewTogglePlay,          "Show MIDI Keys, Pedals & Learn",  true, activeBottomPane == BottomPane::Play);
+        m.addItem (kViewTogglePlugins,       "Show Plugin Browser",             true, activeBottomPane == BottomPane::Plugins);
         m.addSeparator();
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A", true, timelineView->isAutomationVisible());
         m.addItem (kViewToggleFlex,          "Show Flex Time & Warp Markers   Cmd+F", true, timelineView->isFlexViewEnabled());
@@ -735,7 +784,19 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSeparator();
         m.addItem (kTransCycle,      "Cycle / Loop   C",                  true, edit->getTransport().looping.get());
         m.addItem (kTransClick,      "Metronome Click   K",               true, edit->clickTrackEnabled.get());
-        m.addItem (kTransCountIn,    "Count-In (1 Bar)   Shift+K",        true, isCountInEnabled());
+
+        // Logic Pro–style Count-In submenu right inside Transport!
+        const auto curCi = edit->getCountInMode();
+        juce::PopupMenu ciMenu;
+        ciMenu.addItem (kTransCountIn,       "Toggle Count-In   Shift+K", true, curCi != te::Edit::CountIn::none);
+        ciMenu.addSeparator();
+        ciMenu.addItem (kTransCountInOff,    "Off",                       true, curCi == te::Edit::CountIn::none);
+        ciMenu.addItem (kTransCountIn1Beat,  "1 Beat",                    true, curCi == te::Edit::CountIn::oneBeat);
+        ciMenu.addItem (kTransCountIn2Beats, "2 Beats",                   true, curCi == te::Edit::CountIn::twoBeat);
+        ciMenu.addItem (kTransCountIn1Bar,   "1 Bar  (Default)",          true, curCi == te::Edit::CountIn::oneBar);
+        ciMenu.addItem (kTransCountIn2Bars,  "2 Bars",                    true, curCi == te::Edit::CountIn::twoBar);
+        m.addSubMenu ("Count-In", ciMenu);
+
         m.addItem (kTransLowLatency, "Low-Latency Monitoring Mode",       true, lowLatencyMode);
         m.addSeparator();
         m.addItem (kTransBpmUp,    "Tempo +1 BPM");
@@ -834,10 +895,15 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTransPlayStop: onPlayToggle(); break;
         case kTransRecord:   onRecordToggle(); break;
         case kTransRewind:   onRewindToStart(); break;
-        case kTransCycle:      toggleCycle(); break;
-        case kTransClick:      toggleClick(); break;
-        case kTransCountIn:    toggleCountIn(); break;
-        case kTransLowLatency: toggleLowLatencyMode(); break;
+        case kTransCycle:         toggleCycle(); break;
+        case kTransClick:         toggleClick(); break;
+        case kTransCountIn:       toggleCountIn(); break;
+        case kTransCountInOff:    setCountInMode (te::Edit::CountIn::none);    break;
+        case kTransCountIn1Beat:  setCountInMode (te::Edit::CountIn::oneBeat); break;
+        case kTransCountIn2Beats: setCountInMode (te::Edit::CountIn::twoBeat); break;
+        case kTransCountIn1Bar:   setCountInMode (te::Edit::CountIn::oneBar);  break;
+        case kTransCountIn2Bars:  setCountInMode (te::Edit::CountIn::twoBar);  break;
+        case kTransLowLatency:    toggleLowLatencyMode(); break;
         case kTransBpmUp:      adjustBpm (1.0); break;
         case kTransBpmDown:  adjustBpm (-1.0); break;
 
@@ -1183,7 +1249,7 @@ void MainComponent::selectTrack (int trackIdx)
     pianoRollView->setTrackIndex (selectedTrackIdx);
     smartControlsView->setTrackIndex (selectedTrackIdx);
     mixerView->setSelectedTrackIndex (selectedTrackIdx);
-    playView->setTrackIndex (selectedTrackIdx);
+    midiControlView->setTrackIndex (selectedTrackIdx);
     pluginHostView->setSelectedTrackIndex (selectedTrackIdx);
 
     routeMidiInputsToSelectedTrack();
@@ -1249,7 +1315,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     pianoRollView->setVisible (pane == BottomPane::PianoRoll);
     smartControlsView->setVisible (pane == BottomPane::SmartControls);
     mixerView->setVisible (pane == BottomPane::Mixer);
-    playView->setVisible (pane == BottomPane::Play);
+    midiControlView->setVisible (pane == BottomPane::Play);
     pluginHostView->setVisible (pane == BottomPane::Plugins);
 
     const bool hasDock = (pane != BottomPane::None);
@@ -1259,6 +1325,7 @@ void MainComponent::setBottomPane (BottomPane pane)
 
     if (pane == BottomPane::SmartControls) smartControlsView->refreshTargets();
     if (pane == BottomPane::Mixer)         mixerView->rebuildStrips();
+    if (pane == BottomPane::Play)          midiControlView->refreshFromTrack();
 
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     const juce::String trackName = (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size())
@@ -1270,7 +1337,7 @@ void MainComponent::setBottomPane (BottomPane pane)
         case BottomPane::PianoRoll:     dockTitleLabel.setText ("PIANO ROLL  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::SmartControls: dockTitleLabel.setText ("SMART CONTROLS  //  " + trackName + "  (Press B to toggle)", juce::dontSendNotification); break;
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
-        case BottomPane::Play:          dockTitleLabel.setText ("PLAY  //  Chord Pads -> " + trackName, juce::dontSendNotification); break;
+        case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
         case BottomPane::None:          break;
     }
@@ -1307,13 +1374,29 @@ bool MainComponent::isCountInEnabled() const
     return edit != nullptr && edit->getCountInMode() != te::Edit::CountIn::none;
 }
 
+void MainComponent::setCountInMode (te::Edit::CountIn mode)
+{
+    edit->setCountInMode (mode);
+    if (mode != te::Edit::CountIn::none)
+        preferredCountIn = mode;
+
+    juce::String label = "OFF";
+    if (mode == te::Edit::CountIn::oneBeat) label = "1 Beat ON";
+    else if (mode == te::Edit::CountIn::twoBeat) label = "2 Beats ON";
+    else if (mode == te::Edit::CountIn::oneBar)  label = "1 Bar ON";
+    else if (mode == te::Edit::CountIn::twoBar)  label = "2 Bars ON";
+
+    syncStatusLabel.setText ("Recording Count-In: " + label, juce::dontSendNotification);
+    updateToolbarStates();
+    menuItemsChanged();
+}
+
 void MainComponent::toggleCountIn()
 {
-    const bool next = ! isCountInEnabled();
-    edit->setCountInMode (next ? te::Edit::CountIn::oneBar : te::Edit::CountIn::none);
-    syncStatusLabel.setText (next ? "Recording Count-In: 1 Bar ON" : "Recording Count-In: OFF",
-                             juce::dontSendNotification);
-    menuItemsChanged();
+    if (isCountInEnabled())
+        setCountInMode (te::Edit::CountIn::none);
+    else
+        setCountInMode (preferredCountIn != te::Edit::CountIn::none ? preferredCountIn : te::Edit::CountIn::oneBar);
 }
 
 void MainComponent::toggleLowLatencyMode()
@@ -1444,8 +1527,9 @@ void MainComponent::updateToolbarStates()
     playBtn.setToggleState  (transport.isPlaying(), juce::dontSendNotification);
     playBtn.repaint();
     recBtn.setToggleState   (transport.isRecording(), juce::dontSendNotification);
-    cycleBtn.setToggleState (transport.looping.get(), juce::dontSendNotification);
-    clickBtn.setToggleState (edit->clickTrackEnabled.get(), juce::dontSendNotification);
+    cycleBtn.setToggleState   (transport.looping.get(), juce::dontSendNotification);
+    countInBtn.setToggleState (isCountInEnabled(), juce::dontSendNotification);
+    clickBtn.setToggleState   (edit->clickTrackEnabled.get(), juce::dontSendNotification);
 }
 
 void MainComponent::onRewindToStart()
@@ -2121,7 +2205,7 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutEdge);
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[5] = { "Piano Roll", "Smart Controls", "Mixer", "Play", "Plugins" };
+        static const char* kTabLabels[5] = { "Piano Roll", "Smart Controls", "Mixer", "MIDI", "Plugins" };
         static const BottomPane kTabPanes[5] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
             BottomPane::Play, BottomPane::Plugins
@@ -2169,18 +2253,18 @@ void MainComponent::resized()
     tunerCard.setBounds (header.removeFromRight (compact ? 128 : 154).withHeight (38));
     header.removeFromRight (12);
 
-    // 3. Center Hardware Transport Tray + 3-Zone Studio LCD
-    header.removeFromLeft (12);
-    const int trW = compact ? 34 : 38;
-    const int transTrayW = 5 * trW + 4 * 3 + 8;
+    // 3. Center Hardware Transport Tray + 3-Zone Studio LCD (6 buttons: Rew | Play | Rec | Cycle | 1234 Count-In | Click)
+    header.removeFromLeft (10);
+    const int trW = compact ? 32 : 36;
+    const int transTrayW = 6 * trW + 5 * 3 + 8;
     transportTrayBounds = header.removeFromLeft (transTrayW);
     auto tt = transportTrayBounds.reduced (4, 3);
-    for (auto* b : { &rewindBtn, &playBtn, &recBtn, &cycleBtn, &clickBtn })
+    for (auto* b : { &rewindBtn, &playBtn, &recBtn, &cycleBtn, &countInBtn, &clickBtn })
     {
         b->setBounds (tt.removeFromLeft (trW));
         tt.removeFromLeft (3);
     }
-    header.removeFromLeft (12);
+    header.removeFromLeft (10);
 
     lcdBounds = header.withSizeKeepingCentre (juce::jlimit (220, 340, header.getWidth()), 40);
 
@@ -2231,7 +2315,7 @@ void MainComponent::resized()
         pianoRollView->setBounds (dockArea);
         smartControlsView->setBounds (dockArea);
         mixerView->setBounds (dockArea);
-        playView->setBounds (dockArea);
+        midiControlView->setBounds (dockArea);
         pluginHostView->setBounds (dockArea);
     }
 }

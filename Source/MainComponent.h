@@ -5,7 +5,7 @@
 #include "TabLogicLookAndFeel.h"
 #include "TimelineView.h"
 #include "InspectorView.h"
-#include "PlayView.h"
+#include "MidiControllerView.h"
 #include "PianoRollView.h"
 #include "MixerView.h"
 #include "PluginHostView.h"
@@ -58,6 +58,7 @@ public:
     void toggleCycle();
     void toggleClick();
     void toggleCountIn();
+    void setCountInMode (te::Edit::CountIn mode);
     void toggleLowLatencyMode();
     void toggleMusicalTyping();
     bool isCountInEnabled() const;
@@ -81,16 +82,27 @@ private:
     /** Crisp vector icon button for Logic Pro–grade Control Bar & Transport. */
     struct StudioIconButton : public juce::Button
     {
-        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, ChordPads, Rewind, Play, Record, Cycle, Metronome };
+        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, MidiDin, Rewind, Play, Record, Cycle, CountIn, Metronome };
 
         Icon icon;
         juce::Colour activeColour = TabLogicTheme::kMenuActive;
         bool isPlayingState = false;
+        std::function<void ()> onRightClick;
 
         StudioIconButton (const juce::String& name, Icon ic, juce::Colour onCol = TabLogicTheme::kMenuActive)
             : juce::Button (name), icon (ic), activeColour (onCol)
         {
             setTooltip (name);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && onRightClick)
+            {
+                onRightClick();
+                return;
+            }
+            juce::Button::mouseDown (e);
         }
 
         void paintButton (juce::Graphics& g, bool highlighted, bool down) override
@@ -158,13 +170,23 @@ private:
                     }
                     break;
                 }
-                case Icon::ChordPads:
+                case Icon::MidiDin:
                 {
+                    // Crisp 5-pin MIDI hardware DIN connector icon!
                     g.setColour (fg);
-                    for (int r = 0; r < 2; ++r)
-                        for (int c = 0; c < 2; ++c)
-                            g.fillRoundedRectangle (cx - 6.0f + static_cast<float> (c) * 7.0f,
-                                                    cy - 5.5f + static_cast<float> (r) * 6.5f, 5.0f, 4.5f, 1.2f);
+                    g.drawEllipse (cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 1.3f);
+                    static constexpr float px[5] = { -3.2f, -2.0f, 0.0f, 2.0f, 3.2f };
+                    static constexpr float py[5] = {  0.5f, -2.2f, -3.2f, -2.2f, 0.5f };
+                    for (int i = 0; i < 5; ++i)
+                        g.fillEllipse (cx + px[i] - 0.9f, cy + py[i] - 0.9f, 1.8f, 1.8f);
+                    break;
+                }
+                case Icon::CountIn:
+                {
+                    // Iconic Logic Pro "1234" Count-In badge!
+                    g.setColour (active ? TabLogicTheme::kCreamText : fg);
+                    g.setFont (TabLogicTheme::lcdFont (9.2f));
+                    g.drawText ("1234", getLocalBounds(), juce::Justification::centred);
                     break;
                 }
                 case Icon::Rewind:
@@ -300,19 +322,21 @@ private:
     std::atomic<double> audioSampleRate { 48000.0 };
 
     // Flagship Vector Control Bar (Logic Pro segmented trays!)
-    StudioIconButton inspToggleBtn  { "Inspector (I)",      StudioIconButton::Icon::Inspector,     TabLogicTheme::kMenuActive };
-    StudioIconButton editToggleBtn  { "Piano Roll (E)",     StudioIconButton::Icon::PianoRoll,     TabLogicTheme::kMenuActive };
-    StudioIconButton smartToggleBtn { "Smart Controls (B)", StudioIconButton::Icon::SmartControls, TabLogicTheme::kMenuActive };
-    StudioIconButton mixToggleBtn   { "Mixer Console (X)",  StudioIconButton::Icon::Mixer,         TabLogicTheme::kMenuActive };
-    StudioIconButton playToggleBtn  { "Chord Pads",         StudioIconButton::Icon::ChordPads,     TabLogicTheme::kPlaySurfaceBdr };
+    StudioIconButton inspToggleBtn  { "Inspector (I)",             StudioIconButton::Icon::Inspector,     TabLogicTheme::kMenuActive };
+    StudioIconButton editToggleBtn  { "Piano Roll (E)",            StudioIconButton::Icon::PianoRoll,     TabLogicTheme::kMenuActive };
+    StudioIconButton smartToggleBtn { "Smart Controls (B)",        StudioIconButton::Icon::SmartControls, TabLogicTheme::kMenuActive };
+    StudioIconButton mixToggleBtn   { "Mixer Console (X)",         StudioIconButton::Icon::Mixer,         TabLogicTheme::kMenuActive };
+    StudioIconButton playToggleBtn  { "MIDI Keys, Pedals & Learn", StudioIconButton::Icon::MidiDin,       TabLogicTheme::kPlaySurfaceBdr };
 
-    // Center Hardware Transport + 3-Zone Studio LCD
-    StudioIconButton rewindBtn { "Return to Bar 1 (Return)", StudioIconButton::Icon::Rewind,    TabLogicTheme::kMenuActive };
-    StudioIconButton playBtn   { "Play / Stop (Space)",      StudioIconButton::Icon::Play,      TabLogicTheme::kPlayBtnTop };
-    StudioIconButton recBtn    { "Record (R)",               StudioIconButton::Icon::Record,    TabLogicTheme::kRecordRed };
-    StudioIconButton cycleBtn  { "Cycle / Loop (C)",         StudioIconButton::Icon::Cycle,     TabLogicTheme::kAmberTape };
-    StudioIconButton clickBtn  { "Metronome Click (K)",      StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
+    // Center Hardware Transport + 3-Zone Studio LCD (Logic Pro exact order: Rew | Play | Rec | Cycle | 1234 Count-In | Click)
+    StudioIconButton rewindBtn  { "Return to Bar 1 (Return)",                      StudioIconButton::Icon::Rewind,    TabLogicTheme::kMenuActive };
+    StudioIconButton playBtn    { "Play / Stop (Space)",                           StudioIconButton::Icon::Play,      TabLogicTheme::kPlayBtnTop };
+    StudioIconButton recBtn     { "Record (R)",                                    StudioIconButton::Icon::Record,    TabLogicTheme::kRecordRed };
+    StudioIconButton cycleBtn   { "Cycle / Loop (C)",                              StudioIconButton::Icon::Cycle,     TabLogicTheme::kAmberTape };
+    StudioIconButton countInBtn { "Count-In 1234 (Shift+K, right-click for bars)", StudioIconButton::Icon::CountIn,   TabLogicTheme::kPlaySurfaceBdr };
+    StudioIconButton clickBtn   { "Metronome Click (K)",                           StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
     juce::Rectangle<int> leftTrayBounds, transportTrayBounds, lcdBounds;
+    te::Edit::CountIn preferredCountIn = te::Edit::CountIn::oneBar;
 
     // Right utilities (clean & breathable!)
     TunerCard tunerCard;
@@ -334,9 +358,9 @@ private:
     std::unique_ptr<TimelineView>      timelineView;
     std::unique_ptr<PianoRollView>     pianoRollView;
     std::unique_ptr<SmartControlsView> smartControlsView;
-    std::unique_ptr<MixerView>         mixerView;
-    std::unique_ptr<PlayView>          playView;
-    std::unique_ptr<PluginHostView>    pluginHostView;
+    std::unique_ptr<MixerView>          mixerView;
+    std::unique_ptr<MidiControllerView> midiControlView;
+    std::unique_ptr<PluginHostView>     pluginHostView;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;
 

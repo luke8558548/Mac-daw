@@ -413,6 +413,43 @@ namespace TabLogicSelfTest
                      "chordNotes=" + juce::String (chordNotesOut) + ", transpNote=" + juce::String (transpNoteOut));
         }
 
+        // Verify Real-Time MIDI Keyboard / Pedal / VST Learn Controller Plugin (Nektar + Roland Weighted!)
+        {
+            TabLogicMidiControlPlugin::registerWithEngine (engine);
+            auto* ctrl = TabLogicMidiControl::ensureTrackController (*edit, *tracks[0]);
+            bool midiCtrlOk = false;
+            int outVel = 0, outSus = -1, outPedal = -1, learnedCc = -1;
+            if (ctrl != nullptr)
+            {
+                TabLogicMidiControl::applyHardwareProfile (*ctrl, 2); // Roland Weighted (+8 lift, soft curve)
+                ctrl->sustainInvertVal = true;
+                ctrl->pedalSourceCcVal = 11;
+                ctrl->pedalMinPctVal = 20;
+                ctrl->pedalMaxPctVal = 100;
+                ctrl->learningSlotIdx.store (0);
+
+                te::MidiMessageArray mb;
+                mb.addMidiMessage (juce::MidiMessage::noteOn (1, 60, static_cast<juce::uint8> (64)), 0.0, te::createUniqueMPESourceID());
+                mb.addMidiMessage (juce::MidiMessage::controllerEvent (1, 64, 0), 0.0, te::createUniqueMPESourceID());  // inverted -> 127
+                mb.addMidiMessage (juce::MidiMessage::controllerEvent (1, 11, 0), 0.0, te::createUniqueMPESourceID());  // min floor 20% -> ~25
+                te::PluginRenderContext rc { nullptr, {}, 0, 256, &mb, 0.0, {}, true, false, false, false };
+                ctrl->applyToBuffer (rc);
+
+                for (const auto& m : mb)
+                {
+                    if (m.isNoteOn()) outVel = m.getVelocity();
+                    if (m.isController() && m.getControllerNumber() == 64) outSus = m.getControllerValue();
+                    if (m.isController() && m.getControllerNumber() == 11) outPedal = m.getControllerValue();
+                }
+                learnedCc = ctrl->learnedCcResult.load();
+                midiCtrlOk = (outVel > 75 && outSus == 127 && outPedal >= 24 && outPedal <= 26 && learnedCc == 64);
+            }
+            r.check (midiCtrlOk,
+                     "MIDI Controller Plugin (Roland Weighted Curve, Sustain Invert, Pedal Floor, MIDI Learn) verified",
+                     "vel=" + juce::String (outVel) + ", sus=" + juce::String (outSus)
+                     + ", pedal=" + juce::String (outPedal) + ", learnedCC=" + juce::String (learnedCc));
+        }
+
         edit.reset();
         testRoot.deleteRecursively();
     }
@@ -749,12 +786,14 @@ namespace TabLogicSelfTest
         mainComp->toggleClick();
         mainComp->toggleCountIn();
         const bool countInOn = mainComp->isCountInEnabled();
+        mainComp->setCountInMode (te::Edit::CountIn::twoBar);
+        const bool countIn2Bars = mainComp->isCountInEnabled();
         mainComp->toggleCountIn();
         mainComp->toggleLowLatencyMode();
         const bool llmOn = mainComp->isLowLatencyModeEnabled();
         mainComp->toggleLowLatencyMode();
-        r.check (countInOn && ! mainComp->isCountInEnabled() && llmOn && ! mainComp->isLowLatencyModeEnabled(),
-                 "Logic Pro 1-Bar Count-In & Low-Latency Monitoring Mode toggle cleanly");
+        r.check (countInOn && countIn2Bars && ! mainComp->isCountInEnabled() && llmOn && ! mainComp->isLowLatencyModeEnabled(),
+                 "Logic Pro 1234 Count-In (1-Bar / 2-Bar / Off) & Low-Latency Monitoring Mode toggle cleanly");
         mainComp->toggleMusicalTyping();
         const bool typingOn = mainComp->isMusicalTypingEnabled() && mainComp->isMusicalTypingWindowOpen();
         mainComp->toggleMusicalTyping();
