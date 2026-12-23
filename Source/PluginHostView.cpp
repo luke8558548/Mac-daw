@@ -1,4 +1,5 @@
 #include "PluginHostView.h"
+#include "PluginSlotMenu.h"
 
 namespace
 {
@@ -563,43 +564,15 @@ void PluginHostView::loadSelectedPlugin()
     }
 
     const auto& desc = filteredPlugins.getReference (row);
-
-    // Logic Pro slot semantics:
-    //  - Instruments occupy slot 0 (replacing only an existing Instrument, preserving FX inserts!)
-    //  - Audio FX append after existing Instrument/FX slots (before Tracktion Volume/Meter)
-    int insertIndex = 0;
-    if (desc.isInstrument)
+    const auto kind = desc.isInstrument ? TabLogicPluginSlots::SlotKind::Instrument
+                                        : TabLogicPluginSlots::SlotKind::AudioFx;
+    juce::String err;
+    auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (edit, *track, desc, kind, nullptr, true, &err);
+    if (ext == nullptr)
     {
-        for (int i = track->pluginList.size(); --i >= 0;)
-        {
-            if (auto* existing = dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]))
-                if (existing->desc.isInstrument)
-                    existing->deleteFromParent();
-        }
-        insertIndex = 0;
-    }
-    else
-    {
-        for (int i = 0; i < track->pluginList.size(); ++i)
-        {
-            if (dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]) != nullptr)
-                insertIndex = i + 1;
-        }
-    }
-
-    auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
-    auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
-    if (ext == nullptr || ext->getAudioPluginInstance() == nullptr)
-    {
-        setStatus ("Failed to instantiate " + desc.name + " [" + desc.pluginFormatName + "]. Check plugin license / format.");
+        setStatus (err.isNotEmpty() ? err : ("Failed to load " + desc.name));
         return;
     }
-
-    track->pluginList.insertPlugin (*plugin, insertIndex, nullptr);
-    edit.getTransport().ensureContextAllocated();
-
-    // Immediately open the floating GUI window so you can use the VST3/AU right away!
-    ext->showWindowExplicitly();
 
     setSelectedTrackIndex (selectedTrackIdx);
     setStatus ("Loaded " + desc.name + " [" + desc.pluginFormatName + "] on " + track->getName()

@@ -224,17 +224,42 @@ namespace TabLogicPluginSlots
         return fxs;
     }
 
+    inline void showPluginGuiWhenReady (te::ExternalPlugin::Ptr safeExt, int attemptsLeft = 20)
+    {
+        if (safeExt == nullptr)
+            return;
+        if (safeExt->getAudioPluginInstance() != nullptr)
+        {
+            safeExt->showWindowExplicitly();
+            if (safeExt->windowState != nullptr && safeExt->windowState->pluginWindow != nullptr)
+                safeExt->windowState->pluginWindow->toFront (true);
+            return;
+        }
+        if (attemptsLeft > 0)
+        {
+            juce::Timer::callAfterDelay (120, [safeExt, attemptsLeft]
+            {
+                showPluginGuiWhenReady (safeExt, attemptsLeft - 1);
+            });
+        }
+    }
+
     inline te::ExternalPlugin* loadPluginIntoSlot (te::Edit& edit,
                                                    te::AudioTrack& track,
                                                    const juce::PluginDescription& desc,
                                                    SlotKind kind,
-                                                   te::ExternalPlugin* existingInSlot = nullptr)
+                                                   te::ExternalPlugin* existingInSlot = nullptr,
+                                                   bool autoOpenGui = true,
+                                                   juce::String* errorOut = nullptr)
     {
+        // Guarantee strict Logic Pro signal flow:
+        // [Slot 0: Instrument] -> [Audio FX 1..N] -> [Volume & Pan] -> [Level Meter]
         int insertIndex = 0;
         if (existingInSlot != nullptr)
         {
-            insertIndex = track.pluginList.getPlugins().indexOf (existingInSlot);
-            if (insertIndex < 0) insertIndex = (kind == SlotKind::Instrument) ? 0 : 1;
+            insertIndex = track.pluginList.indexOf (existingInSlot);
+            if (insertIndex < 0)
+                insertIndex = (kind == SlotKind::Instrument) ? 0 : juce::jmax (0, track.pluginList.indexOf (track.getVolumePlugin()));
             existingInSlot->deleteFromParent();
         }
         else if (kind == SlotKind::Instrument || desc.isInstrument)
@@ -247,23 +272,38 @@ namespace TabLogicPluginSlots
         }
         else
         {
-            for (int i = 0; i < track.pluginList.size(); ++i)
-                if (dynamic_cast<te::ExternalPlugin*> (track.pluginList[i]) != nullptr)
-                    insertIndex = i + 1;
+            const int volIdx = track.pluginList.indexOf (track.getVolumePlugin());
+            insertIndex = (volIdx >= 0) ? volIdx : track.pluginList.size();
         }
 
         auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
         auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
-        if (ext == nullptr || ext->getAudioPluginInstance() == nullptr)
+        if (ext == nullptr)
+        {
+            if (errorOut != nullptr)
+                *errorOut = "Could not create Tracktion ExternalPlugin for " + desc.name;
             return nullptr;
+        }
+
+        // Only abort immediately if synchronously failed (async plugins finish instantiating shortly after)
+        if (! ext->isInitialisingAsync() && ext->getAudioPluginInstance() == nullptr)
+        {
+            const auto err = ext->getLoadError();
+            if (errorOut != nullptr)
+                *errorOut = "Failed to load " + desc.name + " [" + desc.pluginFormatName + "]: "
+                          + (err.isNotEmpty() ? err : "plugin returned null instance (check license/iLok or try AU/VST3).");
+            return nullptr;
+        }
 
         track.pluginList.insertPlugin (*plugin, insertIndex, nullptr);
+
+        // Rebuild the audio graph so the newly inserted Audio FX / Instrument gets prepareToPlay & processes audio!
         edit.getTransport().ensureContextAllocated();
+        edit.restartPlayback();
         recordRecentPlugin (desc);
 
-        ext->showWindowExplicitly();
-        if (ext->windowState != nullptr && ext->windowState->pluginWindow != nullptr)
-            ext->windowState->pluginWindow->toFront (true);
+        if (autoOpenGui)
+            showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ext));
 
         return ext;
     }
@@ -657,8 +697,9 @@ namespace TabLogicPluginSlots
 
         void activateRow (int row)
         {
-            if (track == nullptr || row < 0 || row >= static_cast<int> (filtered.size()))
+            if (alreadyActivated || track == nullptr || row < 0 || row >= static_cast<int> (filtered.size()))
                 return;
+            alreadyActivated = true;
 
             const auto desc = filtered[static_cast<size_t> (row)];
             auto cb = changedCb;
@@ -669,12 +710,15 @@ namespace TabLogicPluginSlots
 
             dismissPopover();
 
-            // Load after popover closes so the floating plugin window cleanly receives focus
             juce::MessageManager::callAsync ([&ed, safeTrack, desc, k, safeExisting, cb]
             {
                 if (safeTrack != nullptr)
                 {
-                    loadPluginIntoSlot (ed, *safeTrack, desc, k, safeExisting.get());
+                    juce::String err;
+                    auto* loaded = loadPluginIntoSlot (ed, *safeTrack, desc, k, safeExisting.get(), true, &err);
+                    if (loaded == nullptr && err.isNotEmpty())
+                        juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon,
+                                                                "Plugin Load Issue", err);
                     if (cb) cb();
                 }
             });
@@ -764,12 +808,9 @@ namespace TabLogicPluginSlots
             {
                 owner.activateRow (row);
             }
-
-            void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override
-            {
-                owner.activateRow (row);
-            }
         };
+
+        bool alreadyActivated = false;
 
         te::Edit& edit;
         te::AudioTrack::Ptr track;

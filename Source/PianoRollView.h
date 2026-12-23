@@ -115,15 +115,11 @@ private:
     static constexpr float kKeyColW      = 50.0f;
     static constexpr float kLaneH        = 82.0f;
 
-    // Top local toolbar controls
+    // Minimal Logic Pro local toolbar (Split/Glue live in native macOS Edit menu Cmd+T/Cmd+J!)
     juce::TextButton localInspBtn { "Insp" };
     juce::TextButton catchBtn     { "Catch" };
-    juce::TextButton velBtn       { "Velocity" };
-    juce::TextButton susBtn       { "Sustain" };
-    juce::TextButton modBtn       { "Mod" };
+    juce::ComboBox   laneModeBox;
     juce::TextButton ghostBtn     { "Ghost" };
-    juce::TextButton splitBtn     { "Split" };
-    juce::TextButton glueBtn      { "Glue" };
 
     // Dedicated Horizontal & Vertical Zoom controls (Logic Pro top-right)
     juce::Label  hZoomLabel { {}, "H" };

@@ -49,7 +49,6 @@ private:
     bool isSyncingControls = false;
 
     juce::Label headerTitle;
-    juce::TextButton addTrackBtn { "+ Track" };
 
     juce::Rectangle<int> eqThumbBounds;
 

@@ -66,19 +66,17 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     catchBtn.onClick = [this] { setCatchEnabled (! catchPlayhead); };
     addAndMakeVisible (catchBtn);
 
-    auto setupLaneBtn = [this] (juce::TextButton& b, LaneMode m)
+    laneModeBox.addItem ("Velocity",       1);
+    laneModeBox.addItem ("Sustain (CC64)", 2);
+    laneModeBox.addItem ("Mod (CC1)",      3);
+    laneModeBox.setSelectedId (1, juce::dontSendNotification);
+    laneModeBox.onChange = [this]
     {
-        b.onClick = [this, m]
-        {
-            laneMode = m;
-            updateToolbarColours();
-            repaint();
-        };
-        addAndMakeVisible (b);
+        const int id = laneModeBox.getSelectedId();
+        laneMode = (id == 2) ? LaneMode::Sustain : (id == 3 ? LaneMode::Mod : LaneMode::Velocity);
+        repaint();
     };
-    setupLaneBtn (velBtn, LaneMode::Velocity);
-    setupLaneBtn (susBtn, LaneMode::Sustain);
-    setupLaneBtn (modBtn, LaneMode::Mod);
+    addAndMakeVisible (laneModeBox);
 
     ghostBtn.setClickingTogglesState (true);
     ghostBtn.setToggleState (true, juce::dontSendNotification);
@@ -88,11 +86,6 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
         repaint();
     };
     addAndMakeVisible (ghostBtn);
-
-    splitBtn.onClick = [this] { splitAtPlayhead(); };
-    glueBtn.onClick  = [this] { glueTrackClips(); };
-    addAndMakeVisible (splitBtn);
-    addAndMakeVisible (glueBtn);
 
     // Top-right Horizontal & Vertical Zoom Sliders (Logic Pro style)
     auto styleZoomLabel = [] (juce::Label& l)
@@ -197,11 +190,8 @@ void PianoRollView::updateToolbarColours()
     {
         b.setColour (juce::TextButton::buttonColourId, active ? onCol : TabLogicTheme::kPanelBg);
     };
-    mark (localInspBtn, showLocalInspector,          TabLogicTheme::kMenuActive);
-    mark (catchBtn,     catchPlayhead,               TabLogicTheme::kAmberTape.darker (0.25f));
-    mark (velBtn,       laneMode == LaneMode::Velocity, TabLogicTheme::kAmberTape.darker (0.25f));
-    mark (susBtn,       laneMode == LaneMode::Sustain,  TabLogicTheme::kForestAccent);
-    mark (modBtn,       laneMode == LaneMode::Mod,      TabLogicTheme::kPlaySurfaceBdr);
+    mark (localInspBtn, showLocalInspector, TabLogicTheme::kMenuActive);
+    mark (catchBtn,     catchPlayhead,      TabLogicTheme::kAmberTape.darker (0.25f));
 }
 
 void PianoRollView::setTrackIndex (int idx)
@@ -944,18 +934,9 @@ void PianoRollView::resized()
     bar.removeFromLeft (4);
     catchBtn.setBounds (bar.removeFromLeft (48));
     bar.removeFromLeft (8);
-
-    velBtn.setBounds (bar.removeFromLeft (64));
-    bar.removeFromLeft (4);
-    susBtn.setBounds (bar.removeFromLeft (62));
-    bar.removeFromLeft (4);
-    modBtn.setBounds (bar.removeFromLeft (48));
+    laneModeBox.setBounds (bar.removeFromLeft (118));
     bar.removeFromLeft (8);
     ghostBtn.setBounds (bar.removeFromLeft (54));
-    bar.removeFromLeft (6);
-    splitBtn.setBounds (bar.removeFromLeft (48));
-    bar.removeFromLeft (4);
-    glueBtn.setBounds (bar.removeFromLeft (48));
 
     // Top-right Logic Pro H & V Zoom sliders
     vZoomSlider.setBounds (bar.removeFromRight (72));

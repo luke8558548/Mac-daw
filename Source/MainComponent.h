@@ -112,13 +112,11 @@ private:
     std::unique_ptr<te::Edit> edit;
     std::atomic<double> audioSampleRate { 48000.0 };
 
-    // Clean, decluttered Logic Pro Control Bar (secondary commands live in native macOS Menu Bar!)
-    juce::TextButton inspToggleBtn    { "Insp" };
-    juce::TextButton editToggleBtn    { "Edit" };
-    juce::TextButton mixToggleBtn     { "Mix" };
-    juce::TextButton playToggleBtn    { "Play" };
-    juce::TextButton pluginsToggleBtn { "Plugins" };
-    juce::TextButton libraryToggleBtn { "Library" };
+    // Clean, minimal Logic Pro Control Bar (secondary commands live in native macOS Menu Bar!)
+    juce::TextButton inspToggleBtn { "Insp" };
+    juce::TextButton editToggleBtn { "Edit" };
+    juce::TextButton mixToggleBtn  { "Mix" };
+    juce::TextButton playToggleBtn { "Play" };
 
     // Center Transport + wide recessed Logic Pro LCD
     juce::TextButton rewindBtn   { "|<" };
@@ -130,7 +128,7 @@ private:
 
     // Right utilities (clean & breathable!)
     TunerCard tunerCard;
-    juce::TextButton saveSyncBtn { "Save & Sync" };
+    juce::TextButton saveSyncBtn { "Sync" };
 
     // Bottom Dock header
     juce::Rectangle<int> dockHeaderBounds;

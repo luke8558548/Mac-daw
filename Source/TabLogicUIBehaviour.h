@@ -14,8 +14,8 @@ struct GenericPluginEditorWrapper : public te::Plugin::EditorComponent
     {
         genericEditor = std::make_unique<juce::GenericAudioProcessorEditor> (inst);
         addAndMakeVisible (*genericEditor);
-        setSize (juce::jmax (360, genericEditor->getWidth()),
-                 juce::jmax (240, genericEditor->getHeight()));
+        setSize (juce::jmax (380, genericEditor->getWidth()),
+                 juce::jmax (260, genericEditor->getHeight()));
     }
 
     bool allowWindowResizing() override { return true; }
@@ -31,7 +31,8 @@ struct GenericPluginEditorWrapper : public te::Plugin::EditorComponent
 };
 
 /**
- * Hosts native AU / VST3 editor components inside a Logic Pro–style floating DocumentWindow.
+ * Hosts native AU / VST3 editor components inside a Logic Pro–style floating DocumentWindow,
+ * propagating dynamic VST3 editor resizes (FabFilter, iZotope, UADx, Arturia, etc.) cleanly.
  */
 class TabLogicPluginWindow : public juce::DocumentWindow
 {
@@ -44,17 +45,19 @@ public:
           plugin (plug)
     {
         setUsingNativeTitleBar (true);
-        setAlwaysOnTop (true); // Float above Main Window like Logic Pro plugin windows
+        setAlwaysOnTop (true);
         getConstrainer()->setMinimumOnscreenAmounts (0x10000, 60, 40, 60);
-        setResizeLimits (160, 100, 4000, 4000);
+        setResizeLimits (200, 120, 4000, 4000);
 
         recreateEditor();
 
+        const int targetW = juce::jmax (340, getWidth());
+        const int targetH = juce::jmax (220, getHeight());
         const auto stored = plugin.windowState->lastWindowBounds;
         if (stored.has_value() && ! stored->isEmpty())
-            setBoundsConstrained (*stored);
+            setBoundsConstrained ({ stored->getX(), stored->getY(), targetW, targetH });
         else
-            centreWithSize (juce::jmax (300, getWidth()), juce::jmax (200, getHeight()));
+            centreWithSize (targetW, targetH);
 
         updateStoredBounds = true;
     }
@@ -72,12 +75,21 @@ public:
             if (ext->getAudioPluginInstance() == nullptr)
                 return {};
 
-        auto w = std::make_unique<TabLogicPluginWindow> (plug);
-        if (w->getEditor() == nullptr)
+        std::unique_ptr<TabLogicPluginWindow> w;
+        {
+            // Prevent re-entrant UI events while complex VST3/AU native Cocoa/Metal views initialise
+            struct Blocker : public juce::Component { void inputAttemptWhenModal() override {} };
+            Blocker blocker;
+            blocker.enterModalState (false);
+            w = std::make_unique<TabLogicPluginWindow> (plug);
+        }
+
+        if (w == nullptr || w->getEditor() == nullptr)
             return {};
 
         w->setVisible (true);
         w->toFront (true);
+        w->setBoundsConstrained (w->getBounds());
         return w;
     }
 
@@ -126,6 +138,14 @@ public:
         });
     }
 
+    void childBoundsChanged (juce::Component* child) override
+    {
+        // ResizableWindow::childBoundsChanged safely resizes the window to fit editor without re-parenting NSView
+        juce::DocumentWindow::childBoundsChanged (child);
+        if (child == editor.get() && editor != nullptr && editor->getWidth() > 20 && editor->getHeight() > 20)
+            setBoundsConstrained (getBounds());
+    }
+
 private:
     void moved() override
     {
@@ -146,7 +166,7 @@ private:
 
 /**
  * Custom Tracktion UIBehaviour enabling:
- *  1) Floating native AU/VST3 plugin GUI windows (with generic fallback)
+ *  1) Floating native AU/VST3 plugin GUI windows (with generic fallback & dynamic resize)
  *  2) Actual execution of offline render / freeze tasks (runTaskWithProgressBar)
  */
 class TabLogicUIBehaviour : public te::UIBehaviour

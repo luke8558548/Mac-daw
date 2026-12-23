@@ -8,12 +8,14 @@ TimelineView::TimelineView (te::Edit& editToUse)
     : edit (editToUse)
 {
     addTrackBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
+    addTrackBtn.setTooltip ("Add Track (Cmd+N)");
     addTrackBtn.onClick = [this]
     {
         if (onAddTrack) onAddTrack();
     };
     addAndMakeVisible (addTrackBtn);
 
+    autoBtn.setTooltip ("Toggle Track Automation (A)");
     autoBtn.onClick = [this] { toggleAutomation(); };
     addAndMakeVisible (autoBtn);
 
@@ -22,9 +24,6 @@ TimelineView::TimelineView (te::Edit& editToUse)
         setAutomationParam (autoParam == AutomationParam::Volume ? AutomationParam::Pan : AutomationParam::Volume);
     };
     addAndMakeVisible (autoModeBtn);
-
-    addMarkerBtn.onClick = [this] { addMarkerAtPlayhead(); };
-    addAndMakeVisible (addMarkerBtn);
 
     auto styleSmall = [] (juce::Label& l)
     {
@@ -533,17 +532,13 @@ void TimelineView::paint (juce::Graphics& g)
 void TimelineView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kToolBarH)).reduced (8, 4);
-    addTrackBtn.setBounds (bar.removeFromLeft (72));
+    addTrackBtn.setBounds (bar.removeFromLeft (28));
     bar.removeFromLeft (6);
-    autoBtn.setBounds (bar.removeFromLeft (64));
+    autoBtn.setBounds (bar.removeFromLeft (48));
     bar.removeFromLeft (4);
     autoModeBtn.setVisible (showAutomation);
     if (showAutomation)
-    {
-        autoModeBtn.setBounds (bar.removeFromLeft (42));
-        bar.removeFromLeft (6);
-    }
-    addMarkerBtn.setBounds (bar.removeFromLeft (74));
+        autoModeBtn.setBounds (bar.removeFromLeft (40));
 
     vZoomSlider.setBounds (bar.removeFromRight (72));
     vZoomLabel.setBounds (bar.removeFromRight (16));
@@ -589,11 +584,28 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2. Ruler scrub
+    // 2. Ruler scrub (or right-click to add Arrangement Marker right here!)
     if (e.position.x >= gridX && e.position.y >= rulerY && e.position.y < tracksY)
     {
+        const double sec = xToTime (e.position.x, gridX, gridW);
+        if (e.mods.isPopupMenu())
+        {
+            const int bar = juce::jmax (1, static_cast<int> (std::floor ((sec * (getBpm() / 60.0)) / 4.0)) + 1);
+            juce::PopupMenu m;
+            m.addItem (1, "Add Arrangement Marker at Bar " + juce::String (bar));
+            juce::Component::SafePointer<TimelineView> safeThis (this);
+            m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, bar] (int id)
+            {
+                if (safeThis != nullptr && id == 1)
+                {
+                    ArrangementMarkers::addMarkerAtBar (safeThis->edit, bar);
+                    safeThis->repaint();
+                }
+            });
+            return;
+        }
         dragMode = DragMode::ScrubPlayhead;
-        edit.getTransport().setPosition (te::TimePosition::fromSeconds (xToTime (e.position.x, gridX, gridW)));
+        edit.getTransport().setPosition (te::TimePosition::fromSeconds (sec));
         repaint();
         return;
     }

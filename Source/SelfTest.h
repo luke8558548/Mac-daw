@@ -407,6 +407,113 @@ namespace TabLogicSelfTest
             edit.reset();
         }
 
+        // Verify multi-slot Instrument + Audio FX VST3 stacking & exact signal-flow order via loadPluginIntoSlot()
+        {
+            juce::PluginDescription instDesc, fx1Desc, fx2Desc;
+            bool hasInst = false, hasFx1 = false, hasFx2 = false;
+            for (const auto& d : allTypes)
+            {
+                if (! hasInst && d.isInstrument && d.pluginFormatName == "VST3" && d.name.containsIgnoreCase ("Keyscape"))
+                { instDesc = d; hasInst = true; }
+                if (! hasFx1 && ! d.isInstrument && d.pluginFormatName == "VST3" && d.name.containsIgnoreCase ("Pro-Q"))
+                { fx1Desc = d; hasFx1 = true; }
+                if (! hasFx2 && ! d.isInstrument && d.pluginFormatName == "VST3" && d.name.containsIgnoreCase ("Rev PLATE-140"))
+                { fx2Desc = d; hasFx2 = true; }
+            }
+            if (hasInst && hasFx1 && hasFx2)
+            {
+                auto stackEdit = te::createEmptyEdit (engine, testRoot.getChildFile ("fx_stack.tracktionedit"));
+                stackEdit->ensureNumberOfAudioTracks (1);
+                auto* tr = te::getAudioTracks (*stackEdit).getFirst();
+
+                auto timedLoad = [&] (const juce::PluginDescription& d, TabLogicPluginSlots::SlotKind k, juce::String& err)
+                {
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    std::cout << "  -> Slot-loading " << d.name << " [" << d.pluginFormatName << "]..." << std::flush;
+                    auto* p = TabLogicPluginSlots::loadPluginIntoSlot (*stackEdit, *tr, d, k, nullptr, false, &err);
+                    const double dt = juce::Time::getMillisecondCounterHiRes() - t0;
+                    int edW = 0, edH = 0;
+                    if (p != nullptr)
+                    {
+                        if (auto ed = p->createEditor())
+                        {
+                            edW = ed->getWidth();
+                            edH = ed->getHeight();
+                        }
+                    }
+                    std::cout << " " << juce::String (dt, 0) << "ms"
+                              << " (inst=" << (p && p->getAudioPluginInstance() ? "ok" : "null")
+                              << ", editor=" << edW << "x" << edH
+                              << (err.isNotEmpty() ? (", err=" + err) : "") << ")" << std::endl;
+                    return p;
+                };
+
+                juce::String e0, e1, e2;
+                auto* p0 = timedLoad (instDesc, TabLogicPluginSlots::SlotKind::Instrument, e0);
+                auto* p1 = timedLoad (fx1Desc,  TabLogicPluginSlots::SlotKind::AudioFx,    e1);
+                auto* p2 = timedLoad (fx2Desc,  TabLogicPluginSlots::SlotKind::AudioFx,    e2);
+
+                const int i0 = tr->pluginList.indexOf (p0);
+                const int i1 = tr->pluginList.indexOf (p1);
+                const int i2 = tr->pluginList.indexOf (p2);
+                const int iv = tr->pluginList.indexOf (tr->getVolumePlugin());
+
+                const bool orderOk = (p0 != nullptr && p1 != nullptr && p2 != nullptr
+                                      && i0 == 0 && i1 == 1 && i2 == 2 && iv > i2);
+                r.check (orderOk,
+                         "Multi-slot VST3 stack (Keyscape -> Pro-Q 4 -> Rev PLATE-140 -> Volume)",
+                         "indices: inst=" + juce::String (i0) + " fx1=" + juce::String (i1)
+                         + " fx2=" + juce::String (i2) + " vol=" + juce::String (iv)
+                         + (e1.isNotEmpty() ? (" err1=" + e1) : "")
+                         + (e2.isNotEmpty() ? (" err2=" + e2) : ""));
+
+                // Also verify additional major commercial Audio FX VST3 vendors via slot loader + editor creation
+                const char* extraFxNeedles[] = {
+                    "CLA-76 Stereo",
+                    "ValhallaVintageVerb",
+                    "EchoBoy Jr",
+                    "Ozone 12 Dynamic EQ",
+                    "SSL Native Drumstrip"
+                };
+                int extraTested = 0, extraPassed = 0;
+                juce::String extraSummary;
+                for (const char* needle : extraFxNeedles)
+                {
+                    for (const auto& d : allTypes)
+                    {
+                        if (! d.isInstrument && d.pluginFormatName == "VST3" && d.name.containsIgnoreCase (needle))
+                        {
+                            ++extraTested;
+                            juce::String fxErr;
+                            auto* fx = timedLoad (d, TabLogicPluginSlots::SlotKind::AudioFx, fxErr);
+                            if (fx != nullptr && fx->getAudioPluginInstance() != nullptr)
+                            {
+                                ++extraPassed;
+                                fx->deleteFromParent();
+                            }
+                            else
+                            {
+                                extraSummary += d.name + " FAILED(" + fxErr + "); ";
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (extraTested > 0)
+                    r.check (extraPassed == extraTested,
+                             "Commercial Audio FX VST3 vendors load & instantiate cleanly",
+                             juce::String (extraPassed) + "/" + juce::String (extraTested) + " passed"
+                             + (extraSummary.isNotEmpty() ? (" — " + extraSummary) : ""));
+
+                for (int i = tr->pluginList.size(); --i >= 0;)
+                    if (dynamic_cast<te::ExternalPlugin*> (tr->pluginList[i]) != nullptr)
+                        tr->pluginList[i]->deleteFromParent();
+                if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                    mm->runDispatchLoopUntil (30);
+                stackEdit.reset();
+            }
+        }
+
         testRoot.deleteRecursively();
     }
 

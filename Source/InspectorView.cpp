@@ -73,10 +73,6 @@ InspectorView::InspectorView (te::Edit& editToUse)
     headerTitle.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
     addAndMakeVisible (headerTitle);
 
-    addTrackBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
-    addTrackBtn.onClick = [this] { if (onAddTrack) onAddTrack(); };
-    addAndMakeVisible (addTrackBtn);
-
     // Instrument slot (Logic Pro hierarchical menu + GUI + Opt-click Bypass)
     instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
     instSlot.onOpenGui = [this]
@@ -411,9 +407,7 @@ void InspectorView::resized()
     auto a = getLocalBounds().reduced (10);
     a.removeFromTop (4);
 
-    auto topRow = a.removeFromTop (24);
-    addTrackBtn.setBounds (topRow.removeFromRight (64));
-    topRow.removeFromRight (4);
+    auto topRow = a.removeFromTop (22);
     headerTitle.setBounds (topRow);
 
     a.removeFromTop (6);

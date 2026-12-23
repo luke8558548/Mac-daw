@@ -72,10 +72,9 @@ private:
     static constexpr float kRulerH      = 24.0f;
     static constexpr float kHeaderW     = 226.0f;
 
-    juce::TextButton addTrackBtn  { "+ Track" };
-    juce::TextButton autoBtn      { "Auto (A)" };
+    juce::TextButton addTrackBtn  { "+" };
+    juce::TextButton autoBtn      { "Auto" };
     juce::TextButton autoModeBtn  { "Vol" };
-    juce::TextButton addMarkerBtn { "+ Marker" };
     juce::Label  hZoomLabel { {}, "H" };
     juce::Slider hZoomSlider;
     juce::Label  vZoomLabel { {}, "V" };

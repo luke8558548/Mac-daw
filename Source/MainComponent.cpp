@@ -174,15 +174,13 @@ MainComponent::MainComponent()
     dockHideBtn.onClick = [this] { setBottomPane (BottomPane::None); };
     addAndMakeVisible (dockHideBtn);
 
-    // Decluttered Top Control Bar pane toggles
-    inspToggleBtn.onClick    = [this] { toggleInspector(); };
-    editToggleBtn.onClick    = [this] { toggleBottomPane (BottomPane::PianoRoll); };
-    mixToggleBtn.onClick     = [this] { toggleBottomPane (BottomPane::Mixer); };
-    playToggleBtn.onClick    = [this] { toggleBottomPane (BottomPane::Play); };
-    pluginsToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::Plugins); };
-    libraryToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::Library); };
+    // Decluttered Top Control Bar pane toggles (Plugins & Library live in Menu Bar + shortcuts!)
+    inspToggleBtn.onClick = [this] { toggleInspector(); };
+    editToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::PianoRoll); };
+    mixToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::Mixer); };
+    playToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::Play); };
 
-    for (auto* b : { &inspToggleBtn, &editToggleBtn, &mixToggleBtn, &playToggleBtn, &pluginsToggleBtn, &libraryToggleBtn })
+    for (auto* b : { &inspToggleBtn, &editToggleBtn, &mixToggleBtn, &playToggleBtn })
         addAndMakeVisible (*b);
 
     // Clean Center Transport
@@ -678,12 +676,10 @@ void MainComponent::updateToolbarStates()
         b.setColour (juce::TextButton::buttonColourId, active ? onCol : TabLogicTheme::kPanelBg);
     };
 
-    mark (inspToggleBtn,    showInspector);
-    mark (editToggleBtn,    activeBottomPane == BottomPane::PianoRoll);
-    mark (mixToggleBtn,     activeBottomPane == BottomPane::Mixer);
-    mark (playToggleBtn,    activeBottomPane == BottomPane::Play, TabLogicTheme::kPlaySurfaceBdr);
-    mark (pluginsToggleBtn, activeBottomPane == BottomPane::Plugins);
-    mark (libraryToggleBtn, activeBottomPane == BottomPane::Library);
+    mark (inspToggleBtn, showInspector);
+    mark (editToggleBtn, activeBottomPane == BottomPane::PianoRoll);
+    mark (mixToggleBtn,  activeBottomPane == BottomPane::Mixer);
+    mark (playToggleBtn, activeBottomPane == BottomPane::Play, TabLogicTheme::kPlaySurfaceBdr);
 
     auto& transport = edit->getTransport();
     playBtn.setButtonText (transport.isPlaying() ? "Stop" : "Play");
@@ -940,16 +936,16 @@ void MainComponent::resized()
     auto header = area.removeFromTop (56).reduced (12, 9);
     const bool compact = getWidth() < 1180;
 
-    // 1. Left pane toggles
-    const int pW = compact ? 44 : 54;
-    for (auto* b : { &inspToggleBtn, &editToggleBtn, &mixToggleBtn, &playToggleBtn, &pluginsToggleBtn, &libraryToggleBtn })
+    // 1. Minimal left pane toggles (Plugins via channel strips/Ctrl+Cmd+P, Library via Y/View menu)
+    const int pW = compact ? 46 : 54;
+    for (auto* b : { &inspToggleBtn, &editToggleBtn, &mixToggleBtn, &playToggleBtn })
     {
-        b->setBounds (header.removeFromLeft (b == &pluginsToggleBtn ? pW + 8 : pW));
+        b->setBounds (header.removeFromLeft (pW));
         header.removeFromLeft (4);
     }
 
-    // 2. Right clean utilities (Tuner + Save & Sync only — everything else in native macOS Menu Bar!)
-    saveSyncBtn.setBounds (header.removeFromRight (compact ? 84 : 96));
+    // 2. Right clean utilities (Tuner + compact Sync)
+    saveSyncBtn.setBounds (header.removeFromRight (compact ? 64 : 74));
     header.removeFromRight (8);
     tunerCard.setBounds (header.removeFromRight (compact ? 126 : 152).withHeight (36));
     header.removeFromRight (12);
