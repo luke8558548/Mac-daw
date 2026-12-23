@@ -21,7 +21,7 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
       auxBusIdx (TrackSendsState::getAuxBusIndex (t)),
       accent (isAuxBus ? TrackSendsState::busColour (auxBusIdx) : TabLogicTheme::trackColour (index))
 {
-    nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + " • " + t.getName())
+    nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + ": " + t.getName())
                                 : t.getName(),
                        juce::dontSendNotification);
     nameLabel.setJustificationType (juce::Justification::centred);
@@ -46,12 +46,12 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
         {
             track->setName (cleaned);
             if (isAuxBus)
-                nameLabel.setText ("AUX " + juce::String (auxBusIdx + 1) + " • " + cleaned, juce::dontSendNotification);
+                nameLabel.setText ("AUX " + juce::String (auxBusIdx + 1) + ": " + cleaned, juce::dontSendNotification);
             if (onChange) onChange();
         }
         else
         {
-            nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + " • " + track->getName())
+            nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + ": " + track->getName())
                                         : track->getName(),
                                juce::dontSendNotification);
         }
@@ -479,12 +479,12 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
         m.addItem (3, "Bus 3  (Empty Aux)");
         m.addItem (4, "Bus 4  (Empty Aux)");
         m.addSeparator();
-        m.addSectionHeader ("★ GO-TO REVERB / DELAY PRESETS");
-        m.addItem (20, "Bus 1 — Valhalla VintageVerb");
-        m.addItem (21, "Bus 1 — UADx Capitol Chambers");
-        m.addItem (22, "Bus 1 — Arturia Rev PLATE-140");
-        m.addItem (23, "Bus 2 — Soundtoys EchoBoy Jr");
-        m.addItem (24, "Bus 2 — UADx Galaxy Tape Echo");
+        m.addSectionHeader ("GO-TO REVERB / DELAY PRESETS");
+        m.addItem (20, "Bus 1: Valhalla VintageVerb");
+        m.addItem (21, "Bus 1: UADx Capitol Chambers");
+        m.addItem (22, "Bus 1: Arturia Rev PLATE-140");
+        m.addItem (23, "Bus 2: Soundtoys EchoBoy Jr");
+        m.addItem (24, "Bus 2: UADx Galaxy Tape Echo");
 
         juce::Component::SafePointer<MasterStrip> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addAuxBtn), [safeThis] (int id)

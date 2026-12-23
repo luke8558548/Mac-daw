@@ -306,7 +306,7 @@ private:
     juce::Rectangle<int> dockHeaderBounds;
     std::array<juce::Rectangle<int>, 6> dockTabRects;
     juce::Label dockTitleLabel;
-    juce::TextButton dockHideBtn { "×" };
+    juce::TextButton dockHideBtn { "X" };
     DockSplitter dockSplitter;
 
     // Status bar

@@ -91,7 +91,7 @@ namespace TabLogicPluginSlots
             auto arrowArea = textArea.removeFromRight (14);
             g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.92f : 0.40f));
             g.setFont (TabLogicTheme::uiFont (8.0f, true));
-            g.drawText (isHovered && hasPlugin ? "⇕" : "v", arrowArea, juce::Justification::centred);
+            g.drawText (isHovered && hasPlugin ? "<>" : "v", arrowArea, juce::Justification::centred);
 
             g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.55f)
                                     : (hasPlugin ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream));
@@ -464,7 +464,7 @@ namespace TabLogicPluginSlots
             });
 
             // Build left sidebar vendor list ("★ UAD Studio", "All", "Recent", then sorted manufacturers)
-            vendorRows.add ("★ UAD Studio");
+            vendorRows.add ("UAD Studio");
             vendorRows.add ("All");
             vendorRows.add ("Recent");
             std::set<juce::String> vendorSet;
@@ -823,7 +823,7 @@ namespace TabLogicPluginSlots
                 return matchesMultiWordQuery (d, query);
             };
 
-            if (! searching && selectedVendor == "★ UAD Studio")
+            if (! searching && selectedVendor == "UAD Studio")
             {
                 for (const auto& d : allMatching)
                     if (isUadPlugin (d) && passesCommon (d))
@@ -991,7 +991,7 @@ namespace TabLogicPluginSlots
                 const auto cat = classifyPluginCategory (d, owner.kind);
                 g.setColour (TabLogicTheme::kMutedCream);
                 g.setFont (TabLogicTheme::uiFont (9.5f, false));
-                g.drawText (d.manufacturerName + "  •  " + cat, 10, 20, w - 58, 14, juce::Justification::centredLeft, true);
+                g.drawText (d.manufacturerName + "  |  " + cat, 10, 20, w - 58, 14, juce::Justification::centredLeft, true);
             }
 
             void listBoxItemClicked (int row, const juce::MouseEvent&) override

@@ -577,7 +577,7 @@ void PluginHostView::loadSelectedPlugin()
 
     setSelectedTrackIndex (selectedTrackIdx);
     setStatus ("Loaded " + desc.name + " [" + desc.pluginFormatName + "] on " + track->getName()
-               + " (floating GUI opened — press Cmd+K for Musical Typing or click Piano Roll keys to play).");
+               + " (floating GUI opened - press Cmd+K for Musical Typing or click Piano Roll keys to play).");
     if (onPluginChanged)
         onPluginChanged();
 }

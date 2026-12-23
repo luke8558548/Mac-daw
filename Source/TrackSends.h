@@ -587,13 +587,13 @@ private:
 
         m.addSeparator();
         juce::PopupMenu presets;
-        presets.addItem (20, "Bus 1 — Valhalla VintageVerb");
-        presets.addItem (21, "Bus 1 — UADx Capitol Chambers");
-        presets.addItem (22, "Bus 1 — Arturia Rev PLATE-140");
+        presets.addItem (20, "Bus 1: Valhalla VintageVerb");
+        presets.addItem (21, "Bus 1: UADx Capitol Chambers");
+        presets.addItem (22, "Bus 1: Arturia Rev PLATE-140");
         presets.addSeparator();
-        presets.addItem (23, "Bus 2 — Soundtoys EchoBoy Jr");
-        presets.addItem (24, "Bus 2 — UADx Galaxy Tape Echo");
-        m.addSubMenu ("★ Go-To Reverb / Delay Presets", presets);
+        presets.addItem (23, "Bus 2: Soundtoys EchoBoy Jr");
+        presets.addItem (24, "Bus 2: UADx Galaxy Tape Echo");
+        m.addSubMenu ("Go-To Reverb / Delay Presets", presets);
 
         if (currentBusIdx >= 0)
         {

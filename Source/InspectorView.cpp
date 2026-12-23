@@ -292,7 +292,7 @@ void InspectorView::openSettingPresetMenu()
     m.addItem (2, "Punchy Lead Vocal (HPF + Presence + Bus 1/2)");
     m.addItem (3, "Wide Lush Synth (Bus 1 Reverb + Bus 3 Chorus)");
     m.addSeparator();
-    m.addSectionHeader ("★ UAD STUDIO CHAINS (1-CLICK)");
+    m.addSectionHeader ("UAD STUDIO CHAINS (1-CLICK)");
     m.addItem (4, "UAD Vocal Chain (Pro-Q 4 + UADx 1176 + LA-2A)");
     m.addItem (5, "UAD Analog Strip (Pro-Q 4 + UADx LA-6176)");
     m.addItem (6, "UAD Mastering Glue (UADx API 2500 + Ampex ATR-102)");

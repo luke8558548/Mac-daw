@@ -559,8 +559,8 @@ void TimelineView::showCycleContextMenu()
     m.addItem (1, transport.looping.get() ? "Disable Cycle   C" : "Enable Cycle   C");
     m.addItem (2, "Set Locators by Selected Region   Cmd+U");
     m.addSeparator();
-    m.addItem (3, "Loop Bars 1 – 4 (4 Bars)");
-    m.addItem (4, "Loop Bars 1 – 8 (8 Bars)");
+    m.addItem (3, "Loop Bars 1-4 (4 Bars)");
+    m.addItem (4, "Loop Bars 1-8 (8 Bars)");
     m.addItem (5, "Double Cycle Length");
     m.addItem (6, "Halve Cycle Length");
 
@@ -880,7 +880,7 @@ void TimelineView::paint (juce::Graphics& g)
             {
                 g.setColour (TabLogicTheme::kForestBg.darker (0.3f));
                 g.setFont (TabLogicTheme::lcdFont (9.0f));
-                g.drawText ("Bars " + juce::String (b1) + "–" + juce::String (b2) + " (" + juce::String (barsLen) + "b)",
+                g.drawText ("Bars " + juce::String (b1) + "-" + juce::String (b2) + " (" + juce::String (barsLen) + "b)",
                             loopRect.toNearestInt().reduced (8, 0), juce::Justification::centred, true);
             }
         }
@@ -1130,7 +1130,7 @@ void TimelineView::paint (juce::Graphics& g)
             g.drawHorizontalLine (static_cast<int> (r.getY() + 1.0f), r.getX() + 4.0f, r.getRight() - 4.0f);
             g.setColour (TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::uiFont (10.2f, true));
-            const juce::String clipTitle = clip->getName() + (clip->isLooping() ? "  ↻" : "");
+            const juce::String clipTitle = clip->getName() + (clip->isLooping() ? " [Loop]" : "");
             g.drawText (clipTitle, titleStrip.toNearestInt().reduced (6, 0),
                         juce::Justification::centredLeft, true);
 

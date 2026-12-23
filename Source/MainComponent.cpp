@@ -818,7 +818,7 @@ void MainComponent::toggleMusicalTyping()
 
         syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave)
                                  + ", Vel " + juce::String (musicalTypingVelocity)
-                                 + "): A–P plays loaded VST3/AU, Z/X octave, C/V velocity, Tab sustain, Cmd+K to close.",
+                                 + "): A-P plays loaded VST3/AU, Z/X octave, C/V velocity, Tab sustain, Cmd+K to close.",
                                  juce::dontSendNotification);
     }
     else
@@ -887,7 +887,7 @@ void MainComponent::showNewTrackDialog()
 
     juce::DialogWindow::LaunchOptions opts;
     opts.content.setOwned (sheet);
-    opts.dialogTitle = "New Tracks — TabLogicDAW";
+    opts.dialogTitle = "New Tracks - TabLogicDAW";
     opts.dialogBackgroundColour = TabLogicTheme::kPanelBg;
     opts.escapeKeyTriggersCloseButton = true;
     opts.useNativeTitleBar = true;
@@ -1473,7 +1473,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
                     if (musicalTypingWindow != nullptr)
                         musicalTypingWindow->getTypingContent().setLastPlayedLabel (
                             juce::MidiMessage::getMidiNoteName (midiNote, true, true, 3)
-                            + "  •  vel " + juce::String (musicalTypingVelocity));
+                            + "  |  vel " + juce::String (musicalTypingVelocity));
                     syncMusicalTypingWindow();
                 }
                 return true;
@@ -1608,7 +1608,7 @@ void MainComponent::paint (juce::Graphics& g)
         // Zone 1: BAR • BEAT + Time
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
-        g.drawText ("BAR • BEAT", posZone.withHeight (10).reduced (4, 0), juce::Justification::centredLeft);
+        g.drawText ("BAR / BEAT", posZone.withHeight (10).reduced (4, 0), juce::Justification::centredLeft);
         g.setColour (TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (13.5f));
         g.drawText (barStr, posZone.withTrimmedTop (8).withHeight (17).reduced (4, 0), juce::Justification::centredLeft);
@@ -1619,7 +1619,7 @@ void MainComponent::paint (juce::Graphics& g)
         // Zone 2: TEMPO (drag / scroll / double-click!)
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
-        g.drawText ("TEMPO ↕", bpmZone.withHeight (10), juce::Justification::centred);
+        g.drawText ("TEMPO", bpmZone.withHeight (10), juce::Justification::centred);
         g.setColour (TabLogicTheme::kAmberCenter);
         g.setFont (TabLogicTheme::lcdFont (14.0f));
         g.drawText (juce::String (bpm, 1), bpmZone.withTrimmedTop (9).withHeight (18), juce::Justification::centred);
@@ -1630,7 +1630,7 @@ void MainComponent::paint (juce::Graphics& g)
         // Zone 3: KEY • SIG (clickable!)
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
-        g.drawText (musicalTypingEnabled ? "TYPING" : "KEY • SIG", keyZone.withHeight (10), juce::Justification::centred);
+        g.drawText (musicalTypingEnabled ? "TYPING" : "KEY / SIG", keyZone.withHeight (10), juce::Justification::centred);
         g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (11.5f));
         g.drawText (musicalTypingEnabled ? ("C" + juce::String (musicalTypingOctave)) : "4/4",

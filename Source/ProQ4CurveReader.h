@@ -545,7 +545,7 @@ namespace TabLogicProQ4
         {
             badge = "PRO-Q 4";
             if (! proQSnap.activeBands.empty())
-                badge += " • " + juce::String (static_cast<int> (proQSnap.activeBands.size()));
+                badge += " (" + juce::String (static_cast<int> (proQSnap.activeBands.size())) + ")";
         }
         else if (hasProQ)
         {
@@ -557,7 +557,7 @@ namespace TabLogicProQ4
         }
         else
         {
-            badge = detailed ? "EQ • Pro-Q 4" : "EQ";
+            badge = detailed ? "EQ / Pro-Q 4" : "EQ";
         }
 
         g.setColour (proQActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.78f));

@@ -74,7 +74,7 @@ public:
         addAndMakeVisible (modSlider);
 
         sustainBtn.setClickingTogglesState (true);
-        sustainBtn.setTooltip ("Sustain Pedal (CC64) — or hold Tab");
+        sustainBtn.setTooltip ("Sustain Pedal (CC64) - or hold Tab");
         sustainBtn.onClick = [this]
         {
             sustainHeld = sustainBtn.getToggleState();
@@ -139,7 +139,7 @@ public:
                     infoRect.removeFromTop (14.0f), juce::Justification::centredRight, true);
         g.setColour (TabLogicTheme::kMutedCream);
         g.setFont (TabLogicTheme::lcdFont (9.5f));
-        g.drawText (lastNoteText.isNotEmpty() ? lastNoteText : ("Oct C" + juce::String (activeOctave) + "  •  Vel " + juce::String (activeVelocity)),
+        g.drawText (lastNoteText.isNotEmpty() ? lastNoteText : ("Oct C" + juce::String (activeOctave) + "  |  Vel " + juce::String (activeVelocity)),
                     infoRect, juce::Justification::centredRight, true);
 
         // 2. Main Playable Piano Keyboard (9 white keys + 7 black keys)
@@ -426,7 +426,7 @@ private:
         {
             onNoteOn (mouseNote, activeVelocity);
             lastNoteText = juce::MidiMessage::getMidiNoteName (mouseNote, true, true, 3)
-                           + "  •  vel " + juce::String (activeVelocity);
+                           + "  |  vel " + juce::String (activeVelocity);
         }
         repaint();
     }
