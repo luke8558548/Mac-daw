@@ -897,14 +897,18 @@ namespace TabLogicSelfTest
 
             if (mc != nullptr)
             {
-                // Add an off-grid out-of-scale C#4 (MIDI 61) at beat 1.07
-                auto* oddNote = mc->getSequence().addNote (61, te::BeatPosition::fromBeats (1.07),
+                // Add an off-grid out-of-scale C#4 (MIDI 61) at beat 1.08 -> test 50% partial Quantize then 100%!
+                auto* oddNote = mc->getSequence().addNote (61, te::BeatPosition::fromBeats (1.08),
                                                            te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+                pr.setQuantizeStrength (50.0);
+                pr.applyTimeQuantize();
+                const double halfQBeat = oddNote->getStartBeat().inBeats(); // 1.08 -> 1.04 at 50%
+                pr.setQuantizeStrength (100.0);
                 pr.applyTimeQuantize();
                 const double quantizedBeat = oddNote->getStartBeat().inBeats();
-                r.check (std::abs (quantizedBeat - 1.0) < 0.01,
-                         "PianoRoll Time Quantize snaps off-grid note (1.07 -> 1.00)",
-                         "got " + juce::String (quantizedBeat, 3));
+                r.check (std::abs (halfQBeat - 1.04) < 0.01 && std::abs (quantizedBeat - 1.0) < 0.01,
+                         "PianoRoll Quantize Strength % (50% partial 1.08->1.04, 100% full ->1.00) verified",
+                         "half=" + juce::String (halfQBeat, 3) + ", full=" + juce::String (quantizedBeat, 3));
 
                 pr.applyScaleQuantize(); // default scale is G Major -> C#4 (61) snaps to D4 (62) or C4 (60)
                 const int snappedPitch = oddNote->getNoteNumber();

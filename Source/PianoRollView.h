@@ -46,6 +46,10 @@ public:
     EditorTool getLeftTool() const noexcept  { return leftTool; }
     EditorTool getRightTool() const noexcept { return rightTool; }
     void   applyTimeQuantize();
+    void   setQuantizeStrength (double percent);
+    double getQuantizeStrength() const noexcept { return qStrengthSlider.getValue(); }
+    void   setQuantizeSwing (double percent);
+    double getQuantizeSwing() const noexcept    { return qSwingSlider.getValue(); }
     void   applyScaleQuantize();
     void   applyForceLegato();
     void   applyHumanizeVelocity();
@@ -157,12 +161,20 @@ private:
     juce::Label  vZoomLabel { {}, "V" };
     juce::Slider vZoomSlider;
 
-    // Left Piano Roll Inspector controls (Time Quantize, Scale Quantize, Transpose, Readout)
-    juce::Label      qTitleLabel     { {}, "TIME QUANTIZE" };
+    // Left Piano Roll Inspector controls (Time Quantize + Strength/Swing %, Scale Quantize, Transpose, Readout)
+    juce::Label      qTitleLabel       { {}, "TIME QUANTIZE" };
     juce::ComboBox   qGridBox;
-    juce::Label      qStrengthLabel  { {}, "Strength" };
+    juce::Label      qStrengthLabel    { {}, "Strength" };
+    juce::Label      qStrengthValLabel { {}, "100%" };
     juce::Slider     qStrengthSlider;
-    juce::TextButton qApplyBtn       { "Quantize (Q)" };
+    juce::TextButton qStr25Btn         { "25%" };
+    juce::TextButton qStr50Btn         { "50%" };
+    juce::TextButton qStr75Btn         { "75%" };
+    juce::TextButton qStr100Btn        { "100%" };
+    juce::Label      qSwingLabel       { {}, "Swing" };
+    juce::Label      qSwingValLabel    { {}, "50%" };
+    juce::Slider     qSwingSlider;
+    juce::TextButton qApplyBtn         { "Quantize (Q)" };
 
     juce::Label      scaleTitleLabel { {}, "SCALE QUANTIZE" };
     juce::ComboBox   scaleBox;

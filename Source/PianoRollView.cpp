@@ -174,11 +174,53 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     qStrengthLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (qStrengthLabel);
 
+    qStrengthValLabel.setFont (TabLogicTheme::lcdFont (10.0f));
+    qStrengthValLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
+    qStrengthValLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (qStrengthValLabel);
+
     qStrengthSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     qStrengthSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     qStrengthSlider.setRange (0.0, 100.0, 1.0);
+    qStrengthSlider.setDoubleClickReturnValue (true, 100.0);
     qStrengthSlider.setValue (100.0, juce::dontSendNotification);
+    qStrengthSlider.setTooltip ("Quantize Strength (0-100%, double-click for 100%)");
+    qStrengthSlider.onValueChange = [this]
+    {
+        const int pct = static_cast<int> (std::round (qStrengthSlider.getValue()));
+        qStrengthValLabel.setText (juce::String (pct) + "%", juce::dontSendNotification);
+        updateToolbarColours();
+    };
     addAndMakeVisible (qStrengthSlider);
+
+    qStr25Btn.onClick  = [this] { setQuantizeStrength (25.0); };
+    qStr50Btn.onClick  = [this] { setQuantizeStrength (50.0); };
+    qStr75Btn.onClick  = [this] { setQuantizeStrength (75.0); };
+    qStr100Btn.onClick = [this] { setQuantizeStrength (100.0); };
+    for (auto* b : { &qStr25Btn, &qStr50Btn, &qStr75Btn, &qStr100Btn })
+        addAndMakeVisible (*b);
+
+    qSwingLabel.setFont (TabLogicTheme::uiFont (9.5f, false));
+    qSwingLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
+    addAndMakeVisible (qSwingLabel);
+
+    qSwingValLabel.setFont (TabLogicTheme::lcdFont (10.0f));
+    qSwingValLabel.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
+    qSwingValLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (qSwingValLabel);
+
+    qSwingSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    qSwingSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    qSwingSlider.setRange (0.0, 100.0, 1.0);
+    qSwingSlider.setDoubleClickReturnValue (true, 50.0);
+    qSwingSlider.setValue (50.0, juce::dontSendNotification);
+    qSwingSlider.setTooltip ("Quantize Swing (50% = straight, 66% = triplet feel, double-click for 50%)");
+    qSwingSlider.onValueChange = [this]
+    {
+        const int pct = static_cast<int> (std::round (qSwingSlider.getValue()));
+        qSwingValLabel.setText (juce::String (pct) + "%", juce::dontSendNotification);
+    };
+    addAndMakeVisible (qSwingSlider);
 
     qApplyBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
     qApplyBtn.onClick = [this] { applyTimeQuantize(); };
@@ -227,6 +269,12 @@ void PianoRollView::updateToolbarColours()
     mark (localInspBtn,  showLocalInspector, TabLogicTheme::kMenuActive);
     mark (catchBtn,      catchPlayhead,      TabLogicTheme::kAmberTape.darker (0.25f));
     mark (laneToggleBtn, showControllerLane, TabLogicTheme::kForestAccent.darker (0.12f));
+
+    const int curPct = static_cast<int> (std::round (qStrengthSlider.getValue()));
+    mark (qStr25Btn,  curPct == 25,  TabLogicTheme::kAmberTape.darker (0.28f));
+    mark (qStr50Btn,  curPct == 50,  TabLogicTheme::kAmberTape.darker (0.28f));
+    mark (qStr75Btn,  curPct == 75,  TabLogicTheme::kAmberTape.darker (0.28f));
+    mark (qStr100Btn, curPct == 100, TabLogicTheme::kAmberTape.darker (0.28f));
 }
 
 void PianoRollView::setTrackIndex (int idx)
@@ -507,6 +555,23 @@ void PianoRollView::applyInvertPitch()
     repaint();
 }
 
+void PianoRollView::setQuantizeStrength (double percent)
+{
+    const double clamped = juce::jlimit (0.0, 100.0, std::round (percent));
+    qStrengthSlider.setValue (clamped, juce::dontSendNotification);
+    qStrengthValLabel.setText (juce::String (static_cast<int> (clamped)) + "%", juce::dontSendNotification);
+    updateToolbarColours();
+    repaint();
+}
+
+void PianoRollView::setQuantizeSwing (double percent)
+{
+    const double clamped = juce::jlimit (0.0, 100.0, std::round (percent));
+    qSwingSlider.setValue (clamped, juce::dontSendNotification);
+    qSwingValLabel.setText (juce::String (static_cast<int> (clamped)) + "%", juce::dontSendNotification);
+    repaint();
+}
+
 void PianoRollView::applyTimeQuantize()
 {
     auto* mc = getOrCreateMidiClip();
@@ -523,11 +588,20 @@ void PianoRollView::applyTimeQuantize()
     }
 
     const double strength = juce::jlimit (0.0, 1.0, qStrengthSlider.getValue() / 100.0);
+    // Logic Pro Q-Swing: 50% = straight, 66.7% = triplet swing on odd subdivisions
+    const double swingOffset = ((qSwingSlider.getValue() - 50.0) / 50.0) * (gridBeats * 0.5);
+    const bool useSelection = ! selectedNotes.empty();
+
     for (auto* n : mc->getSequence().getNotes())
     {
+        if (useSelection && selectedNotes.count (n) == 0)
+            continue;
         const double orig = n->getStartBeat().inBeats();
-        const double snapped = std::round (orig / gridBeats) * gridBeats;
-        const double finalBeat = juce::jmax (0.0, orig + (snapped - orig) * strength);
+        const int stepIdx = static_cast<int> (std::round (orig / gridBeats));
+        double target = static_cast<double> (stepIdx) * gridBeats;
+        if ((stepIdx & 1) != 0)
+            target += swingOffset;
+        const double finalBeat = juce::jmax (0.0, orig + (target - orig) * strength);
         n->setStartAndLength (te::BeatPosition::fromBeats (finalBeat), n->getLengthBeats(), nullptr);
     }
     updateSelectedNoteReadout();
@@ -1259,7 +1333,9 @@ void PianoRollView::resized()
 
     // Left Piano Roll Inspector controls
     for (auto* c : std::initializer_list<juce::Component*> {
-             &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthSlider, &qApplyBtn,
+             &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthValLabel, &qStrengthSlider,
+             &qStr25Btn, &qStr50Btn, &qStr75Btn, &qStr100Btn,
+             &qSwingLabel, &qSwingValLabel, &qSwingSlider, &qApplyBtn,
              &scaleTitleLabel, &scaleBox, &scaleApplyBtn,
              &transTitleLabel, &octDownBtn, &octUpBtn, &noteInfoLabel })
     {
@@ -1270,34 +1346,54 @@ void PianoRollView::resized()
     {
         auto insp = getLocalBounds().withTrimmedTop (static_cast<int> (kTopBarH))
                                     .removeFromLeft (static_cast<int> (kLocalInspW))
-                                    .reduced (8, 6);
+                                    .reduced (8, 5);
 
-        qTitleLabel.setBounds (insp.removeFromTop (14));
+        qTitleLabel.setBounds (insp.removeFromTop (13));
         insp.removeFromTop (2);
-        qGridBox.setBounds (insp.removeFromTop (22));
+        qGridBox.setBounds (insp.removeFromTop (21));
         insp.removeFromTop (3);
-        auto strRow = insp.removeFromTop (18);
-        qStrengthLabel.setBounds (strRow.removeFromLeft (48));
-        qStrengthSlider.setBounds (strRow);
-        insp.removeFromTop (3);
-        qApplyBtn.setBounds (insp.removeFromTop (22));
 
-        insp.removeFromTop (8);
-        scaleTitleLabel.setBounds (insp.removeFromTop (14));
+        auto strHdr = insp.removeFromTop (13);
+        qStrengthLabel.setBounds (strHdr.removeFromLeft (64));
+        qStrengthValLabel.setBounds (strHdr);
+        qStrengthSlider.setBounds (insp.removeFromTop (16));
         insp.removeFromTop (2);
-        scaleBox.setBounds (insp.removeFromTop (22));
-        insp.removeFromTop (3);
-        scaleApplyBtn.setBounds (insp.removeFromTop (22));
 
-        insp.removeFromTop (8);
-        transTitleLabel.setBounds (insp.removeFromTop (14));
+        auto pctRow = insp.removeFromTop (17);
+        const int pw = (pctRow.getWidth() - 6) / 4;
+        qStr25Btn.setBounds  (pctRow.removeFromLeft (pw));
+        pctRow.removeFromLeft (2);
+        qStr50Btn.setBounds  (pctRow.removeFromLeft (pw));
+        pctRow.removeFromLeft (2);
+        qStr75Btn.setBounds  (pctRow.removeFromLeft (pw));
+        pctRow.removeFromLeft (2);
+        qStr100Btn.setBounds (pctRow);
+        insp.removeFromTop (3);
+
+        auto swgHdr = insp.removeFromTop (13);
+        qSwingLabel.setBounds (swgHdr.removeFromLeft (64));
+        qSwingValLabel.setBounds (swgHdr);
+        qSwingSlider.setBounds (insp.removeFromTop (16));
+        insp.removeFromTop (3);
+
+        qApplyBtn.setBounds (insp.removeFromTop (21));
+
+        insp.removeFromTop (6);
+        scaleTitleLabel.setBounds (insp.removeFromTop (13));
         insp.removeFromTop (2);
-        auto octRow = insp.removeFromTop (22);
+        scaleBox.setBounds (insp.removeFromTop (21));
+        insp.removeFromTop (3);
+        scaleApplyBtn.setBounds (insp.removeFromTop (21));
+
+        insp.removeFromTop (6);
+        transTitleLabel.setBounds (insp.removeFromTop (13));
+        insp.removeFromTop (2);
+        auto octRow = insp.removeFromTop (21);
         octDownBtn.setBounds (octRow.removeFromLeft (octRow.getWidth() / 2 - 2));
         octRow.removeFromLeft (4);
         octUpBtn.setBounds (octRow);
 
-        insp.removeFromTop (6);
+        insp.removeFromTop (4);
         noteInfoLabel.setBounds (insp);
     }
 }
