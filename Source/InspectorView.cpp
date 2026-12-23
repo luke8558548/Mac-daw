@@ -29,10 +29,8 @@ namespace
                     if (! b.enabled) continue;
                     if (b.isFilter)
                     {
-                        if (i == 0 && freq < b.frequencyHz)
-                            db -= 18.0 * std::log2 (b.frequencyHz / freq);
-                        else if (i == 6 && freq > b.frequencyHz)
-                            db -= 18.0 * std::log2 (freq / b.frequencyHz);
+                        if (i == 0 && freq < b.frequencyHz) db -= 18.0 * std::log2 (b.frequencyHz / freq);
+                        else if (i == 6 && freq > b.frequencyHz) db -= 18.0 * std::log2 (freq / b.frequencyHz);
                     }
                     else
                     {
@@ -76,68 +74,88 @@ InspectorView::InspectorView (te::Edit& editToUse)
     addAndMakeVisible (headerTitle);
 
     addTrackBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
-    addTrackBtn.onClick = [this]
-    {
-        if (onAddTrack) onAddTrack();
-    };
+    addTrackBtn.onClick = [this] { if (onAddTrack) onAddTrack(); };
     addAndMakeVisible (addTrackBtn);
 
-    // Instrument Slot (Left-click: open GUI or Plugin Browser; Right-click: Bypass/Remove)
-    instSlotBtn.setButtonText ("+ Instrument...");
-    instSlotBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlaySurfaceTop);
-    instSlotBtn.onClick = [this]
+    // Instrument slot (Logic Pro hierarchical menu + GUI + Opt-click Bypass)
+    instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
+    instSlot.onOpenGui = [this]
     {
         if (auto* t = getSelectedTrack())
-        {
-            if (auto* inst = getFirstInstrument (*t))
+            if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
             {
                 inst->showWindowExplicitly();
                 if (inst->windowState != nullptr && inst->windowState->pluginWindow != nullptr)
                     inst->windowState->pluginWindow->toFront (true);
-                return;
             }
-        }
-        if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
     };
-    instSlotBtn.onRightClick = [this]
+    instSlot.onToggleBypass = [this]
     {
         if (auto* t = getSelectedTrack())
-            showSlotContextMenu (getFirstInstrument (*t));
+            if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
+            {
+                inst->setEnabled (! inst->isEnabled());
+                refreshFromEdit();
+                if (onMixChanged) onMixChanged();
+            }
     };
-    addAndMakeVisible (instSlotBtn);
-
-    // 3 individual Audio FX insert slots (Logic Pro channel strip style!)
-    for (int slot = 0; slot < 3; ++slot)
+    instSlot.onOpenMenu = [this]
     {
-        auto& btn = fxSlotBtns[static_cast<size_t> (slot)];
-        btn.setButtonText ("+ Audio FX " + juce::String (slot + 1) + "...");
-        btn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        btn.onClick = [this, slot]
+        if (auto* t = getSelectedTrack())
+        {
+            TabLogicPluginSlots::showPluginSlotMenu (
+                &instSlot, edit, *t, TabLogicPluginSlots::SlotKind::Instrument,
+                TabLogicPluginSlots::getTrackInstrument (*t),
+                [this] (TabLogicPluginSlots::SlotKind k) { if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx, k); },
+                [this] { refreshFromEdit(); if (onMixChanged) onMixChanged(); });
+        }
+    };
+    addAndMakeVisible (instSlot);
+
+    // 3 Audio FX insert slots
+    for (int s = 0; s < 3; ++s)
+    {
+        auto& slot = fxSlots[static_cast<size_t> (s)];
+        slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
+        slot.onOpenGui = [this, s]
         {
             if (auto* t = getSelectedTrack())
             {
-                auto fxs = getAudioFxPlugins (*t);
-                if (slot < fxs.size())
+                auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+                if (s < fxs.size())
                 {
-                    auto* fx = fxs[slot];
-                    fx->showWindowExplicitly();
-                    if (fx->windowState != nullptr && fx->windowState->pluginWindow != nullptr)
-                        fx->windowState->pluginWindow->toFront (true);
-                    return;
+                    fxs[s]->showWindowExplicitly();
+                    if (fxs[s]->windowState != nullptr && fxs[s]->windowState->pluginWindow != nullptr)
+                        fxs[s]->windowState->pluginWindow->toFront (true);
                 }
             }
-            if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
         };
-        btn.onRightClick = [this, slot]
+        slot.onToggleBypass = [this, s]
         {
             if (auto* t = getSelectedTrack())
             {
-                auto fxs = getAudioFxPlugins (*t);
-                if (slot < fxs.size())
-                    showSlotContextMenu (fxs[slot]);
+                auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+                if (s < fxs.size())
+                {
+                    fxs[s]->setEnabled (! fxs[s]->isEnabled());
+                    refreshFromEdit();
+                    if (onMixChanged) onMixChanged();
+                }
             }
         };
-        addAndMakeVisible (btn);
+        slot.onOpenMenu = [this, s, &slot]
+        {
+            if (auto* t = getSelectedTrack())
+            {
+                auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+                auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+                TabLogicPluginSlots::showPluginSlotMenu (
+                    &slot, edit, *t, TabLogicPluginSlots::SlotKind::AudioFx, existing,
+                    [this] (TabLogicPluginSlots::SlotKind k) { if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx, k); },
+                    [this] { refreshFromEdit(); if (onMixChanged) onMixChanged(); });
+            }
+        };
+        addAndMakeVisible (slot);
     }
 
     auto styleSmallLabel = [] (juce::Label& l)
@@ -234,20 +252,12 @@ InspectorView::InspectorView (te::Edit& editToUse)
 
     muteBtn.setClickingTogglesState (true);
     muteBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.15f));
-    muteBtn.onClick = [this]
-    {
-        if (auto* t = getSelectedTrack()) t->setMute (muteBtn.getToggleState());
-        if (onMixChanged) onMixChanged();
-    };
+    muteBtn.onClick = [this] { if (auto* t = getSelectedTrack()) t->setMute (muteBtn.getToggleState()); if (onMixChanged) onMixChanged(); };
     addAndMakeVisible (muteBtn);
 
     soloBtn.setClickingTogglesState (true);
     soloBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kPurplePlay);
-    soloBtn.onClick = [this]
-    {
-        if (auto* t = getSelectedTrack()) t->setSolo (soloBtn.getToggleState());
-        if (onMixChanged) onMixChanged();
-    };
+    soloBtn.onClick = [this] { if (auto* t = getSelectedTrack()) t->setSolo (soloBtn.getToggleState()); if (onMixChanged) onMixChanged(); };
     addAndMakeVisible (soloBtn);
 
     armBtn.setClickingTogglesState (true);
@@ -255,10 +265,8 @@ InspectorView::InspectorView (te::Edit& editToUse)
     armBtn.onClick = [this]
     {
         if (auto* t = getSelectedTrack())
-        {
             for (auto* input : edit.getAllInputDevices())
                 input->setRecordingEnabled (t->itemID, armBtn.getToggleState());
-        }
         if (onMixChanged) onMixChanged();
     };
     addAndMakeVisible (armBtn);
@@ -282,72 +290,6 @@ te::AudioTrack* InspectorView::getSelectedTrack() const
     auto tracks = te::getAudioTracks (edit);
     if (tracks.isEmpty()) return nullptr;
     return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
-}
-
-te::ExternalPlugin* InspectorView::getFirstInstrument (te::AudioTrack& track) const
-{
-    for (auto* p : track.pluginList)
-        if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
-            if (ext->desc.isInstrument)
-                return ext;
-    return nullptr;
-}
-
-juce::Array<te::ExternalPlugin*> InspectorView::getAudioFxPlugins (te::AudioTrack& track) const
-{
-    juce::Array<te::ExternalPlugin*> fxs;
-    for (auto* p : track.pluginList)
-        if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
-            if (! ext->desc.isInstrument)
-                fxs.add (ext);
-    return fxs;
-}
-
-void InspectorView::showSlotContextMenu (te::ExternalPlugin* plugin)
-{
-    if (plugin == nullptr)
-    {
-        if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
-        return;
-    }
-
-    juce::PopupMenu menu;
-    menu.addItem (1, "Open Plugin GUI (" + plugin->getName() + ")");
-    menu.addItem (2, plugin->isEnabled() ? "Bypass Plugin" : "Enable Plugin");
-    menu.addSeparator();
-    menu.addItem (3, "Replace / Browse Plugins...");
-    menu.addItem (4, "Remove Plugin");
-
-    te::ExternalPlugin::Ptr safePlugin (plugin);
-    juce::Component::SafePointer<InspectorView> safeThis (this);
-    menu.showMenuAsync (juce::PopupMenu::Options(), [safeThis, safePlugin] (int choice)
-    {
-        if (safeThis == nullptr || safePlugin == nullptr)
-            return;
-
-        if (choice == 1)
-        {
-            safePlugin->showWindowExplicitly();
-            if (safePlugin->windowState != nullptr && safePlugin->windowState->pluginWindow != nullptr)
-                safePlugin->windowState->pluginWindow->toFront (true);
-        }
-        else if (choice == 2)
-        {
-            safePlugin->setEnabled (! safePlugin->isEnabled());
-            safeThis->refreshFromEdit();
-        }
-        else if (choice == 3)
-        {
-            if (safeThis->onOpenPluginBrowser)
-                safeThis->onOpenPluginBrowser (safeThis->selectedTrackIdx);
-        }
-        else if (choice == 4)
-        {
-            safePlugin->deleteFromParent();
-            safeThis->refreshFromEdit();
-            if (safeThis->onMixChanged) safeThis->onMixChanged();
-        }
-    });
 }
 
 void InspectorView::setSelectedTrackIndex (int idx)
@@ -396,35 +338,19 @@ void InspectorView::refreshFromEdit()
                              juce::dontSendNotification);
         trackStripTitle.setText (t->getName(), juce::dontSendNotification);
 
-        if (auto* inst = getFirstInstrument (*t))
-        {
-            instSlotBtn.setButtonText (inst->getName() + (inst->isEnabled() ? "" : " (Off)"));
-            instSlotBtn.setColour (juce::TextButton::buttonColourId,
-                                   inst->isEnabled() ? TabLogicTheme::kPlaySurfaceBdr.darker (0.2f)
-                                                     : TabLogicTheme::kPanelDark);
-        }
+        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
+            instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
         else
-        {
-            instSlotBtn.setButtonText ("+ Instrument...");
-            instSlotBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlaySurfaceTop);
-        }
+            instSlot.setSlotState ("+ Instrument", false, false);
 
-        auto fxs = getAudioFxPlugins (*t);
+        auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
         for (int s = 0; s < 3; ++s)
         {
-            auto& btn = fxSlotBtns[static_cast<size_t> (s)];
+            auto& slot = fxSlots[static_cast<size_t> (s)];
             if (s < fxs.size())
-            {
-                auto* fx = fxs[s];
-                btn.setButtonText (fx->getName() + (fx->isEnabled() ? "" : " (Off)"));
-                btn.setColour (juce::TextButton::buttonColourId,
-                               fx->isEnabled() ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark);
-            }
+                slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
             else
-            {
-                btn.setButtonText ("+ Audio FX " + juce::String (s + 1) + "...");
-                btn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-            }
+                slot.setSlotState ("+ Audio FX " + juce::String (s + 1), false, false);
         }
 
         auto sends = TrackSendsState::loadFromTrack (*t);
@@ -491,14 +417,14 @@ void InspectorView::resized()
     headerTitle.setBounds (topRow);
 
     a.removeFromTop (6);
-    eqThumbBounds = a.removeFromTop (46);
+    eqThumbBounds = a.removeFromTop (44);
 
     a.removeFromTop (6);
-    instSlotBtn.setBounds (a.removeFromTop (22));
+    instSlot.setBounds (a.removeFromTop (22));
     for (int s = 0; s < 3; ++s)
     {
         a.removeFromTop (3);
-        fxSlotBtns[static_cast<size_t> (s)].setBounds (a.removeFromTop (20));
+        fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (20));
     }
 
     a.removeFromTop (6);
@@ -543,8 +469,6 @@ void InspectorView::resized()
 void InspectorView::mouseDown (const juce::MouseEvent& e)
 {
     if (eqThumbBounds.contains (e.getPosition()))
-    {
         if (onOpenEqForTrack)
             onOpenEqForTrack (selectedTrackIdx);
-    }
 }

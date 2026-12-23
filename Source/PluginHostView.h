@@ -15,10 +15,14 @@ class PluginHostView : public juce::Component,
                        private juce::ListBoxModel
 {
 public:
+    enum class CategoryFilter { All, Instruments, AudioFx };
+
     PluginHostView (te::Engine& engineToUse, te::Edit& editToUse);
     ~PluginHostView() override;
 
     void setSelectedTrackIndex (int idx);
+    void setCategoryFilter (CategoryFilter filter);
+    CategoryFilter getCategoryFilter() const noexcept { return categoryFilter; }
     void openAudioSettings();
     void triggerScan();
     void openActivePluginGUI();
@@ -74,6 +78,7 @@ private:
     te::Engine& engine;
     te::Edit& edit;
     int selectedTrackIdx = 0;
+    CategoryFilter categoryFilter = CategoryFilter::All;
 
     juce::File deadMansPedalFile;
     juce::File pluginListFile;
@@ -85,6 +90,9 @@ private:
 
     juce::TextButton scanButton           { "Scan AU + VST3" };
     juce::TextButton clearBlacklistButton { "Clear Skipped" };
+    juce::TextButton filterAllBtn         { "All" };
+    juce::TextButton filterInstBtn        { "Instruments" };
+    juce::TextButton filterFxBtn          { "Audio FX" };
     juce::TextButton audioSetButton       { "Audio Device..." };
     juce::TextButton playButton           { "Play / Stop" };
     juce::TextEditor searchBox;

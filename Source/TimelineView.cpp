@@ -1,5 +1,6 @@
 #include "TimelineView.h"
 #include "TabLogicLookAndFeel.h"
+#include "ArrangementMarkers.h"
 
 #include <cmath>
 
@@ -12,6 +13,18 @@ TimelineView::TimelineView (te::Edit& editToUse)
         if (onAddTrack) onAddTrack();
     };
     addAndMakeVisible (addTrackBtn);
+
+    autoBtn.onClick = [this] { toggleAutomation(); };
+    addAndMakeVisible (autoBtn);
+
+    autoModeBtn.onClick = [this]
+    {
+        setAutomationParam (autoParam == AutomationParam::Volume ? AutomationParam::Pan : AutomationParam::Volume);
+    };
+    addAndMakeVisible (autoModeBtn);
+
+    addMarkerBtn.onClick = [this] { addMarkerAtPlayhead(); };
+    addAndMakeVisible (addMarkerBtn);
 
     auto styleSmall = [] (juce::Label& l)
     {
@@ -82,6 +95,41 @@ void TimelineView::setScrollSeconds (double sec)
     const double maxScroll  = juce::jmax (0.0, maxSongSec - getViewLengthSec());
     scrollSec = juce::jlimit (0.0, maxScroll, sec);
     repaint();
+}
+
+void TimelineView::toggleAutomation()
+{
+    showAutomation = ! showAutomation;
+    autoBtn.setColour (juce::TextButton::buttonColourId,
+                       showAutomation ? TabLogicTheme::kAmberTape.darker (0.22f) : TabLogicTheme::kPanelBg);
+    autoModeBtn.setVisible (showAutomation);
+    if (showAutomation)
+        edit.getAutomationRecordManager().setReadingAutomation (true);
+    resized();
+    repaint();
+}
+
+void TimelineView::setAutomationParam (AutomationParam p)
+{
+    autoParam = p;
+    autoModeBtn.setButtonText (p == AutomationParam::Volume ? "Vol" : "Pan");
+    repaint();
+}
+
+void TimelineView::addMarkerAtPlayhead()
+{
+    const double bpm = getBpm();
+    const double beats = edit.getTransport().getPosition().inSeconds() * (bpm / 60.0);
+    const int bar = juce::jmax (1, static_cast<int> (std::floor (beats / 4.0)) + 1);
+    ArrangementMarkers::addMarkerAtBar (edit, bar);
+    repaint();
+}
+
+te::AutomatableParameter* TimelineView::getAutoParamForTrack (te::AudioTrack& track) const
+{
+    if (auto* vp = track.getVolumePlugin())
+        return autoParam == AutomationParam::Volume ? vp->volParam.get() : vp->panParam.get();
+    return nullptr;
 }
 
 void TimelineView::timerCallback()
@@ -223,6 +271,25 @@ void TimelineView::paint (juce::Graphics& g)
             g.setFont (TabLogicTheme::lcdFont (10.5f));
             g.drawText (juce::String (b / 4 + 1), static_cast<int> (x) + 4, static_cast<int> (rulerY) + 2,
                         32, static_cast<int> (kRulerH) - 4, juce::Justification::centredLeft);
+        }
+    }
+
+    // Arrangement Markers strip inside Ruler (Intro, Verse, Chorus, Bridge...)
+    {
+        const double secPerBar = 4.0 * secPerBeat;
+        const auto markers = ArrangementMarkers::loadFromEdit (edit);
+        for (const auto& mk : markers)
+        {
+            const float mx = timeToX (static_cast<double> (mk.bar - 1) * secPerBar, gridX, gridW);
+            if (mx < gridX - 40.0f || mx > bounds.getWidth())
+                continue;
+            const auto col = juce::Colour::fromString ("ff" + mk.colourHex.trimCharactersAtStart ("#"));
+            juce::Rectangle<float> pill (mx + 22.0f, rulerY + 3.0f, 56.0f, kRulerH - 6.0f);
+            g.setColour (col.withAlpha (0.82f));
+            g.fillRoundedRectangle (pill, 3.0f);
+            g.setColour (TabLogicTheme::kForestBg.darker (0.35f));
+            g.setFont (TabLogicTheme::uiFont (9.0f, true));
+            g.drawText (mk.name, pill.toNearestInt().reduced (3, 0), juce::Justification::centredLeft, true);
         }
     }
 
@@ -371,6 +438,76 @@ void TimelineView::paint (juce::Graphics& g)
             g.setColour (isDragged ? TabLogicTheme::kCreamText : TabLogicTheme::kCreamText.withAlpha (0.4f));
             g.drawRoundedRectangle (r, 5.0f, isDragged ? 1.5f : 1.0f);
         }
+
+        // Logic Pro Track Automation Overlay ('A' shortcut): live Volume / Pan curves!
+        if (showAutomation)
+        {
+            g.setColour (TabLogicTheme::kForestBg.withAlpha (0.38f));
+            g.fillRect (gridX, y, gridW, trackHeight - 1.0f);
+
+            if (auto* param = getAutoParamForTrack (*track))
+            {
+                const auto& curve = param->getCurve();
+                const auto range = param->getValueRange();
+                const float laneTop = y + 6.0f;
+                const float laneH   = juce::jmax (12.0f, trackHeight - 12.0f);
+
+                auto valToY = [laneTop, laneH, range] (float v)
+                {
+                    const float norm = juce::jlimit (0.0f, 1.0f, (v - range.getStart()) / juce::jmax (0.0001f, range.getLength()));
+                    return laneTop + (1.0f - norm) * laneH;
+                };
+
+                const juce::Colour autoCol = (autoParam == AutomationParam::Volume)
+                                                 ? TabLogicTheme::kAmberTape
+                                                 : juce::Colour (0xff6fd4b5);
+
+                const int numPts = curve.getNumPoints();
+                if (numPts == 0)
+                {
+                    const float flatY = valToY (param->getCurrentValue());
+                    g.setColour (autoCol.withAlpha (0.65f));
+                    g.drawHorizontalLine (static_cast<int> (flatY), gridX, gridX + gridW);
+                }
+                else
+                {
+                    juce::Path p, fill;
+                    const float firstY = valToY (curve.getPointValue (0));
+                    p.startNewSubPath (gridX, firstY);
+                    fill.startNewSubPath (gridX, laneTop + laneH);
+                    fill.lineTo (gridX, firstY);
+
+                    for (int pi = 0; pi < numPts; ++pi)
+                    {
+                        const float px = timeToX (curve.getPointTime (pi).inSeconds(), gridX, gridW);
+                        const float py = valToY (curve.getPointValue (pi));
+                        p.lineTo (px, py);
+                        fill.lineTo (px, py);
+                    }
+
+                    const float lastY = valToY (curve.getPointValue (numPts - 1));
+                    p.lineTo (gridX + gridW, lastY);
+                    fill.lineTo (gridX + gridW, lastY);
+                    fill.lineTo (gridX + gridW, laneTop + laneH);
+                    fill.closeSubPath();
+
+                    g.setColour (autoCol.withAlpha (0.18f));
+                    g.fillPath (fill);
+                    g.setColour (autoCol);
+                    g.strokePath (p, juce::PathStrokeType (2.0f));
+
+                    for (int pi = 0; pi < numPts; ++pi)
+                    {
+                        const float px = timeToX (curve.getPointTime (pi).inSeconds(), gridX, gridW);
+                        const float py = valToY (curve.getPointValue (pi));
+                        g.setColour (TabLogicTheme::kCreamText);
+                        g.fillEllipse (px - 4.0f, py - 4.0f, 8.0f, 8.0f);
+                        g.setColour (autoCol);
+                        g.drawEllipse (px - 4.0f, py - 4.0f, 8.0f, 8.0f, 1.5f);
+                    }
+                }
+            }
+        }
     }
 
     // Header / grid vertical divider
@@ -396,7 +533,17 @@ void TimelineView::paint (juce::Graphics& g)
 void TimelineView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kToolBarH)).reduced (8, 4);
-    addTrackBtn.setBounds (bar.removeFromLeft (76));
+    addTrackBtn.setBounds (bar.removeFromLeft (72));
+    bar.removeFromLeft (6);
+    autoBtn.setBounds (bar.removeFromLeft (64));
+    bar.removeFromLeft (4);
+    autoModeBtn.setVisible (showAutomation);
+    if (showAutomation)
+    {
+        autoModeBtn.setBounds (bar.removeFromLeft (42));
+        bar.removeFromLeft (6);
+    }
+    addMarkerBtn.setBounds (bar.removeFromLeft (74));
 
     vZoomSlider.setBounds (bar.removeFromRight (72));
     vZoomLabel.setBounds (bar.removeFromRight (16));
@@ -506,6 +653,61 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    // 3.5. Automation Lane Editing when 'A' mode is active
+    if (showAutomation && e.position.x >= gridX && e.position.y >= tracksY)
+    {
+        auto tracks = te::getAudioTracks (edit);
+        const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
+        if (ti >= 0 && ti < tracks.size())
+        {
+            setSelectedTrackIndex (ti);
+            if (onTrackSelected) onTrackSelected (ti);
+
+            if (auto* param = getAutoParamForTrack (*tracks[ti]))
+            {
+                auto& curve = param->getCurve();
+                const auto range = param->getValueRange();
+                const float yTop = tracksY + static_cast<float> (ti) * trackHeight + 6.0f;
+                const float laneH = juce::jmax (12.0f, trackHeight - 12.0f);
+
+                // Hit-test existing node within 10 px
+                int hitIdx = -1;
+                for (int pi = 0; pi < curve.getNumPoints(); ++pi)
+                {
+                    const float px = timeToX (curve.getPointTime (pi).inSeconds(), gridX, gridW);
+                    const float norm = (curve.getPointValue (pi) - range.getStart()) / juce::jmax (0.0001f, range.getLength());
+                    const float py = yTop + (1.0f - norm) * laneH;
+                    if (e.position.getDistanceFrom ({ px, py }) <= 10.0f)
+                    {
+                        hitIdx = pi;
+                        break;
+                    }
+                }
+
+                if (e.mods.isRightButtonDown())
+                {
+                    if (hitIdx >= 0)
+                        curve.removePoint (hitIdx, &edit.getUndoManager());
+                    repaint();
+                    return;
+                }
+
+                const double sec = xToTime (e.position.x, gridX, gridW);
+                const float normY = juce::jlimit (0.0f, 1.0f, 1.0f - (e.position.y - yTop) / laneH);
+                const float val = range.getStart() + normY * range.getLength();
+
+                if (hitIdx < 0)
+                    hitIdx = curve.addPoint (te::TimePosition::fromSeconds (sec), val, 0.0f, &edit.getUndoManager());
+
+                dragMode = DragMode::EditAutomation;
+                draggedTrackIdx = ti;
+                draggedAutoPointIdx = hitIdx;
+                repaint();
+                return;
+            }
+        }
+    }
+
     // 4. Region click / drag-move / drag-resize
     int hitTrack = -1;
     bool onRightEdge = false;
@@ -573,6 +775,28 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
             repaint();
         }
     }
+    else if (dragMode == DragMode::EditAutomation && draggedTrackIdx >= 0 && draggedAutoPointIdx >= 0)
+    {
+        auto tracks = te::getAudioTracks (edit);
+        if (draggedTrackIdx < tracks.size())
+        {
+            if (auto* param = getAutoParamForTrack (*tracks[draggedTrackIdx]))
+            {
+                auto& curve = param->getCurve();
+                const auto range = param->getValueRange();
+                const float tracksY = kToolBarH + kCycleH + kRulerH;
+                const float yTop = tracksY + static_cast<float> (draggedTrackIdx) * trackHeight + 6.0f;
+                const float laneH = juce::jmax (12.0f, trackHeight - 12.0f);
+                const double sec = xToTime (e.position.x, gridX, gridW);
+                const float normY = juce::jlimit (0.0f, 1.0f, 1.0f - (e.position.y - yTop) / laneH);
+                const float val = range.getStart() + normY * range.getLength();
+                draggedAutoPointIdx = curve.movePoint (*param, draggedAutoPointIdx,
+                                                       te::TimePosition::fromSeconds (sec), val,
+                                                       false, &edit.getUndoManager());
+                repaint();
+            }
+        }
+    }
     else if (dragMode == DragMode::MoveClip && draggedClip != nullptr)
     {
         const double rawStart = juce::jmax (0.0, xToTime (e.position.x, gridX, gridW) - dragClickOffsetSec);
@@ -606,6 +830,7 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
     dragMode = DragMode::None;
     draggedClip = nullptr;
     draggedTrackIdx = -1;
+    draggedAutoPointIdx = -1;
     repaint();
 }
 

@@ -37,6 +37,8 @@ target_sources(TabLogicDAW PRIVATE
     Source/InspectorView.cpp
     Source/LevelMeterBar.h
     Source/TrackSends.h
+    Source/PluginSlotMenu.h
+    Source/ArrangementMarkers.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h

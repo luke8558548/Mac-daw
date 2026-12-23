@@ -19,6 +19,8 @@ class TimelineView : public juce::Component,
                      private juce::Timer
 {
 public:
+    enum class AutomationParam { Volume, Pan };
+
     explicit TimelineView (te::Edit& editToUse);
     ~TimelineView() override;
 
@@ -27,6 +29,10 @@ public:
     void setVisibleBars (double bars);
     void setTrackHeight (float h);
     void setScrollSeconds (double sec);
+    void toggleAutomation();
+    bool isAutomationVisible() const noexcept { return showAutomation; }
+    void setAutomationParam (AutomationParam p);
+    void addMarkerAtPlayhead();
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -43,7 +49,7 @@ public:
     std::function<void ()>             onMixChanged;
 
 private:
-    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveClip, ResizeClip, HeaderVolume };
+    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveClip, ResizeClip, HeaderVolume, EditAutomation };
 
     void timerCallback() override;
     double getBpm() const;
@@ -51,19 +57,25 @@ private:
     float timeToX (double seconds, float areaX, float areaW) const;
     double xToTime (float x, float areaX, float areaW) const;
     te::Clip* findClipAt (juce::Point<float> pos, int& outTrackIdx, bool& onRightEdge) const;
+    te::AutomatableParameter* getAutoParamForTrack (te::AudioTrack& track) const;
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
     double visibleBars = 12.0;
     double scrollSec = 0.0;
     float trackHeight = 68.0f;
+    bool showAutomation = false;
+    AutomationParam autoParam = AutomationParam::Volume;
 
     static constexpr float kToolBarH    = 30.0f;
     static constexpr float kCycleH      = 14.0f;
     static constexpr float kRulerH      = 24.0f;
     static constexpr float kHeaderW     = 226.0f;
 
-    juce::TextButton addTrackBtn { "+ Track" };
+    juce::TextButton addTrackBtn  { "+ Track" };
+    juce::TextButton autoBtn      { "Auto (A)" };
+    juce::TextButton autoModeBtn  { "Vol" };
+    juce::TextButton addMarkerBtn { "+ Marker" };
     juce::Label  hZoomLabel { {}, "H" };
     juce::Slider hZoomSlider;
     juce::Label  vZoomLabel { {}, "V" };
@@ -73,6 +85,7 @@ private:
     DragMode dragMode = DragMode::None;
     te::Clip* draggedClip = nullptr;
     int draggedTrackIdx = -1;
+    int draggedAutoPointIdx = -1;
     double dragOriginStartSec = 0.0;
     double dragOriginLenSec = 0.0;
     double dragClickOffsetSec = 0.0;

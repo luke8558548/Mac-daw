@@ -57,8 +57,9 @@ namespace
     }
 }
 
-MixerView::Strip::Strip (te::AudioTrack& t, int index)
-    : track (&t),
+MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
+    : edit (e),
+      track (&t),
       trackIndex (index),
       accent (TabLogicTheme::trackColour (index))
 {
@@ -69,21 +70,76 @@ MixerView::Strip::Strip (te::AudioTrack& t, int index)
     nameLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (nameLabel);
 
-    juce::String instText = "Audio";
-    for (auto* p : t.pluginList)
+    // Instrument slot on EVERY mixer channel strip!
+    instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
+    instSlot.onOpenGui = [this]
     {
-        if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+        if (onSelect) onSelect (trackIndex);
+        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
         {
-            instText = ext->getName();
-            break;
+            inst->showWindowExplicitly();
+            if (inst->windowState != nullptr && inst->windowState->pluginWindow != nullptr)
+                inst->windowState->pluginWindow->toFront (true);
         }
+    };
+    instSlot.onToggleBypass = [this]
+    {
+        if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
+        {
+            inst->setEnabled (! inst->isEnabled());
+            refreshPluginSlots();
+            if (onChange) onChange();
+        }
+    };
+    instSlot.onOpenMenu = [this]
+    {
+        if (onSelect) onSelect (trackIndex);
+        TabLogicPluginSlots::showPluginSlotMenu (
+            &instSlot, edit, *track, TabLogicPluginSlots::SlotKind::Instrument,
+            TabLogicPluginSlots::getTrackInstrument (*track),
+            [this] (TabLogicPluginSlots::SlotKind k) { if (onBrowsePlugins) onBrowsePlugins (trackIndex, k); },
+            [this] { refreshPluginSlots(); if (onChange) onChange(); });
+    };
+    addAndMakeVisible (instSlot);
+
+    // 3 Audio FX insert slots on EVERY mixer channel strip!
+    for (int s = 0; s < 3; ++s)
+    {
+        auto& slot = fxSlots[static_cast<size_t> (s)];
+        slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
+        slot.onOpenGui = [this, s]
+        {
+            if (onSelect) onSelect (trackIndex);
+            auto fxs = TabLogicPluginSlots::getTrackAudioFx (*track);
+            if (s < fxs.size())
+            {
+                fxs[s]->showWindowExplicitly();
+                if (fxs[s]->windowState != nullptr && fxs[s]->windowState->pluginWindow != nullptr)
+                    fxs[s]->windowState->pluginWindow->toFront (true);
+            }
+        };
+        slot.onToggleBypass = [this, s]
+        {
+            auto fxs = TabLogicPluginSlots::getTrackAudioFx (*track);
+            if (s < fxs.size())
+            {
+                fxs[s]->setEnabled (! fxs[s]->isEnabled());
+                refreshPluginSlots();
+                if (onChange) onChange();
+            }
+        };
+        slot.onOpenMenu = [this, s, &slot]
+        {
+            if (onSelect) onSelect (trackIndex);
+            auto fxs = TabLogicPluginSlots::getTrackAudioFx (*track);
+            auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+            TabLogicPluginSlots::showPluginSlotMenu (
+                &slot, edit, *track, TabLogicPluginSlots::SlotKind::AudioFx, existing,
+                [this] (TabLogicPluginSlots::SlotKind k) { if (onBrowsePlugins) onBrowsePlugins (trackIndex, k); },
+                [this] { refreshPluginSlots(); if (onChange) onChange(); });
+        };
+        addAndMakeVisible (slot);
     }
-    instLabel.setText (instText, juce::dontSendNotification);
-    instLabel.setJustificationType (juce::Justification::centred);
-    instLabel.setFont (TabLogicTheme::uiFont (9.5f, false));
-    instLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
-    instLabel.setInterceptsMouseClicks (false, false);
-    addAndMakeVisible (instLabel);
 
     auto sends = TrackSendsState::loadFromTrack (t);
     auto setupSend = [this] (juce::Slider& s, int slotIdx, double val)
@@ -168,11 +224,33 @@ MixerView::Strip::Strip (te::AudioTrack& t, int index)
         if (onChange) onChange();
     };
     addAndMakeVisible (armBtn);
+
+    refreshPluginSlots();
 }
 
 MixerView::Strip::~Strip()
 {
     meter.setMeasurer (nullptr);
+}
+
+void MixerView::Strip::refreshPluginSlots()
+{
+    if (track == nullptr) return;
+
+    if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*track))
+        instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
+    else
+        instSlot.setSlotState ("+ Inst", false, false);
+
+    auto fxs = TabLogicPluginSlots::getTrackAudioFx (*track);
+    for (int s = 0; s < 3; ++s)
+    {
+        auto& slot = fxSlots[static_cast<size_t> (s)];
+        if (s < fxs.size())
+            slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
+        else
+            slot.setSlotState ("+ FX " + juce::String (s + 1), false, false);
+    }
 }
 
 void MixerView::Strip::paint (juce::Graphics& g)
@@ -195,32 +273,50 @@ void MixerView::Strip::resized()
 {
     auto a = getLocalBounds().reduced (6);
     a.removeFromTop (4);
-    nameLabel.setBounds (a.removeFromTop (16));
-    instLabel.setBounds (a.removeFromTop (14));
-    a.removeFromTop (4);
+    nameLabel.setBounds (a.removeFromTop (15));
+    a.removeFromTop (3);
 
-    if (getHeight() >= 230)
+    // Clickable EQ thumbnail
+    if (getHeight() >= 250)
     {
-        eqThumbBounds = a.removeFromTop (32);
-        a.removeFromTop (4);
+        eqThumbBounds = a.removeFromTop (24);
+        a.removeFromTop (3);
     }
     else
     {
         eqThumbBounds = {};
     }
 
-    if (getHeight() >= 270)
+    // Instrument slot + Audio FX slots (always visible on every channel strip!)
+    instSlot.setBounds (a.removeFromTop (19));
+    a.removeFromTop (2);
+    const int fxCount = (getHeight() >= 310) ? 3 : ((getHeight() >= 255) ? 2 : 1);
+    for (int s = 0; s < 3; ++s)
     {
-        auto sendRow = a.removeFromTop (28);
-        send1Knob.setBounds (sendRow.removeFromLeft (sendRow.getWidth() / 2).reduced (8, 0));
-        send2Knob.setBounds (sendRow.reduced (8, 0));
-        a.removeFromTop (3);
+        auto& slot = fxSlots[static_cast<size_t> (s)];
+        slot.setVisible (s < fxCount);
+        if (s < fxCount)
+        {
+            slot.setBounds (a.removeFromTop (17));
+            a.removeFromTop (2);
+        }
     }
 
-    panKnob.setBounds (a.removeFromTop (34).reduced (26, 0));
+    const bool showSends = (getHeight() >= 340);
+    send1Knob.setVisible (showSends);
+    send2Knob.setVisible (showSends);
+    if (showSends)
+    {
+        auto sendRow = a.removeFromTop (24);
+        send1Knob.setBounds (sendRow.removeFromLeft (sendRow.getWidth() / 2).reduced (12, 0));
+        send2Knob.setBounds (sendRow.reduced (12, 0));
+        a.removeFromTop (2);
+    }
+
+    panKnob.setBounds (a.removeFromTop (28).reduced (32, 0));
     a.removeFromTop (2);
 
-    auto btnRow = a.removeFromBottom (22);
+    auto btnRow = a.removeFromBottom (21);
     const int bw = (btnRow.getWidth() - 6) / 3;
     muteBtn.setBounds (btnRow.removeFromLeft (bw));
     btnRow.removeFromLeft (3);
@@ -229,10 +325,10 @@ void MixerView::Strip::resized()
     armBtn.setBounds (btnRow);
 
     a.removeFromBottom (2);
-    dbLabel.setBounds (a.removeFromBottom (14));
+    dbLabel.setBounds (a.removeFromBottom (13));
     a.removeFromBottom (2);
 
-    meter.setBounds (a.removeFromRight (16).reduced (1, 4));
+    meter.setBounds (a.removeFromRight (16).reduced (1, 3));
     fader.setBounds (a);
 }
 
@@ -351,7 +447,7 @@ void MixerView::rebuildStrips()
     auto tracks = te::getAudioTracks (edit);
     for (int i = 0; i < tracks.size(); ++i)
     {
-        auto* s = new Strip (*tracks[i], i);
+        auto* s = new Strip (edit, *tracks[i], i);
         s->isSelected = (i == selectedTrackIdx);
         s->onSelect = [this] (int idx)
         {
@@ -361,6 +457,10 @@ void MixerView::rebuildStrips()
         s->onOpenEq = [this] (int idx)
         {
             if (onOpenEqForTrack) onOpenEqForTrack (idx);
+        };
+        s->onBrowsePlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
+        {
+            if (onOpenPluginBrowser) onOpenPluginBrowser (idx, kind);
         };
         s->onChange = [this]
         {
@@ -384,10 +484,10 @@ void MixerView::resized()
     a.removeFromRight (8);
     viewport.setBounds (a);
 
-    const int stripW = 114;
+    const int stripW = 128;
     const int gap = 8;
     const int totalW = juce::jmax (a.getWidth(), strips.size() * (stripW + gap));
-    const int stripH = juce::jmax (160, a.getHeight() - (totalW > a.getWidth() ? 10 : 0));
+    const int stripH = juce::jmax (180, a.getHeight() - (totalW > a.getWidth() ? 10 : 0));
     stripContainer.setSize (totalW, stripH);
 
     int x = 0;

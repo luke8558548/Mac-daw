@@ -69,6 +69,9 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
 
     styleButton (scanButton, kAmber.darker (0.15f));
     styleButton (clearBlacklistButton, kPanelBorder);
+    styleButton (filterAllBtn, kAmber.darker (0.25f));
+    styleButton (filterInstBtn, kPanelBorder);
+    styleButton (filterFxBtn, kPanelBorder);
     styleButton (audioSetButton, kPanelBorder);
     styleButton (playButton, kPurplePlay);
     styleButton (loadButton, kAmber.darker (0.2f));
@@ -78,6 +81,9 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
 
     scanButton.onClick           = [this] { toggleScanPlugins(); };
     clearBlacklistButton.onClick = [this] { clearBlacklist(); };
+    filterAllBtn.onClick         = [this] { setCategoryFilter (CategoryFilter::All); };
+    filterInstBtn.onClick        = [this] { setCategoryFilter (CategoryFilter::Instruments); };
+    filterFxBtn.onClick          = [this] { setCategoryFilter (CategoryFilter::AudioFx); };
     audioSetButton.onClick       = [this] { openAudioSettings(); };
     playButton.onClick           = [this] { toggleTransport(); };
     loadButton.onClick           = [this] { loadSelectedPlugin(); };
@@ -87,6 +93,9 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
 
     addAndMakeVisible (scanButton);
     addAndMakeVisible (clearBlacklistButton);
+    addAndMakeVisible (filterAllBtn);
+    addAndMakeVisible (filterInstBtn);
+    addAndMakeVisible (filterFxBtn);
     addAndMakeVisible (audioSetButton);
     addAndMakeVisible (playButton);
     addAndMakeVisible (loadButton);
@@ -140,14 +149,19 @@ void PluginHostView::resized()
 {
     auto area = getLocalBounds().reduced (16);
 
-    auto topRow = area.removeFromTop (36);
-    scanButton.setBounds (topRow.removeFromLeft (150));
-    topRow.removeFromLeft (10);
-    clearBlacklistButton.setBounds (topRow.removeFromLeft (120));
-    topRow.removeFromLeft (10);
-    audioSetButton.setBounds (topRow.removeFromLeft (130));
-    topRow.removeFromLeft (10);
-    playButton.setBounds (topRow.removeFromLeft (120));
+    auto topRow = area.removeFromTop (34);
+    scanButton.setBounds (topRow.removeFromLeft (136));
+    topRow.removeFromLeft (6);
+    clearBlacklistButton.setBounds (topRow.removeFromLeft (106));
+    topRow.removeFromLeft (12);
+    filterAllBtn.setBounds (topRow.removeFromLeft (52));
+    topRow.removeFromLeft (4);
+    filterInstBtn.setBounds (topRow.removeFromLeft (92));
+    topRow.removeFromLeft (4);
+    filterFxBtn.setBounds (topRow.removeFromLeft (80));
+    playButton.setBounds (topRow.removeFromRight (96));
+    topRow.removeFromRight (6);
+    audioSetButton.setBounds (topRow.removeFromRight (118));
 
     area.removeFromTop (12);
     searchBox.setBounds (area.removeFromTop (32));
@@ -480,6 +494,15 @@ void PluginHostView::startAsyncScan()
     });
 }
 
+void PluginHostView::setCategoryFilter (CategoryFilter filter)
+{
+    categoryFilter = filter;
+    filterAllBtn.setColour  (juce::TextButton::buttonColourId, filter == CategoryFilter::All         ? kAmber.darker (0.25f) : kPanelBorder);
+    filterInstBtn.setColour (juce::TextButton::buttonColourId, filter == CategoryFilter::Instruments ? kPurplePlay           : kPanelBorder);
+    filterFxBtn.setColour   (juce::TextButton::buttonColourId, filter == CategoryFilter::AudioFx     ? juce::Colour (0xff396049) : kPanelBorder);
+    refreshFilteredList();
+}
+
 void PluginHostView::refreshFilteredList()
 {
     filteredPlugins.clear();
@@ -487,6 +510,11 @@ void PluginHostView::refreshFilteredList()
 
     for (const auto& desc : engine.getPluginManager().knownPluginList.getTypes())
     {
+        if (categoryFilter == CategoryFilter::Instruments && ! desc.isInstrument)
+            continue;
+        if (categoryFilter == CategoryFilter::AudioFx && desc.isInstrument)
+            continue;
+
         if (query.isEmpty()
             || desc.name.toLowerCase().contains (query)
             || desc.manufacturerName.toLowerCase().contains (query)

@@ -2,6 +2,7 @@
 #include "TabLogicLookAndFeel.h"
 #include "EqWindow.h"
 #include "TrackSends.h"
+#include "ArrangementMarkers.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 
@@ -467,12 +468,7 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
     timeSig.add (4);
     timeSig.add (4);
 
-    juce::Array<juce::var> markersArr;
-    auto* introMarker = new juce::DynamicObject();
-    introMarker->setProperty ("name", "Intro");
-    introMarker->setProperty ("bar", 1);
-    introMarker->setProperty ("colour", "#4d8966");
-    markersArr.add (juce::var (introMarker));
+    juce::Array<juce::var> markersArr = ArrangementMarkers::toJsonArray (edit);
 
     // 7. Write project.json AND session.json alias
     auto* proj = new juce::DynamicObject();

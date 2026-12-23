@@ -17,7 +17,9 @@ namespace
         kFileRevealSync,
         kFileAudioSettings,
         // Edit
-        kEditSplitAtPlayhead = 200,
+        kEditUndo = 200,
+        kEditRedo,
+        kEditSplitAtPlayhead,
         kEditGlueClips,
         kEditTimeQuantize,
         kEditScaleQuantize,
@@ -37,6 +39,8 @@ namespace
         kViewTogglePlay,
         kViewTogglePlugins,
         kViewToggleLibrary,
+        kViewToggleAutomation,
+        kViewAddMarker,
         kViewToggleMusicalTyping,
         kViewToggleCatchPlayhead,
         kViewZoomInH,
@@ -114,10 +118,19 @@ MainComponent::MainComponent()
     pluginHostView = std::make_unique<PluginHostView> (engine, *edit);
     libraryView    = std::make_unique<LibraryView> (syncRootDir);
 
+    auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
+    {
+        selectTrack (idx);
+        pluginHostView->setCategoryFilter (kind == TabLogicPluginSlots::SlotKind::Instrument
+                                               ? PluginHostView::CategoryFilter::Instruments
+                                               : PluginHostView::CategoryFilter::AudioFx);
+        setBottomPane (BottomPane::Plugins);
+    };
+
     inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
-    inspectorView->onOpenPluginBrowser = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::Plugins); };
+    inspectorView->onOpenPluginBrowser = openFilteredPlugins;
     inspectorView->onAddTrack          = [this] { addNewTrack(); };
-    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
+    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
@@ -126,7 +139,8 @@ MainComponent::MainComponent()
 
     mixerView->onTrackSelected         = [this] (int idx) { selectTrack (idx); };
     mixerView->onOpenEqForTrack        = [this] (int idx) { openEqWindow (idx); };
-    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); timelineView->repaint(); };
+    mixerView->onOpenPluginBrowser     = openFilteredPlugins;
+    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
 
     pluginHostView->onPluginChanged    = [this]
     {
@@ -201,7 +215,7 @@ MainComponent::MainComponent()
     syncStatusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (syncStatusLabel);
 
-    shortcutHintLabel.setText ("Space: Play | C: Cycle | I: Insp | E: Edit | X: Mix | Cmd+K: Musical Typing | Cmd+Arrows: Zoom",
+    shortcutHintLabel.setText ("Space: Play | A: Automation | C: Cycle | I: Insp | E: Edit | X: Mix | Cmd+K: Keys | Cmd+Z: Undo",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
     shortcutHintLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.75f));
@@ -260,8 +274,11 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     }
     else if (menuName == "Edit")
     {
-        m.addItem (kEditSplitAtPlayhead, "Split Clip at Playhead");
-        m.addItem (kEditGlueClips,       "Glue Track MIDI Clips");
+        m.addItem (kEditUndo,            "Undo   Cmd+Z",         edit->getUndoManager().canUndo());
+        m.addItem (kEditRedo,            "Redo   Cmd+Shift+Z",   edit->getUndoManager().canRedo());
+        m.addSeparator();
+        m.addItem (kEditSplitAtPlayhead, "Split Clip at Playhead   Cmd+T");
+        m.addItem (kEditGlueClips,       "Glue Track MIDI Clips   Cmd+J");
         m.addSeparator();
         m.addItem (kEditTimeQuantize,    "Time Quantize Notes   Q");
         m.addItem (kEditScaleQuantize,   "Scale Quantize Notes");
@@ -289,6 +306,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",      true, activeBottomPane == BottomPane::Plugins);
         m.addItem (kViewToggleLibrary,       "Show Library   Y",         true, activeBottomPane == BottomPane::Library);
         m.addSeparator();
+        m.addItem (kViewToggleAutomation,    "Show Track Automation   A", true, timelineView->isAutomationVisible());
+        m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead");
         m.addItem (kViewToggleMusicalTyping, "Musical Typing Keyboard   Cmd+K", true, musicalTypingEnabled);
         m.addItem (kViewToggleCatchPlayhead, "Catch Playhead in Editor", true, pianoRollView->isCatchEnabled());
         m.addSeparator();
@@ -334,6 +353,8 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
 
+        case kEditUndo:            edit->getUndoManager().undo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
+        case kEditRedo:            edit->getUndoManager().redo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
         case kEditSplitAtPlayhead: pianoRollView->splitAtPlayhead(); timelineView->repaint(); break;
         case kEditGlueClips:       pianoRollView->glueTrackClips();  timelineView->repaint(); break;
         case kEditTimeQuantize:    pianoRollView->applyTimeQuantize(); break;
@@ -354,6 +375,8 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
         case kViewToggleLibrary:       toggleBottomPane (BottomPane::Library); break;
+        case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
+        case kViewAddMarker:           timelineView->addMarkerAtPlayhead(); break;
         case kViewToggleMusicalTyping: toggleMusicalTyping(); break;
         case kViewToggleCatchPlayhead: pianoRollView->setCatchEnabled (! pianoRollView->isCatchEnabled()); break;
         case kViewZoomInH:             pianoRollView->setHorizontalZoom (pianoRollView->getPixelsPerBeat() * 1.25); break;
@@ -725,6 +748,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (key.getModifiers().isCommandDown())
     {
+        if (c == 'z')
+        {
+            if (key.getModifiers().isShiftDown()) edit->getUndoManager().redo();
+            else                                  edit->getUndoManager().undo();
+            timelineView->repaint();
+            pianoRollView->repaint();
+            inspectorView->refreshFromEdit();
+            return true;
+        }
         if (c == 'k') { toggleMusicalTyping(); return true; }
         if (c == 's') { onSaveAndSync(); return true; }
         if (c == 'n') { addNewTrack(); return true; }
@@ -777,6 +809,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::spaceKey)  { onPlayToggle(); return true; }
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
     if (c == 'r') { onRecordToggle(); return true; }
+    if (c == 'a') { timelineView->toggleAutomation(); menuItemsChanged(); return true; }
     if (c == 'c') { toggleCycle(); return true; }
     if (c == 'k') { toggleClick(); return true; }
     if (c == 'i') { toggleInspector(); return true; }

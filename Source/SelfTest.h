@@ -6,6 +6,8 @@
 #include "TunerCard.h"
 #include "EqWindow.h"
 #include "TrackSends.h"
+#include "ArrangementMarkers.h"
+#include "PluginSlotMenu.h"
 #include "SessionSync.h"
 #include "SampleProject.h"
 #include "TabLogicUIBehaviour.h"
@@ -140,6 +142,11 @@ namespace TabLogicSelfTest
         sends.slots[1].gainDb = -18.5; sends.slots[1].enabled = true;
         TrackSendsState::saveToTrack (*piano, sends);
 
+        // Add an Arrangement Marker at bar 5 (Verse) + Volume Automation point
+        ArrangementMarkers::addMarkerAtBar (*edit, 5);
+        if (auto* vp = piano->getVolumePlugin())
+            vp->volParam->getCurve().addPoint (te::TimePosition::fromSeconds (2.0), 0.72f, 0.0f, &edit->getUndoManager());
+
         auto eqReloaded = RevampEqState::loadFromTrack (*piano);
         r.check (eqReloaded.enabled && std::abs (eqReloaded.bands[0].frequencyHz - 80.0) < 0.01
                  && std::abs (eqReloaded.bands[3].gainDb - (-3.5)) < 0.01
@@ -176,6 +183,14 @@ namespace TabLogicSelfTest
                              && std::abs (static_cast<double> (t0Sends[0].getProperty ("gainDb", -60.0)) - (-12.0)) < 0.01
                              && std::abs (static_cast<double> (t0Sends[1].getProperty ("gainDb", -60.0)) - (-18.5)) < 0.01;
         r.check (sendsOk, "Live Aux Sends (Bus 1/2) exported accurately into project.json");
+
+        auto markersJson = projJson.getProperty ("markers", {});
+        r.check (markersJson.isArray() && markersJson.size() >= 2 && static_cast<int> (markersJson[1].getProperty ("bar", 0)) == 5,
+                 "Live Arrangement Markers exported into project.json",
+                 "count=" + juce::String (markersJson.size()));
+
+        const bool autoOk = (piano->getVolumePlugin() != nullptr && piano->getVolumePlugin()->volParam->getCurve().getNumPoints() >= 1);
+        r.check (autoOk, "Tracktion Volume AutomationCurve point stored cleanly");
 
         // Verify 32-bit float WAV stem & SHA-256 checksum
         auto stemWav  = res1.packageDir.getChildFile ("stems/keyscape_piano.wav");
