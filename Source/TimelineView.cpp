@@ -364,6 +364,94 @@ bool TimelineView::deleteSelectedClip()
     return true;
 }
 
+bool TimelineView::setCycleToSelectedClip()
+{
+    te::Clip* target = selectedClip;
+    if (target == nullptr)
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        if (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size() && ! tracks[selectedTrackIdx]->getClips().isEmpty())
+            target = tracks[selectedTrackIdx]->getClips().getFirst();
+    }
+    if (target == nullptr)
+        return false;
+
+    auto& t = edit.getTransport();
+    t.setLoopRange ({ target->getPosition().getStart(), target->getPosition().getEnd() });
+    t.looping = true;
+    repaint();
+    return true;
+}
+
+TimelineView::CycleHitZone TimelineView::hitTestCycleBar (juce::Point<float> pos, float gridX, float gridW) const
+{
+    const float cycleY = kToolBarH;
+    const float rulerY = kToolBarH + kCycleH;
+    if (pos.x < gridX || pos.y < cycleY || pos.y >= rulerY)
+        return CycleHitZone::None;
+
+    const auto loopRange = edit.getTransport().getLoopRange();
+    if (loopRange.getLength().inSeconds() <= 0.05)
+        return CycleHitZone::Empty;
+
+    const float lx1 = timeToX (loopRange.getStart().inSeconds(), gridX, gridW);
+    const float lx2 = timeToX (loopRange.getEnd().inSeconds(), gridX, gridW);
+    if (pos.x < lx1 - 6.0f || pos.x > lx2 + 6.0f)
+        return CycleHitZone::Empty;
+
+    const float edgeW = juce::jmin (10.0f, juce::jmax (6.0f, (lx2 - lx1) * 0.22f));
+    if (pos.x <= lx1 + edgeW) return CycleHitZone::LeftEdge;
+    if (pos.x >= lx2 - edgeW) return CycleHitZone::RightEdge;
+    return CycleHitZone::Body;
+}
+
+void TimelineView::showCycleContextMenu()
+{
+    auto& transport = edit.getTransport();
+    juce::PopupMenu m;
+    m.addSectionHeader ("CYCLE / LOOP RANGE");
+    m.addItem (1, transport.looping.get() ? "Disable Cycle   C" : "Enable Cycle   C");
+    m.addItem (2, "Set Locators by Selected Region   Cmd+U");
+    m.addSeparator();
+    m.addItem (3, "Loop Bars 1 – 4 (4 Bars)");
+    m.addItem (4, "Loop Bars 1 – 8 (8 Bars)");
+    m.addItem (5, "Double Cycle Length");
+    m.addItem (6, "Halve Cycle Length");
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        auto& tr = safeThis->edit.getTransport();
+        const double secPerBar = 4.0 * (60.0 / safeThis->getBpm());
+        const auto cur = tr.getLoopRange();
+
+        switch (id)
+        {
+            case 1: tr.looping = ! tr.looping; break;
+            case 2: safeThis->setCycleToSelectedClip(); break;
+            case 3: tr.setLoopRange ({ te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (4.0 * secPerBar) }); tr.looping = true; break;
+            case 4: tr.setLoopRange ({ te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (8.0 * secPerBar) }); tr.looping = true; break;
+            case 5:
+            {
+                const double len = juce::jmax (secPerBar, cur.getLength().inSeconds());
+                tr.setLoopRange ({ cur.getStart(), cur.getStart() + te::TimeDuration::fromSeconds (len * 2.0) });
+                tr.looping = true;
+                break;
+            }
+            case 6:
+            {
+                const double len = juce::jmax (secPerBar, cur.getLength().inSeconds() * 0.5);
+                tr.setLoopRange ({ cur.getStart(), cur.getStart() + te::TimeDuration::fromSeconds (len) });
+                tr.looping = true;
+                break;
+            }
+            default: break;
+        }
+        safeThis->repaint();
+    });
+}
+
 //==============================================================================
 // FileDragAndDropTarget
 bool TimelineView::isInterestedInFileDrag (const juce::StringArray& files)
@@ -617,23 +705,45 @@ void TimelineView::paint (juce::Graphics& g)
     g.drawText ("TRACKS (" + juce::String (tracks.size()) + ")", 10, static_cast<int> (rulerY),
                 static_cast<int> (kHeaderW) - 16, static_cast<int> (kRulerH), juce::Justification::centredLeft);
 
-    // Logic Pro Cycle / Loop Bar
+    // Logic Pro Cycle / Loop Bar (18px tall, left/right trim caps + bar-range label!)
     auto& transport = edit.getTransport();
     const auto loopRange = transport.getLoopRange();
     if (loopRange.getLength().inSeconds() > 0.05)
     {
         const float lx1 = timeToX (loopRange.getStart().inSeconds(), gridX, gridW);
         const float lx2 = timeToX (loopRange.getEnd().inSeconds(), gridX, gridW);
-        juce::Rectangle<float> loopRect (lx1, cycleY + 2.0f, juce::jmax (8.0f, lx2 - lx1), kCycleH - 4.0f);
+        juce::Rectangle<float> loopRect (lx1, cycleY + 2.0f, juce::jmax (14.0f, lx2 - lx1), kCycleH - 4.0f);
+        const double secPerBar = 4.0 * secPerBeat;
+        const int b1 = static_cast<int> (std::round (loopRange.getStart().inSeconds() / secPerBar)) + 1;
+        const int b2 = static_cast<int> (std::round (loopRange.getEnd().inSeconds() / secPerBar)) + 1;
+        const int barsLen = juce::jmax (1, b2 - b1);
+
         if (transport.looping)
         {
-            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.88f));
-            g.fillRoundedRectangle (loopRect, 3.0f);
+            juce::ColourGradient cg (TabLogicTheme::kAmberTape.brighter (0.12f), loopRect.getX(), loopRect.getY(),
+                                     TabLogicTheme::kAmberEdge.darker (0.10f),   loopRect.getX(), loopRect.getBottom(), false);
+            g.setGradientFill (cg);
+            g.fillRoundedRectangle (loopRect, 3.5f);
+
+            // Crisp left/right trim edge grabbers
+            g.setColour (TabLogicTheme::kForestBg.withAlpha (0.45f));
+            g.fillRect (loopRect.getX() + 3.0f, loopRect.getY() + 3.0f, 1.5f, loopRect.getHeight() - 6.0f);
+            g.fillRect (loopRect.getRight() - 4.5f, loopRect.getY() + 3.0f, 1.5f, loopRect.getHeight() - 6.0f);
+
+            if (loopRect.getWidth() >= 54.0f)
+            {
+                g.setColour (TabLogicTheme::kForestBg.darker (0.3f));
+                g.setFont (TabLogicTheme::lcdFont (9.0f));
+                g.drawText ("Bars " + juce::String (b1) + "–" + juce::String (b2) + " (" + juce::String (barsLen) + "b)",
+                            loopRect.toNearestInt().reduced (8, 0), juce::Justification::centred, true);
+            }
         }
         else
         {
-            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.28f));
-            g.drawRoundedRectangle (loopRect, 3.0f, 1.0f);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.16f));
+            g.fillRoundedRectangle (loopRect, 3.5f);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.45f));
+            g.drawRoundedRectangle (loopRect, 3.5f, 1.0f);
         }
     }
 
@@ -691,7 +801,12 @@ void TimelineView::paint (juce::Graphics& g)
 
         if (isSel)
         {
-            g.setColour (TabLogicTheme::kMenuActive.withAlpha (0.14f));
+            g.setColour (TabLogicTheme::kMenuActive.withAlpha (0.16f));
+            g.fillRect (gridX, y, gridW, trackHeight - 1.0f);
+        }
+        else if (i % 2 == 1)
+        {
+            g.setColour (TabLogicTheme::kPanelDark.withAlpha (0.26f));
             g.fillRect (gridX, y, gridW, trackHeight - 1.0f);
         }
 
@@ -712,12 +827,35 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (isSel ? TabLogicTheme::kAmberTape : tCol);
         g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, trackHeight - 1.0f);
 
-        g.setColour (TabLogicTheme::kCreamText);
-        g.setFont (TabLogicTheme::uiFont (12.5f, true));
-        g.drawText (juce::String (i + 1) + "  " + track->getName(), 10, static_cast<int> (y) + 5,
-                    static_cast<int> (kHeaderW) - 18, 18, juce::Justification::centredLeft, true);
+        // Crisp Track Type Icon badge (Piano keys for Software/MIDI, Waveform for Audio)
+        const bool isAudioTrack = (track->state.getProperty ("trackKind", "").toString() == "audio");
+        {
+            juce::Rectangle<float> iconR (10.0f, y + 7.0f, 16.0f, 14.0f);
+            g.setColour (TabLogicTheme::kForestBg);
+            g.fillRoundedRectangle (iconR, 3.0f);
+            if (isAudioTrack)
+            {
+                g.setColour (tCol);
+                static const float hs[5] = { 4, 9, 11, 7, 4 };
+                for (int k = 0; k < 5; ++k)
+                    g.fillRect (iconR.getX() + 2.5f + static_cast<float> (k) * 2.5f, iconR.getCentreY() - hs[k] * 0.5f, 1.5f, hs[k]);
+            }
+            else
+            {
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (0.85f));
+                g.fillRoundedRectangle (iconR.reduced (2.0f), 1.5f);
+                g.setColour (TabLogicTheme::kForestBg);
+                g.fillRect (iconR.getX() + 5.0f, iconR.getY() + 2.0f, 2.2f, 6.0f);
+                g.fillRect (iconR.getX() + 9.5f, iconR.getY() + 2.0f, 2.2f, 6.0f);
+            }
+        }
 
-        juce::String instLabel = "Audio / MIDI";
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::uiFont (12.0f, true));
+        g.drawText (juce::String (i + 1) + "  " + track->getName(), 30, static_cast<int> (y) + 5,
+                    static_cast<int> (kHeaderW) - 38, 18, juce::Justification::centredLeft, true);
+
+        juce::String instLabel = isAudioTrack ? "Audio Track" : "Software Inst";
         for (auto* p : track->pluginList)
         {
             if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
@@ -727,9 +865,9 @@ void TimelineView::paint (juce::Graphics& g)
             }
         }
         g.setColour (TabLogicTheme::kMutedCream);
-        g.setFont (TabLogicTheme::uiFont (10.0f, false));
-        g.drawText (instLabel, 10, static_cast<int> (y) + 23,
-                    static_cast<int> (kHeaderW) - 18, 14, juce::Justification::centredLeft, true);
+        g.setFont (TabLogicTheme::uiFont (9.8f, false));
+        g.drawText (instLabel, 30, static_cast<int> (y) + 23,
+                    static_cast<int> (kHeaderW) - 38, 14, juce::Justification::centredLeft, true);
 
         // Mini M / S / R buttons + horizontal volume bar
         const float btnY = y + 41.0f;
@@ -788,17 +926,27 @@ void TimelineView::paint (juce::Graphics& g)
             juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
             const bool isClipSel = (clip == draggedClip || clip == selectedClip);
 
-            g.setColour (tCol.withAlpha (isClipSel ? 0.94f : 0.78f));
+            // Matte-gradient studio Region with subtle top specular highlight
+            if (clip == draggedClip)
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.35f));
+                g.fillRoundedRectangle (r.translated (0.0f, 3.0f), 5.0f);
+            }
+            juce::ColourGradient regGrad (tCol.brighter (0.08f).withAlpha (isClipSel ? 0.96f : 0.84f), r.getX(), r.getY(),
+                                          tCol.darker (0.14f).withAlpha (isClipSel ? 0.94f : 0.80f),   r.getX(), r.getBottom(), false);
+            g.setGradientFill (regGrad);
             g.fillRoundedRectangle (r, 5.0f);
 
             // Title bar strip
             auto titleStrip = r.withHeight (16.0f);
-            g.setColour (tCol.darker (0.45f).withAlpha (0.88f));
+            g.setColour (tCol.darker (0.48f).withAlpha (0.90f));
             g.fillRoundedRectangle (titleStrip, 5.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.drawHorizontalLine (static_cast<int> (r.getY() + 1.0f), r.getX() + 4.0f, r.getRight() - 4.0f);
             g.setColour (TabLogicTheme::kCreamText);
-            g.setFont (TabLogicTheme::uiFont (10.5f, true));
-            const juce::String clipTitle = clip->getName() + (clip->isLooping() ? "  [Loop]" : "");
-            g.drawText (clipTitle, titleStrip.toNearestInt().reduced (5, 0),
+            g.setFont (TabLogicTheme::uiFont (10.2f, true));
+            const juce::String clipTitle = clip->getName() + (clip->isLooping() ? "  ↻" : "");
+            g.drawText (clipTitle, titleStrip.toNearestInt().reduced (6, 0),
                         juce::Justification::centredLeft, true);
 
             auto body = r.withTrimmedTop (17.0f).reduced (2.0f, 2.0f);
@@ -1003,7 +1151,13 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
-    // Header / grid vertical divider
+    // Header / grid vertical divider + soft pro studio drop shadow onto Arrangement grid
+    {
+        juce::ColourGradient shadow (juce::Colours::black.withAlpha (0.32f), kHeaderW, 0.0f,
+                                     juce::Colours::transparentBlack, kHeaderW + 8.0f, 0.0f, false);
+        g.setGradientFill (shadow);
+        g.fillRect (kHeaderW, kToolBarH, 8.0f, bounds.getHeight() - kToolBarH);
+    }
     g.setColour (TabLogicTheme::kWalnutEdge);
     g.drawVerticalLine (static_cast<int> (kHeaderW - 1.0f), kToolBarH, bounds.getHeight());
 
@@ -1045,6 +1199,21 @@ void TimelineView::resized()
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)
 {
+    const float gridX = kHeaderW;
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+
+    const auto cycZone = hitTestCycleBar (e.position, gridX, gridW);
+    if (cycZone == CycleHitZone::LeftEdge || cycZone == CycleHitZone::RightEdge)
+    {
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        return;
+    }
+    if (cycZone == CycleHitZone::Body)
+    {
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
+
     int ti = -1;
     ClipHitZone zone = ClipHitZone::None;
     if (findClipAt (e.position, ti, zone) != nullptr)
@@ -1072,12 +1241,27 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     const float gridX   = kHeaderW;
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
 
-    // 1. Cycle bar click/drag
+    // 1. Cycle bar: right-click presets, drag left/right edge to trim, drag body to slide, drag empty to draw, click to toggle!
     if (e.position.x >= gridX && e.position.y >= cycleY && e.position.y < rulerY)
     {
+        if (e.mods.isPopupMenu())
+        {
+            showCycleContextMenu();
+            return;
+        }
+
+        const auto loopRange = edit.getTransport().getLoopRange();
+        cycleOrigStartSec = loopRange.getStart().inSeconds();
+        cycleOrigEndSec   = loopRange.getEnd().inSeconds();
         const double secPerBar = 4.0 * (60.0 / getBpm());
-        cycleAnchorSec = std::floor (xToTime (e.position.x, gridX, gridW) / secPerBar) * secPerBar;
-        dragMode = DragMode::DrawCycle;
+        const double clickSec = xToTime (e.position.x, gridX, gridW);
+        cycleAnchorSec = std::floor (clickSec / secPerBar) * secPerBar;
+
+        const auto zone = hitTestCycleBar (e.position, gridX, gridW);
+        if (zone == CycleHitZone::LeftEdge)       dragMode = DragMode::TrimCycleLeft;
+        else if (zone == CycleHitZone::RightEdge) dragMode = DragMode::TrimCycleRight;
+        else if (zone == CycleHitZone::Body)      { dragMode = DragMode::MoveCycle; dragClickOffsetSec = clickSec - cycleOrigStartSec; }
+        else                                      dragMode = DragMode::DrawCycle;
         return;
     }
 
@@ -1302,6 +1486,40 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         edit.getTransport().looping = true;
         repaint();
     }
+    else if (dragMode == DragMode::MoveCycle)
+    {
+        cycleHasDragged = true;
+        const double secPerBar = secPerBeat * 4.0;
+        const double len = juce::jmax (secPerBar, cycleOrigEndSec - cycleOrigStartSec);
+        const double rawStart = juce::jmax (0.0, xToTime (e.position.x, gridX, gridW) - dragClickOffsetSec);
+        const double snappedStart = std::round (rawStart / secPerBar) * secPerBar;
+        edit.getTransport().setLoopRange ({ te::TimePosition::fromSeconds (snappedStart),
+                                            te::TimePosition::fromSeconds (snappedStart + len) });
+        edit.getTransport().looping = true;
+        repaint();
+    }
+    else if (dragMode == DragMode::TrimCycleLeft)
+    {
+        cycleHasDragged = true;
+        const double secPerBar = secPerBeat * 4.0;
+        const double snapped = std::round (xToTime (e.position.x, gridX, gridW) / secPerBar) * secPerBar;
+        const double newStart = juce::jlimit (0.0, juce::jmax (0.0, cycleOrigEndSec - secPerBar), snapped);
+        edit.getTransport().setLoopRange ({ te::TimePosition::fromSeconds (newStart),
+                                            te::TimePosition::fromSeconds (cycleOrigEndSec) });
+        edit.getTransport().looping = true;
+        repaint();
+    }
+    else if (dragMode == DragMode::TrimCycleRight)
+    {
+        cycleHasDragged = true;
+        const double secPerBar = secPerBeat * 4.0;
+        const double snapped = std::round (xToTime (e.position.x, gridX, gridW) / secPerBar) * secPerBar;
+        const double newEnd = juce::jmax (cycleOrigStartSec + secPerBar, snapped);
+        edit.getTransport().setLoopRange ({ te::TimePosition::fromSeconds (cycleOrigStartSec),
+                                            te::TimePosition::fromSeconds (newEnd) });
+        edit.getTransport().looping = true;
+        repaint();
+    }
     else if (dragMode == DragMode::HeaderVolume && draggedTrackIdx >= 0)
     {
         auto tracks = TrackSendsState::getMusicalTracks (edit);
@@ -1377,7 +1595,9 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
 
 void TimelineView::mouseUp (const juce::MouseEvent&)
 {
-    if (dragMode == DragMode::DrawCycle && ! cycleHasDragged)
+    if ((dragMode == DragMode::DrawCycle || dragMode == DragMode::MoveCycle
+         || dragMode == DragMode::TrimCycleLeft || dragMode == DragMode::TrimCycleRight)
+        && ! cycleHasDragged)
     {
         auto& t = edit.getTransport();
         if (t.getLoopRange().getLength().inSeconds() < 0.1)

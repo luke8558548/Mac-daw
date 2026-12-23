@@ -5,16 +5,29 @@
 
 namespace
 {
-    void drawMiniEqCurve (juce::Graphics& g, juce::Rectangle<float> area, const RevampEqState& eq)
+    void drawMiniEqCurve (juce::Graphics& g, juce::Rectangle<float> area,
+                          const RevampEqState& eq, te::ExternalPlugin* proQ4)
     {
-        g.setColour (TabLogicTheme::kPanelDark);
+        // Recessed dark studio EQ glass display
+        juce::ColourGradient bg (TabLogicTheme::kForestBg.darker (0.28f), area.getX(), area.getY(),
+                                 TabLogicTheme::kPanelDark, area.getX(), area.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (area, 5.0f);
 
-        g.setColour (TabLogicTheme::kGridSub);
+        // Subtle studio frequency grid lines
+        g.setColour (TabLogicTheme::kGridSub.withAlpha (0.45f));
         g.drawHorizontalLine (static_cast<int> (area.getCentreY()), area.getX() + 3.0f, area.getRight() - 3.0f);
+        for (float f : { 0.25f, 0.5f, 0.75f })
+            g.drawVerticalLine (static_cast<int> (area.getX() + area.getWidth() * f), area.getY() + 3.0f, area.getBottom() - 3.0f);
 
-        juce::Path curve;
+        const bool hasProQ = (proQ4 != nullptr);
+        const bool proQActive = (hasProQ && proQ4->isEnabled());
+
+        juce::Path curve, fill;
         constexpr int steps = 48;
+        const float midY = area.getCentreY();
+        fill.startNewSubPath (area.getX() + 4.0f, midY);
+
         for (int s = 0; s <= steps; ++s)
         {
             const float norm = static_cast<float> (s) / static_cast<float> (steps);
@@ -42,20 +55,31 @@ namespace
 
             db = juce::jlimit (-24.0, 24.0, db);
             const float x = area.getX() + 4.0f + norm * (area.getWidth() - 8.0f);
-            const float y = area.getCentreY() - static_cast<float> (db / 24.0) * (area.getHeight() * 0.42f);
+            const float y = midY - static_cast<float> (db / 24.0) * (area.getHeight() * 0.42f);
             if (s == 0) curve.startNewSubPath (x, y);
             else        curve.lineTo (x, y);
+            fill.lineTo (x, y);
         }
+        fill.lineTo (area.getRight() - 4.0f, midY);
+        fill.closeSubPath();
 
-        g.setColour (eq.enabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.45f));
-        g.strokePath (curve, juce::PathStrokeType (1.8f));
+        const juce::Colour lineCol = proQActive ? TabLogicTheme::kAmberTape
+                                   : (hasProQ   ? TabLogicTheme::kMutedCream.withAlpha (0.4f)
+                                   : (eq.enabled ? juce::Colour (0xff7ac74f) : TabLogicTheme::kMutedCream.withAlpha (0.38f)));
+        g.setColour (lineCol.withAlpha (0.16f));
+        g.fillPath (fill);
+        g.setColour (lineCol);
+        g.strokePath (curve, juce::PathStrokeType (1.7f));
 
-        g.setColour (TabLogicTheme::kMutedCream);
-        g.setFont (TabLogicTheme::uiFont (9.0f, true));
-        g.drawText (eq.enabled ? "EQ  (ON)" : "EQ  (Click)", area.toNearestInt().reduced (6, 2),
-                    juce::Justification::topLeft);
+        // Top-left crisp badge: PRO-Q 4 (Logic-style 1-click EQ!)
+        const juce::String badge = proQActive ? "PRO-Q 4"
+                                 : (hasProQ   ? "PRO-Q 4 (BYP)"
+                                 : (eq.enabled ? "EQ  (ON)" : "EQ • Pro-Q 4"));
+        g.setColour (proQActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream);
+        g.setFont (TabLogicTheme::uiFont (8.8f, true));
+        g.drawText (badge, area.toNearestInt().reduced (6, 2), juce::Justification::topLeft);
 
-        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.setColour (proQActive ? TabLogicTheme::kAmberTape.withAlpha (0.55f) : TabLogicTheme::kWalnutEdge);
         g.drawRoundedRectangle (area.reduced (0.5f), 5.0f, 1.0f);
     }
 
@@ -317,6 +341,11 @@ void InspectorView::openSettingPresetMenu()
     m.addItem (2, "Punchy Lead Vocal (HPF + Presence + Bus 1/2)");
     m.addItem (3, "Wide Lush Synth (Bus 1 Reverb + Bus 3 Chorus)");
     m.addSeparator();
+    m.addSectionHeader ("★ UAD STUDIO CHAINS (1-CLICK)");
+    m.addItem (4, "UAD Vocal Chain (Pro-Q 4 + UADx 1176 + LA-2A)");
+    m.addItem (5, "UAD Analog Strip (Pro-Q 4 + UADx LA-6176)");
+    m.addItem (6, "UAD Mastering Glue (UADx API 2500 + Ampex ATR-102)");
+    m.addSeparator();
     m.addItem (9, "Reset Channel Strip (EQ, Sends, Pan, Vol)");
 
     juce::Component::SafePointer<InspectorView> safeThis (this);
@@ -360,6 +389,32 @@ void InspectorView::applyChannelStripPreset (int presetId)
         eq.bands[5].enabled = true; eq.bands[5].gainDb = 1.5;
         sends.slots[0] = { 0, TrackSendsState::defaultBusName (0), -9.0, true };
         sends.slots[1] = { 2, TrackSendsState::defaultBusName (2), -10.0, true };
+    }
+    else if (presetId == 4 || presetId == 5 || presetId == 6) // 1-Click UAD Studio Chains!
+    {
+        auto loadUad = [&] (const char* needle)
+        {
+            juce::PluginDescription d;
+            if (TabLogicPluginSlots::findPluginByQuery (edit.engine, needle, false, d, true))
+                TabLogicPluginSlots::loadPluginIntoSlot (edit, *t, d, TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr);
+        };
+        if (presetId == 4)
+        {
+            TabLogicPluginSlots::openOrInsertProQ4 (edit, *t, false, nullptr);
+            loadUad ("UADx 1176 FET");
+            loadUad ("UADx LA-2A Tube");
+            sends.slots[0] = { 0, TrackSendsState::defaultBusName (0), -12.0, true };
+        }
+        else if (presetId == 5)
+        {
+            TabLogicPluginSlots::openOrInsertProQ4 (edit, *t, false, nullptr);
+            loadUad ("UADx LA-6176");
+        }
+        else
+        {
+            loadUad ("UADx API 2500");
+            loadUad ("UADx Ampex ATR-102");
+        }
     }
     else if (presetId == 9) // Reset
     {
@@ -489,7 +544,8 @@ void InspectorView::paint (juce::Graphics& g)
     {
         auto* t = getSelectedTrack();
         const auto eq = t != nullptr ? RevampEqState::loadFromTrack (*t) : RevampEqState::makeDefault();
-        drawMiniEqCurve (g, eqThumbBounds.toFloat(), eq);
+        auto* proQ = t != nullptr ? TabLogicPluginSlots::getTrackProQ4 (*t) : nullptr;
+        drawMiniEqCurve (g, eqThumbBounds.toFloat(), eq, proQ);
     }
 
     const int divX = getWidth() / 2 + 12;
@@ -580,7 +636,97 @@ void InspectorView::resized()
 
 void InspectorView::mouseDown (const juce::MouseEvent& e)
 {
-    if (eqThumbBounds.contains (e.getPosition()))
-        if (onOpenEqForTrack)
-            onOpenEqForTrack (selectedTrackIdx);
+    if (! eqThumbBounds.contains (e.getPosition()))
+        return;
+
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+
+    // Option-click EQ thumbnail -> instant Bypass/Enable Pro-Q 4 (exact Logic Pro shortcut!)
+    if (e.mods.isAltDown())
+    {
+        if (auto* pq = TabLogicPluginSlots::getTrackProQ4 (*t))
+        {
+            pq->setEnabled (! pq->isEnabled());
+            refreshFromEdit();
+            if (onMixChanged) onMixChanged();
+        }
+        return;
+    }
+
+    // Right-click EQ thumbnail -> Pro-Q 4 / UAD Pultec / Built-in Revamp EQ options
+    if (e.mods.isPopupMenu())
+    {
+        auto* pq = TabLogicPluginSlots::getTrackProQ4 (*t);
+        juce::PopupMenu m;
+        m.addSectionHeader ("CHANNEL EQ (PRO-Q 4)");
+        m.addItem (1, pq != nullptr ? "Open FabFilter Pro-Q 4" : "Insert & Open FabFilter Pro-Q 4");
+        if (pq != nullptr)
+        {
+            m.addItem (2, pq->isEnabled() ? "Bypass Pro-Q 4" : "Enable Pro-Q 4");
+            m.addItem (3, "Remove Pro-Q 4");
+        }
+        m.addSeparator();
+        m.addItem (4, "Insert UADx Pultec EQ");
+        m.addItem (5, "Open 7-Band Revamp EQ (Tablet Sync)");
+
+        juce::Component::SafePointer<InspectorView> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safeThis] (int id)
+        {
+            if (safeThis == nullptr) return;
+            auto* tr = safeThis->getSelectedTrack();
+            if (tr == nullptr) return;
+            if (id == 1)
+            {
+                TabLogicPluginSlots::openOrInsertProQ4 (safeThis->edit, *tr, true, nullptr);
+                safeThis->refreshFromEdit();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+            }
+            else if (id == 2)
+            {
+                if (auto* p = TabLogicPluginSlots::getTrackProQ4 (*tr))
+                {
+                    p->setEnabled (! p->isEnabled());
+                    safeThis->refreshFromEdit();
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                }
+            }
+            else if (id == 3)
+            {
+                if (auto* p = TabLogicPluginSlots::getTrackProQ4 (*tr))
+                {
+                    p->deleteFromParent();
+                    safeThis->edit.restartPlayback();
+                    safeThis->refreshFromEdit();
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                }
+            }
+            else if (id == 4)
+            {
+                juce::PluginDescription d;
+                if (TabLogicPluginSlots::findPluginByQuery (safeThis->edit.engine, "UADx Pultec", false, d, true))
+                {
+                    TabLogicPluginSlots::loadPluginIntoSlot (safeThis->edit, *tr, d, TabLogicPluginSlots::SlotKind::AudioFx, nullptr, true, nullptr);
+                    safeThis->refreshFromEdit();
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                }
+            }
+            else if (id == 5 && safeThis->onOpenEqForTrack)
+            {
+                safeThis->onOpenEqForTrack (safeThis->selectedTrackIdx);
+            }
+        });
+        return;
+    }
+
+    // Left-click EQ thumbnail -> Logic-style 1-click FabFilter Pro-Q 4! (Fallback to Revamp EQ if not installed)
+    if (TabLogicPluginSlots::openOrInsertProQ4 (edit, *t, true, nullptr) != nullptr)
+    {
+        refreshFromEdit();
+        if (onMixChanged) onMixChanged();
+    }
+    else if (onOpenEqForTrack)
+    {
+        onOpenEqForTrack (selectedTrackIdx);
+    }
 }

@@ -142,11 +142,18 @@ public:
         if (shouldDrawButtonAsDown) col = col.brighter (0.14f);
         else if (shouldDrawButtonAsHighlighted) col = col.brighter (0.07f);
 
-        g.setColour (col);
+        juce::ColourGradient grad (col.brighter (0.08f), bounds.getX(), bounds.getY(),
+                                   col.darker (0.09f),   bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (grad);
         g.fillRoundedRectangle (bounds, 5.0f);
-        g.setColour (button.getToggleState() ? TabLogicTheme::kAmberTape.withAlpha (0.65f)
-                                             : TabLogicTheme::kCreamText.withAlpha (0.14f));
-        g.drawRoundedRectangle (bounds, 5.0f, 1.0f);
+
+        // Subtle studio top bevel highlight
+        g.setColour (juce::Colours::white.withAlpha (shouldDrawButtonAsDown ? 0.03f : 0.08f));
+        g.drawHorizontalLine (static_cast<int> (bounds.getY() + 1.0f), bounds.getX() + 3.0f, bounds.getRight() - 3.0f);
+
+        g.setColour (button.getToggleState() ? TabLogicTheme::kAmberTape.withAlpha (0.72f)
+                                             : TabLogicTheme::kCreamText.withAlpha (0.16f));
+        g.drawRoundedRectangle (bounds, 5.0f, 0.9f);
     }
 
     void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -156,45 +163,74 @@ public:
         if (style == juce::Slider::LinearVertical)
         {
             const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
-            const float trackW = 4.0f;
-            const float topY = static_cast<float> (y) + 8.0f;
-            const float botY = static_cast<float> (y + height) - 8.0f;
-            const float trackH = juce::jmax (8.0f, botY - topY);
+            const float trackW = 5.0f;
+            const float topY = static_cast<float> (y) + 10.0f;
+            const float botY = static_cast<float> (y + height) - 10.0f;
+            const float trackH = juce::jmax (10.0f, botY - topY);
 
-            // Subtle console scale ticks on both sides
-            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.20f));
-            for (int t = 0; t <= 6; ++t)
+            // Recessed dark console fader well behind the track
+            juce::Rectangle<float> well (static_cast<float> (x) + 2.0f, topY - 4.0f,
+                                         static_cast<float> (width) - 4.0f, trackH + 8.0f);
+            g.setColour (TabLogicTheme::kForestBg.darker (0.32f));
+            g.fillRoundedRectangle (well, 4.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.drawRoundedRectangle (well, 4.0f, 0.8f);
+
+            // Calibrated console dB scale ticks (highlighted 0 dB unity notch!)
+            const double unityProp = slider.valueToProportionOfLength (0.0);
+            const float unityY = botY - static_cast<float> (unityProp) * trackH;
+            static const double kDbTicks[7] = { 6.0, 0.0, -6.0, -12.0, -24.0, -36.0, -48.0 };
+            for (double db : kDbTicks)
             {
-                const float ty = topY + (static_cast<float> (t) / 6.0f) * trackH;
-                const float len = (t == 1) ? 7.0f : 4.0f; // highlight ~0 dB area
-                g.drawHorizontalLine (static_cast<int> (ty), cx - trackW - len, cx - trackW - 1.0f);
-                g.drawHorizontalLine (static_cast<int> (ty), cx + trackW + 1.0f, cx + trackW + len);
+                const float prop = static_cast<float> (slider.valueToProportionOfLength (db));
+                const float ty = botY - prop * trackH;
+                const bool isUnity = (std::abs (db) < 0.01);
+                const float tickLen = isUnity ? 9.0f : 5.0f;
+                g.setColour (isUnity ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
+                                     : TabLogicTheme::kCreamText.withAlpha (0.24f));
+                g.drawHorizontalLine (static_cast<int> (ty), cx - trackW - tickLen, cx - trackW - 1.5f);
+                g.drawHorizontalLine (static_cast<int> (ty), cx + trackW + 1.5f, cx + trackW + tickLen);
             }
+            juce::ignoreUnused (unityY);
 
             // Recessed fader slot
-            g.setColour (TabLogicTheme::kForestBg.darker (0.35f));
+            g.setColour (juce::Colour (0xff0a0d0b));
             g.fillRoundedRectangle (cx - trackW * 0.5f, topY, trackW, trackH, 2.0f);
 
-            // Active amber fill below thumb
+            // Active amber/emerald glow below thumb
             const float clampedPos = juce::jlimit (topY, botY, sliderPos);
-            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.68f));
-            g.fillRoundedRectangle (cx - trackW * 0.5f, clampedPos, trackW, botY - clampedPos, 2.0f);
+            juce::ColourGradient fillGrad (TabLogicTheme::kAmberTape.withAlpha (0.85f), cx, clampedPos,
+                                           TabLogicTheme::kForestAccent.withAlpha (0.55f), cx, botY, false);
+            g.setGradientFill (fillGrad);
+            g.fillRoundedRectangle (cx - trackW * 0.5f + 0.8f, clampedPos, trackW - 1.6f, botY - clampedPos, 1.5f);
 
-            // Logic-style machined fader cap
-            const float capW = juce::jmin (26.0f, static_cast<float> (width) - 4.0f);
-            const float capH = 18.0f;
+            // Sculpted 3D Logic Pro machined fader cap with cast shadow & concave center grip
+            const float capW = juce::jmin (28.0f, static_cast<float> (width) - 6.0f);
+            const float capH = 22.0f;
             juce::Rectangle<float> cap (cx - capW * 0.5f, clampedPos - capH * 0.5f, capW, capH);
 
-            juce::ColourGradient capGrad (TabLogicTheme::kHeaderBg.brighter (0.22f), cap.getX(), cap.getY(),
-                                          TabLogicTheme::kPanelDark, cap.getX(), cap.getBottom(), false);
+            // Cast drop shadow on the well
+            g.setColour (juce::Colours::black.withAlpha (0.48f));
+            g.fillRoundedRectangle (cap.translated (0.0f, 2.5f), 3.5f);
+
+            // Machined metallic-walnut gradient (top slope -> concave dark middle -> bottom slope)
+            juce::ColourGradient capGrad (TabLogicTheme::kHeaderBg.brighter (0.34f), cap.getX(), cap.getY(),
+                                          TabLogicTheme::kPanelDark.darker (0.15f), cap.getX(), cap.getBottom(), false);
+            capGrad.addColour (0.32, TabLogicTheme::kPanelBg);
+            capGrad.addColour (0.50, TabLogicTheme::kForestBg.brighter (0.04f));
+            capGrad.addColour (0.68, TabLogicTheme::kHeaderBg.brighter (0.16f));
             g.setGradientFill (capGrad);
             g.fillRoundedRectangle (cap, 3.0f);
-            g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.75f));
-            g.drawRoundedRectangle (cap, 3.0f, 1.0f);
 
-            // Crisp cream center grip line
+            // Top specular highlight + outer edge
+            g.setColour (juce::Colours::white.withAlpha (0.20f));
+            g.drawHorizontalLine (static_cast<int> (cap.getY() + 1.0f), cap.getX() + 2.0f, cap.getRight() - 2.0f);
+            g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.72f));
+            g.drawRoundedRectangle (cap, 3.0f, 0.9f);
+
+            // Crisp glowing amber/cream center hairline
             g.setColour (TabLogicTheme::kCreamText);
-            g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.75f, cap.getWidth() - 6.0f, 1.5f);
+            g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.8f, cap.getWidth() - 6.0f, 1.6f);
             return;
         }
 

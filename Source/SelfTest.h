@@ -620,6 +620,21 @@ namespace TabLogicSelfTest
                              juce::String (extraPassed) + "/" + juce::String (extraTested) + " passed"
                              + (extraSummary.isNotEmpty() ? (" — " + extraSummary) : ""));
 
+                // Verify Logic-style 1-click Pro-Q 4 Channel EQ helper (idempotent insert & reuse!)
+                {
+                    auto eqEdit = te::createEmptyEdit (engine, testRoot.getChildFile ("proq4_eq.tracktionedit"));
+                    eqEdit->ensureNumberOfAudioTracks (1);
+                    auto* eqTr = te::getAudioTracks (*eqEdit).getFirst();
+                    auto* pq1 = TabLogicPluginSlots::openOrInsertProQ4 (*eqEdit, *eqTr, false, nullptr);
+                    auto* pq2 = TabLogicPluginSlots::openOrInsertProQ4 (*eqEdit, *eqTr, false, nullptr);
+                    r.check (pq1 != nullptr && pq1 == pq2 && TabLogicPluginSlots::getTrackProQ4 (*eqTr) == pq1,
+                             "Logic-style 1-click Pro-Q 4 EQ inserts once & reopens idempotently");
+                    if (pq1 != nullptr) pq1->deleteFromParent();
+                    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                        mm->runDispatchLoopUntil (30);
+                    eqEdit.reset();
+                }
+
                 for (int i = tr->pluginList.size(); --i >= 0;)
                     if (dynamic_cast<te::ExternalPlugin*> (tr->pluginList[i]) != nullptr)
                         tr->pluginList[i]->deleteFromParent();
@@ -734,6 +749,25 @@ namespace TabLogicSelfTest
             r.check (imported && bins == 256 && fadeAndLoopOk,
                      "Timeline Audio WAV import, 256-bin waveform cache, Fades, Loop & Duplicate verified",
                      "imported=" + juce::String (imported ? "yes" : "no") + ", bins=" + juce::String (bins));
+
+            // Verify Cmd+U Set Cycle to Selected Clip & NewTrackFactory (3 Audio + 2 Software tracks)
+            const bool cycOk = tl.setCycleToSelectedClip() && edit->getTransport().looping.get();
+            r.check (cycOk, "Timeline Cmd+U Set Cycle to Selected Region enables loop cleanly");
+
+            NewTrackSpec audioSpec;
+            audioSpec.kind = NewTrackSpec::Kind::Audio;
+            audioSpec.count = 3;
+            audioSpec.namePrefix = "Vocal";
+            audioSpec.enableInputMonitoring = true;
+            const int beforeTrackCount = TrackSendsState::getMusicalTracks (*edit).size();
+            const int firstNew = TabLogicTrackFactory::createTracks (*edit, audioSpec);
+            const auto afterTracks = TrackSendsState::getMusicalTracks (*edit);
+            const bool multiCreateOk = (afterTracks.size() == beforeTrackCount + 3
+                                        && firstNew == beforeTrackCount
+                                        && afterTracks[firstNew]->state.getProperty ("trackKind").toString() == "audio");
+            r.check (multiCreateOk,
+                     "NewTrackFactory creates multiple Audio/Software tracks cleanly before Aux Buses",
+                     "before=" + juce::String (beforeTrackCount) + ", after=" + juce::String (afterTracks.size()));
 
             // SmartControlsView verification (8 Channel Strip macros + live EQ update)
             SmartControlsView sc (*edit);

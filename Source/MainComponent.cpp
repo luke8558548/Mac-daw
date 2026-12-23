@@ -160,12 +160,12 @@ MainComponent::MainComponent()
 
     inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
     inspectorView->onOpenPluginBrowser = openFilteredPlugins;
-    inspectorView->onAddTrack          = [this] { addNewTrack(); };
+    inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
     inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
-    timelineView->onAddTrack           = [this] { addNewTrack(); };
+    timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); };
 
     smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
@@ -208,24 +208,23 @@ MainComponent::MainComponent()
     dockHideBtn.onClick = [this] { setBottomPane (BottomPane::None); };
     addAndMakeVisible (dockHideBtn);
 
-    // Decluttered Top Control Bar pane toggles (Plugins & Library live in Menu Bar + shortcuts!)
-    inspToggleBtn.onClick = [this] { toggleInspector(); };
-    editToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::PianoRoll); };
-    mixToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::Mixer); };
-    playToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::Play); };
+    // Flagship Vector Control Bar toggles (segmented Logic Pro tray!)
+    inspToggleBtn.onClick  = [this] { toggleInspector(); };
+    editToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::PianoRoll); };
+    smartToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::SmartControls); };
+    mixToggleBtn.onClick   = [this] { toggleBottomPane (BottomPane::Mixer); };
+    playToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::Play); };
 
-    for (auto* b : { &inspToggleBtn, &editToggleBtn, &mixToggleBtn, &playToggleBtn })
+    for (auto* b : { &inspToggleBtn, &editToggleBtn, &smartToggleBtn, &mixToggleBtn, &playToggleBtn })
         addAndMakeVisible (*b);
 
-    // Clean Center Transport
+    // Hardware Vector Transport
     rewindBtn.onClick = [this] { onRewindToStart(); };
     addAndMakeVisible (rewindBtn);
 
-    playBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlayBtnTop);
     playBtn.onClick = [this] { onPlayToggle(); };
     addAndMakeVisible (playBtn);
 
-    recBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kRecordRed.darker (0.25f));
     recBtn.onClick = [this] { onRecordToggle(); };
     addAndMakeVisible (recBtn);
 
@@ -446,7 +445,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
 
     switch (id)
     {
-        case kFileNewTrack:       addNewTrack(); break;
+        case kFileNewTrack:       showNewTrackDialog(); break;
         case kFileImportMedia:    onImportMediaFile(); break;
         case kFileBounceWav:      onBounceMixToWav(); break;
         case kFileSaveSync:       onSaveAndSync(); break;
@@ -466,7 +465,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kEditTransposeUp:      pianoRollView->transposeSelection (12); break;
         case kEditTransposeDown:    pianoRollView->transposeSelection (-12); break;
 
-        case kTrackNew:           addNewTrack(); break;
+        case kTrackNew:           showNewTrackDialog(); break;
         case kTrackToggleMute:    if (curTrack) { curTrack->setMute (! curTrack->isMuted (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackToggleSolo:    if (curTrack) { curTrack->setSolo (! curTrack->isSolo (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackLoopClip:      timelineView->toggleSelectedClipLoop(); break;
@@ -751,17 +750,42 @@ void MainComponent::selectTrack (int trackIdx)
 
 void MainComponent::addNewTrack()
 {
-    auto musical = TrackSendsState::getMusicalTracks (*edit);
-    const int newIdx = musical.size();
-    te::TrackInsertPoint tip (nullptr, musical.isEmpty() ? nullptr : musical.getLast());
-    if (auto created = edit->insertNewAudioTrack (tip, nullptr))
-        created->setName ("Track " + juce::String (newIdx + 1));
-
+    NewTrackSpec spec;
+    spec.kind = NewTrackSpec::Kind::SoftwareInstrument;
+    spec.count = 1;
+    const int firstNew = TabLogicTrackFactory::createTracks (*edit, spec);
     mixerView->rebuildStrips();
-    selectTrack (newIdx);
+    selectTrack (firstNew);
     timelineView->repaint();
-    syncStatusLabel.setText ("Added Track " + juce::String (newIdx + 1) + " (" + juce::String (newIdx + 1) + " tracks total).",
-                             juce::dontSendNotification);
+    syncStatusLabel.setText ("Added Track " + juce::String (firstNew + 1) + ".", juce::dontSendNotification);
+}
+
+void MainComponent::showNewTrackDialog()
+{
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    auto* sheet = new NewTrackSheet (*edit, [safeThis] (const NewTrackSpec& spec)
+    {
+        if (safeThis == nullptr) return;
+        const int firstNew = TabLogicTrackFactory::createTracks (*safeThis->edit, spec);
+        safeThis->mixerView->rebuildStrips();
+        safeThis->selectTrack (firstNew);
+        safeThis->timelineView->repaint();
+        safeThis->inspectorView->refreshFromEdit();
+        const juce::String kindTxt = (spec.kind == NewTrackSpec::Kind::SoftwareInstrument) ? "Software Instrument" : "Audio";
+        safeThis->syncStatusLabel.setText ("Created " + juce::String (spec.count) + " " + kindTxt
+                                           + (spec.count == 1 ? " track" : " tracks")
+                                           + (spec.autoLoadProQ4 ? " (with Pro-Q 4)." : "."),
+                                           juce::dontSendNotification);
+    });
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.content.setOwned (sheet);
+    opts.dialogTitle = "New Tracks — TabLogicDAW";
+    opts.dialogBackgroundColour = TabLogicTheme::kPanelBg;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+    opts.launchAsync();
 }
 
 void MainComponent::toggleInspector()
@@ -910,21 +934,19 @@ bool MainComponent::captureRecentMidiNotes()
 
 void MainComponent::updateToolbarStates()
 {
-    auto mark = [] (juce::TextButton& b, bool active, juce::Colour onCol = TabLogicTheme::kMenuActive)
-    {
-        b.setColour (juce::TextButton::buttonColourId, active ? onCol : TabLogicTheme::kPanelBg);
-    };
-
-    mark (inspToggleBtn, showInspector);
-    mark (editToggleBtn, activeBottomPane == BottomPane::PianoRoll);
-    mark (mixToggleBtn,  activeBottomPane == BottomPane::Mixer);
-    mark (playToggleBtn, activeBottomPane == BottomPane::Play, TabLogicTheme::kPlaySurfaceBdr);
+    inspToggleBtn.setToggleState  (showInspector, juce::dontSendNotification);
+    editToggleBtn.setToggleState  (activeBottomPane == BottomPane::PianoRoll, juce::dontSendNotification);
+    smartToggleBtn.setToggleState (activeBottomPane == BottomPane::SmartControls, juce::dontSendNotification);
+    mixToggleBtn.setToggleState   (activeBottomPane == BottomPane::Mixer, juce::dontSendNotification);
+    playToggleBtn.setToggleState  (activeBottomPane == BottomPane::Play, juce::dontSendNotification);
 
     auto& transport = edit->getTransport();
-    playBtn.setButtonText (transport.isPlaying() ? "Stop" : "Play");
-    recBtn.setButtonText (transport.isRecording() ? "Stop Rec" : "Rec");
-    mark (cycleBtn, transport.looping.get(), TabLogicTheme::kAmberTape.darker (0.22f));
-    mark (clickBtn, edit->clickTrackEnabled.get(), TabLogicTheme::kForestAccent);
+    playBtn.isPlayingState = transport.isPlaying();
+    playBtn.setToggleState  (transport.isPlaying(), juce::dontSendNotification);
+    playBtn.repaint();
+    recBtn.setToggleState   (transport.isRecording(), juce::dontSendNotification);
+    cycleBtn.setToggleState (transport.looping.get(), juce::dontSendNotification);
+    clickBtn.setToggleState (edit->clickTrackEnabled.get(), juce::dontSendNotification);
 }
 
 void MainComponent::onRewindToStart()
@@ -1058,23 +1080,23 @@ void MainComponent::onBounceMixToWav()
 
 juce::Rectangle<int> MainComponent::getLcdPosBounds() const
 {
-    auto inner = lcdBounds.reduced (8, 3);
-    return inner.withWidth (inner.getWidth() / 2);
+    auto inner = lcdBounds.reduced (6, 2);
+    return inner.withWidth (static_cast<int> (static_cast<float> (inner.getWidth()) * 0.40f));
 }
 
 juce::Rectangle<int> MainComponent::getLcdBpmBounds() const
 {
-    auto inner = lcdBounds.reduced (8, 3);
-    auto right = inner.removeFromRight (inner.getWidth() / 2);
-    return right.removeFromTop (18);
+    auto inner = lcdBounds.reduced (6, 2);
+    const int leftW = static_cast<int> (static_cast<float> (inner.getWidth()) * 0.40f);
+    const int midW  = static_cast<int> (static_cast<float> (inner.getWidth()) * 0.30f);
+    return { inner.getX() + leftW, inner.getY(), midW, inner.getHeight() };
 }
 
 juce::Rectangle<int> MainComponent::getLcdKeyBounds() const
 {
-    auto inner = lcdBounds.reduced (8, 3);
-    auto right = inner.removeFromRight (inner.getWidth() / 2);
-    right.removeFromTop (18);
-    return right;
+    auto inner = lcdBounds.reduced (6, 2);
+    const int leftMid = static_cast<int> (static_cast<float> (inner.getWidth()) * 0.70f);
+    return { inner.getX() + leftMid, inner.getY(), inner.getWidth() - leftMid, inner.getHeight() };
 }
 
 void MainComponent::showInlineBpmEditor()
@@ -1145,6 +1167,23 @@ void MainComponent::mouseDown (const juce::MouseEvent& e)
 {
     lcdDragMode = LcdDragMode::None;
     lcdDragMoved = false;
+
+    // Logic Pro Bottom Dock Tab Strip clicks!
+    if (activeBottomPane != BottomPane::None && dockHeaderBounds.contains (e.getPosition()))
+    {
+        static const BottomPane kTabPanes[6] = {
+            BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
+            BottomPane::Play, BottomPane::Plugins, BottomPane::Library
+        };
+        for (int i = 0; i < 6; ++i)
+        {
+            if (dockTabRects[static_cast<size_t> (i)].contains (e.getPosition()))
+            {
+                setBottomPane (kTabPanes[i]);
+                return;
+            }
+        }
+    }
 
     if (getLcdBpmBounds().contains (e.getPosition()))
     {
@@ -1248,7 +1287,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (c == 'k') { toggleMusicalTyping(); return true; }
         if (c == 's') { onSaveAndSync(); return true; }
         if (c == 'b') { onBounceMixToWav(); return true; }
-        if (c == 'n') { addNewTrack(); return true; }
+        if (c == 'n') { showNewTrackDialog(); return true; }
+        if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
         if (c == 'g') { pluginHostView->openActivePluginGUI(); return true; }
         if (c == 't') { pianoRollView->splitAtPlayhead(); timelineView->repaint(); return true; }
@@ -1345,22 +1385,50 @@ void MainComponent::paint (juce::Graphics& g)
 {
     g.fillAll (TabLogicTheme::kForestBg);
 
-    // Sleek, uncluttered Logic Pro Control Bar
+    // Anodized Studio Hardware Control Bar (subtle vertical gradient + top specular + bottom drop shadow)
     auto header = getLocalBounds().removeFromTop (56);
-    g.setColour (TabLogicTheme::kHeaderBg);
-    g.fillRect (header);
-    TabLogicTheme::drawTapeThread (g, 0.0f, static_cast<float> (header.getBottom() - 2), static_cast<float> (header.getWidth()));
+    {
+        juce::ColourGradient hdrGrad (TabLogicTheme::kHeaderBg.brighter (0.06f), 0.0f, 0.0f,
+                                      TabLogicTheme::kPanelDark, 0.0f, static_cast<float> (header.getBottom()), false);
+        g.setGradientFill (hdrGrad);
+        g.fillRect (header);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (0, 0.0f, static_cast<float> (header.getWidth()));
+        TabLogicTheme::drawTapeThread (g, 0.0f, static_cast<float> (header.getBottom() - 2), static_cast<float> (header.getWidth()));
 
-    // Recessed Logic Pro Central LCD Display
+        // Soft cast shadow below Control Bar
+        juce::ColourGradient sh (juce::Colours::black.withAlpha (0.28f), 0.0f, static_cast<float> (header.getBottom()),
+                                 juce::Colours::transparentBlack, 0.0f, static_cast<float> (header.getBottom() + 6), false);
+        g.setGradientFill (sh);
+        g.fillRect (0, header.getBottom(), header.getWidth(), 6);
+    }
+
+    // Recessed Segmented Trays behind Left View & Center Transport clusters
+    auto drawTray = [&g] (juce::Rectangle<int> tray)
+    {
+        if (tray.isEmpty()) return;
+        g.setColour (TabLogicTheme::kForestBg.darker (0.25f));
+        g.fillRoundedRectangle (tray.toFloat(), 6.5f);
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.drawRoundedRectangle (tray.toFloat().reduced (0.5f), 6.5f, 0.9f);
+    };
+    drawTray (leftTrayBounds);
+    drawTray (transportTrayBounds);
+
+    // 3-Zone Studio Hardware LCD Module (BAR • BEAT | TEMPO | KEY • SIG)
     if (! lcdBounds.isEmpty())
     {
         auto lb = lcdBounds.toFloat();
-        g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
-        g.fillRoundedRectangle (lb, 6.0f);
-        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge);
-        g.drawRoundedRectangle (lb.reduced (0.5f), 6.0f, musicalTypingEnabled ? 1.4f : 1.0f);
+        juce::ColourGradient lcdGrad (juce::Colour (0xff0e1310), lb.getX(), lb.getY(),
+                                      juce::Colour (0xff161e19), lb.getX(), lb.getBottom(), false);
+        g.setGradientFill (lcdGrad);
+        g.fillRoundedRectangle (lb, 6.5f);
 
-        const double bpm = juce::jmax (20.0, edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+        // Recessed bezel + subtle inner highlight
+        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge.brighter (0.12f));
+        g.drawRoundedRectangle (lb.reduced (0.5f), 6.5f, musicalTypingEnabled ? 1.5f : 1.0f);
+
+        const double bpm = getBpm();
         const double posSec = juce::jmax (0.0, edit->getTransport().getPosition().inSeconds());
         const double totalBeats = posSec * (bpm / 60.0);
         const int bar  = static_cast<int> (std::floor (totalBeats / 4.0)) + 1;
@@ -1376,79 +1444,133 @@ void MainComponent::paint (juce::Graphics& g)
         const juce::String timeStr = juce::String (mins).paddedLeft ('0', 2) + ":"
                                    + juce::String (secs, 1).paddedLeft ('0', 4);
 
-        auto leftHalf = lcdBounds.reduced (10, 3);
-        auto rightHalf = leftHalf.removeFromRight (leftHalf.getWidth() / 2);
+        auto posZone = getLcdPosBounds();
+        auto bpmZone = getLcdBpmBounds();
+        auto keyZone = getLcdKeyBounds();
 
+        // Crisp hairline dividers between the 3 LCD compartments
+        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.12f));
+        g.drawVerticalLine (bpmZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
+        g.drawVerticalLine (keyZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
+
+        // Zone 1: BAR • BEAT + Time
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+        g.setFont (TabLogicTheme::uiFont (7.2f, true));
+        g.drawText ("BAR • BEAT", posZone.withHeight (10).reduced (4, 0), juce::Justification::centredLeft);
         g.setColour (TabLogicTheme::kLcdText);
-        g.setFont (TabLogicTheme::lcdFont (15.0f));
-        g.drawText (barStr, leftHalf.removeFromTop (18), juce::Justification::centredLeft);
-        g.setColour (TabLogicTheme::kMutedCream);
-        g.setFont (TabLogicTheme::lcdFont (10.0f));
-        g.drawText (timeStr, leftHalf, juce::Justification::centredLeft);
+        g.setFont (TabLogicTheme::lcdFont (13.5f));
+        g.drawText (barStr, posZone.withTrimmedTop (8).withHeight (17).reduced (4, 0), juce::Justification::centredLeft);
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.85f));
+        g.setFont (TabLogicTheme::lcdFont (8.8f));
+        g.drawText (timeStr, posZone.withTrimmedTop (24).reduced (4, 0), juce::Justification::centredLeft);
 
+        // Zone 2: TEMPO (drag / scroll / double-click!)
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+        g.setFont (TabLogicTheme::uiFont (7.2f, true));
+        g.drawText ("TEMPO ↕", bpmZone.withHeight (10), juce::Justification::centred);
         g.setColour (TabLogicTheme::kAmberCenter);
-        g.setFont (TabLogicTheme::lcdFont (13.0f));
-        g.drawText (juce::String (bpm, 1) + " BPM ↕", rightHalf.removeFromTop (18), juce::Justification::centredRight);
-        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream);
-        g.setFont (TabLogicTheme::lcdFont (10.0f));
-        g.drawText (musicalTypingEnabled ? ("KEYS C" + juce::String (musicalTypingOctave)) : ("4/4  |  " + currentMusicalKey),
-                    rightHalf, juce::Justification::centredRight);
+        g.setFont (TabLogicTheme::lcdFont (14.0f));
+        g.drawText (juce::String (bpm, 1), bpmZone.withTrimmedTop (9).withHeight (18), juce::Justification::centred);
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.75f));
+        g.setFont (TabLogicTheme::uiFont (7.8f, true));
+        g.drawText ("BPM", bpmZone.withTrimmedTop (25), juce::Justification::centred);
+
+        // Zone 3: KEY • SIG (clickable!)
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+        g.setFont (TabLogicTheme::uiFont (7.2f, true));
+        g.drawText (musicalTypingEnabled ? "TYPING" : "KEY • SIG", keyZone.withHeight (10), juce::Justification::centred);
+        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
+        g.setFont (TabLogicTheme::lcdFont (11.5f));
+        g.drawText (musicalTypingEnabled ? ("C" + juce::String (musicalTypingOctave)) : "4/4",
+                    keyZone.withTrimmedTop (9).withHeight (15), juce::Justification::centred);
+        g.setColour (TabLogicTheme::kAmberCenter.withAlpha (0.9f));
+        g.setFont (TabLogicTheme::uiFont (8.8f, true));
+        g.drawText (musicalTypingEnabled ? "Cmd+K" : currentMusicalKey,
+                    keyZone.withTrimmedTop (23), juce::Justification::centred, true);
     }
 
+    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | Play | Plugins | Library)
     if (activeBottomPane != BottomPane::None && ! dockHeaderBounds.isEmpty())
     {
+        auto db = dockHeaderBounds.toFloat();
         g.setColour (TabLogicTheme::kPanelDark);
-        g.fillRoundedRectangle (dockHeaderBounds.toFloat(), 5.0f);
+        g.fillRoundedRectangle (db, 5.0f);
         g.setColour (TabLogicTheme::kWalnutEdge);
-        g.drawRoundedRectangle (dockHeaderBounds.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
+
+        static const char* kTabLabels[6] = { "Piano Roll", "Smart Controls", "Mixer", "Play", "Plugins", "Library" };
+        static const BottomPane kTabPanes[6] = {
+            BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
+            BottomPane::Play, BottomPane::Plugins, BottomPane::Library
+        };
+
+        for (int i = 0; i < 6; ++i)
+        {
+            const auto& r = dockTabRects[static_cast<size_t> (i)];
+            const bool isAct = (activeBottomPane == kTabPanes[i]);
+            if (isAct)
+            {
+                g.setColour (TabLogicTheme::kHeaderBg);
+                g.fillRoundedRectangle (r.toFloat().reduced (1.0f, 2.0f), 4.0f);
+                g.setColour (TabLogicTheme::kAmberTape);
+                g.fillRect (static_cast<float> (r.getX() + 6), static_cast<float> (r.getBottom() - 2),
+                            static_cast<float> (r.getWidth() - 12), 2.0f);
+            }
+            g.setColour (isAct ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.78f));
+            g.setFont (TabLogicTheme::uiFont (10.5f, isAct));
+            g.drawText (kTabLabels[i], r, juce::Justification::centred);
+        }
     }
 }
 
 void MainComponent::resized()
 {
     auto area = getLocalBounds();
-    auto header = area.removeFromTop (56).reduced (12, 9);
+    auto header = area.removeFromTop (56).reduced (12, 8);
     const bool compact = getWidth() < 1180;
 
-    // 1. Minimal left pane toggles (Plugins via channel strips/Ctrl+Cmd+P, Library via Y/View menu)
-    const int pW = compact ? 46 : 54;
-    for (auto* b : { &inspToggleBtn, &editToggleBtn, &mixToggleBtn, &playToggleBtn })
+    // 1. Left Segmented Vector View Tray
+    const int iconW = compact ? 32 : 36;
+    const int leftTrayW = 5 * iconW + 4 * 3 + 8;
+    leftTrayBounds = header.removeFromLeft (leftTrayW);
+    auto lt = leftTrayBounds.reduced (4, 3);
+    for (auto* b : { &inspToggleBtn, &editToggleBtn, &smartToggleBtn, &mixToggleBtn, &playToggleBtn })
     {
-        b->setBounds (header.removeFromLeft (pW));
-        header.removeFromLeft (4);
+        b->setBounds (lt.removeFromLeft (iconW));
+        lt.removeFromLeft (3);
     }
 
-    // 2. Right clean utilities (Tuner + compact Sync)
-    saveSyncBtn.setBounds (header.removeFromRight (compact ? 64 : 74));
+    // 2. Right clean utilities (Tuner + Sync)
+    saveSyncBtn.setBounds (header.removeFromRight (compact ? 60 : 68).reduced (0, 3));
     header.removeFromRight (8);
-    tunerCard.setBounds (header.removeFromRight (compact ? 126 : 152).withHeight (36));
+    tunerCard.setBounds (header.removeFromRight (compact ? 128 : 154).withHeight (38));
     header.removeFromRight (12);
 
-    // 3. Center Transport + wide recessed Logic Pro LCD
-    header.removeFromLeft (10);
-    rewindBtn.setBounds (header.removeFromLeft (32));
-    header.removeFromLeft (4);
-    playBtn.setBounds (header.removeFromLeft (compact ? 48 : 56));
-    header.removeFromLeft (4);
-    recBtn.setBounds (header.removeFromLeft (compact ? 48 : 56));
-    header.removeFromLeft (4);
-    cycleBtn.setBounds (header.removeFromLeft (compact ? 48 : 54));
-    header.removeFromLeft (4);
-    clickBtn.setBounds (header.removeFromLeft (compact ? 46 : 52));
+    // 3. Center Hardware Transport Tray + 3-Zone Studio LCD
+    header.removeFromLeft (12);
+    const int trW = compact ? 34 : 38;
+    const int transTrayW = 5 * trW + 4 * 3 + 8;
+    transportTrayBounds = header.removeFromLeft (transTrayW);
+    auto tt = transportTrayBounds.reduced (4, 3);
+    for (auto* b : { &rewindBtn, &playBtn, &recBtn, &cycleBtn, &clickBtn })
+    {
+        b->setBounds (tt.removeFromLeft (trW));
+        tt.removeFromLeft (3);
+    }
     header.removeFromLeft (12);
 
-    lcdBounds = header.withSizeKeepingCentre (juce::jlimit (170, 300, header.getWidth()), 38);
+    lcdBounds = header.withSizeKeepingCentre (juce::jlimit (220, 340, header.getWidth()), 40);
 
     // 4. Bottom status bar
     auto footer = area.removeFromBottom (24).reduced (12, 2);
-    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (560, footer.getWidth() / 2)));
+    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (580, footer.getWidth() / 2)));
     syncStatusLabel.setBounds (footer);
 
     // 5. Main Split Workspace
     auto workspace = area.reduced (10, 8);
     if (showInspector)
     {
-        const int inspW = compact ? 220 : 244;
+        const int inspW = compact ? 224 : 248;
         inspectorView->setBounds (workspace.removeFromLeft (inspW));
         workspace.removeFromLeft (8);
     }
@@ -1461,15 +1583,25 @@ void MainComponent::resized()
     else
     {
         const int totalH = workspace.getHeight();
-        const int dockH  = juce::jlimit (190, juce::jmax (200, totalH - 170),
+        const int dockH  = juce::jlimit (200, juce::jmax (210, totalH - 170),
                                          static_cast<int> (static_cast<float> (totalH) * bottomDockRatio));
         auto dockArea = workspace.removeFromBottom (dockH);
         dockSplitter.setBounds (workspace.removeFromBottom (8));
         timelineView->setBounds (workspace);
 
-        dockHeaderBounds = dockArea.removeFromTop (24);
-        auto dh = dockHeaderBounds.reduced (8, 2);
-        dockHideBtn.setBounds (dh.removeFromRight (48));
+        dockHeaderBounds = dockArea.removeFromTop (26);
+        auto dh = dockHeaderBounds.reduced (6, 2);
+        dockHideBtn.setBounds (dh.removeFromRight (26));
+        dh.removeFromRight (6);
+
+        // Compute 6 sleek clickable tab bounds on left of dock header
+        static const int kTabWidths[6] = { 76, 98, 54, 46, 62, 58 };
+        for (int i = 0; i < 6; ++i)
+        {
+            dockTabRects[static_cast<size_t> (i)] = dh.removeFromLeft (kTabWidths[i]);
+            dh.removeFromLeft (3);
+        }
+        dockTitleLabel.setJustificationType (juce::Justification::centredRight);
         dockTitleLabel.setBounds (dh);
 
         dockArea.removeFromTop (4);

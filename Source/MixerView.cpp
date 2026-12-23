@@ -11,12 +11,16 @@ namespace
         return (db > 0.05 ? "+" : "") + juce::String (db, 1) + " dB";
     }
 
-    void drawStripEqThumb (juce::Graphics& g, juce::Rectangle<float> area, const RevampEqState& eq)
+    void drawStripEqThumb (juce::Graphics& g, juce::Rectangle<float> area,
+                           const RevampEqState& eq, te::ExternalPlugin* proQ4)
     {
-        g.setColour (TabLogicTheme::kPanelDark);
+        g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
         g.fillRoundedRectangle (area, 4.0f);
-        g.setColour (TabLogicTheme::kGridSub);
+        g.setColour (TabLogicTheme::kGridSub.withAlpha (0.45f));
         g.drawHorizontalLine (static_cast<int> (area.getCentreY()), area.getX() + 2.0f, area.getRight() - 2.0f);
+
+        const bool hasProQ = (proQ4 != nullptr);
+        const bool proQActive = (hasProQ && proQ4->isEnabled());
 
         juce::Path curve;
         constexpr int steps = 32;
@@ -50,10 +54,18 @@ namespace
             else        curve.lineTo (x, y);
         }
 
-        g.setColour (eq.enabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.4f));
+        const juce::Colour lineCol = proQActive ? TabLogicTheme::kAmberTape
+                                   : (eq.enabled ? juce::Colour (0xff7ac74f) : TabLogicTheme::kMutedCream.withAlpha (0.38f));
+        g.setColour (lineCol);
         g.strokePath (curve, juce::PathStrokeType (1.5f));
-        g.setColour (TabLogicTheme::kWalnutEdge);
-        g.drawRoundedRectangle (area.reduced (0.5f), 4.0f, 1.0f);
+
+        g.setColour (proQActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.7f));
+        g.setFont (TabLogicTheme::uiFont (7.8f, true));
+        g.drawText (proQActive ? "PRO-Q 4" : (hasProQ ? "PRO-Q BYP" : "EQ"),
+                    area.toNearestInt().reduced (4, 1), juce::Justification::topLeft);
+
+        g.setColour (proQActive ? TabLogicTheme::kAmberTape.withAlpha (0.5f) : TabLogicTheme::kWalnutEdge);
+        g.drawRoundedRectangle (area.reduced (0.5f), 4.0f, 0.9f);
     }
 }
 
@@ -322,7 +334,8 @@ void MixerView::Strip::paint (juce::Graphics& g)
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 
     if (! eqThumbBounds.isEmpty() && track != nullptr)
-        drawStripEqThumb (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track));
+        drawStripEqThumb (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track),
+                          TabLogicPluginSlots::getTrackProQ4 (*track));
 
     g.setColour (isSelected ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
                             : (isAuxBus ? accent.withAlpha (0.55f) : TabLogicTheme::kWalnutEdge));
@@ -441,8 +454,33 @@ void MixerView::Strip::resized()
 void MixerView::Strip::mouseDown (const juce::MouseEvent& e)
 {
     if (! isAuxBus && onSelect) onSelect (trackIndex);
-    if (! isAuxBus && eqThumbBounds.contains (e.getPosition()) && onOpenEq)
-        onOpenEq (trackIndex);
+    if (eqThumbBounds.contains (e.getPosition()) && track != nullptr)
+    {
+        if (e.mods.isAltDown())
+        {
+            if (auto* pq = TabLogicPluginSlots::getTrackProQ4 (*track))
+            {
+                pq->setEnabled (! pq->isEnabled());
+                refreshPluginSlots();
+                if (onChange) onChange();
+            }
+            return;
+        }
+        if (e.mods.isPopupMenu() && ! isAuxBus && onOpenEq)
+        {
+            onOpenEq (trackIndex);
+            return;
+        }
+        if (TabLogicPluginSlots::openOrInsertProQ4 (edit, *track, true, nullptr) != nullptr)
+        {
+            refreshPluginSlots();
+            if (onChange) onChange();
+        }
+        else if (! isAuxBus && onOpenEq)
+        {
+            onOpenEq (trackIndex);
+        }
+    }
 }
 
 //==============================================================================

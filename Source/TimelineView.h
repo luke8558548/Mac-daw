@@ -46,6 +46,7 @@ public:
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
     bool deleteSelectedClip();
+    bool setCycleToSelectedClip();
     int  getCachedWaveformBinsForFile (const juce::File& file);
 
     // FileDragAndDropTarget
@@ -71,8 +72,13 @@ public:
     std::function<void ()>             onMixChanged;
 
 private:
-    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
+    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle };
+    enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
+
+    CycleHitZone hitTestCycleBar (juce::Point<float> pos, float gridX, float gridW) const;
+    void showCycleContextMenu();
 
     void timerCallback() override;
     double getBpm() const;
@@ -94,7 +100,7 @@ private:
     AutomationParam autoParam = AutomationParam::Volume;
 
     static constexpr float kToolBarH    = 30.0f;
-    static constexpr float kCycleH      = 14.0f;
+    static constexpr float kCycleH      = 18.0f;
     static constexpr float kRulerH      = 24.0f;
     static constexpr float kHeaderW     = 226.0f;
 
@@ -116,6 +122,8 @@ private:
     double dragOriginLenSec = 0.0;
     double dragClickOffsetSec = 0.0;
     double cycleAnchorSec = 0.0;
+    double cycleOrigStartSec = 0.0;
+    double cycleOrigEndSec = 0.0;
     bool cycleHasDragged = false;
 
     // Live recording preview tracking

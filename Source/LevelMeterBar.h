@@ -72,23 +72,36 @@ public:
 
             auto drawV = [&g] (juce::Rectangle<float> r, float norm, float peakDb)
             {
-                if (norm > 0.01f)
+                // Segmented Studio LED Meter (2.5px LED bars + 1px dark spacing)
+                constexpr float segPitch = 3.5f;
+                constexpr float segH = 2.4f;
+                const int totalSegs = juce::jmax (1, static_cast<int> (r.getHeight() / segPitch));
+                const int litSegs = juce::roundToInt (norm * static_cast<float> (totalSegs));
+
+                for (int s = 0; s < totalSegs; ++s)
                 {
-                    const float h = r.getHeight() * norm;
-                    auto fill = r.withTop (r.getBottom() - h);
-                    juce::ColourGradient grad (TabLogicTheme::kRecordRed, r.getX(), r.getY(),
-                                               TabLogicTheme::kForestAccent, r.getX(), r.getBottom(), false);
-                    grad.addColour (0.14, TabLogicTheme::kAmberTape);
-                    grad.addColour (0.45, juce::Colour (0xff7ac74f));
-                    g.setGradientFill (grad);
-                    g.fillRect (fill);
+                    const float frac = static_cast<float> (s) / static_cast<float> (totalSegs);
+                    const float sy = r.getBottom() - static_cast<float> (s + 1) * segPitch;
+                    if (sy < r.getY()) break;
+
+                    juce::Colour ledCol = (frac > 0.88f) ? TabLogicTheme::kRecordRed
+                                        : (frac > 0.72f) ? TabLogicTheme::kAmberTape
+                                        : (frac > 0.42f) ? juce::Colour (0xff7ac74f)
+                                                         : TabLogicTheme::kForestAccent;
+
+                    if (s < litSegs)
+                        g.setColour (ledCol);
+                    else
+                        g.setColour (ledCol.withAlpha (0.09f));
+                    g.fillRect (r.getX(), sy, r.getWidth(), segH);
                 }
+
                 if (peakDb > -58.0f)
                 {
                     const float pNorm = juce::jlimit (0.0f, 1.0f, (peakDb + 60.0f) / 66.0f);
                     const float py = r.getBottom() - r.getHeight() * pNorm;
                     g.setColour (peakDb >= -0.3f ? TabLogicTheme::kRecordRed : TabLogicTheme::kCreamText);
-                    g.fillRect (r.getX(), py, r.getWidth(), 1.6f);
+                    g.fillRect (r.getX(), py, r.getWidth(), 1.8f);
                 }
             };
 

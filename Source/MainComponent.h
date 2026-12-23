@@ -12,6 +12,7 @@
 #include "LibraryView.h"
 #include "SmartControlsView.h"
 #include "MidiFxPlugin.h"
+#include "NewTrackDialog.h"
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 
@@ -50,6 +51,7 @@ public:
     // Public helpers (also verified by SelfTest)
     void selectTrack (int trackIdx);
     void addNewTrack();
+    void showNewTrackDialog();
     void toggleInspector();
     void setBottomPane (BottomPane pane);
     void toggleBottomPane (BottomPane pane);
@@ -67,6 +69,154 @@ public:
     BottomPane getBottomPane() const noexcept   { return activeBottomPane; }
 
 private:
+    /** Crisp vector icon button for Logic Pro–grade Control Bar & Transport. */
+    struct StudioIconButton : public juce::Button
+    {
+        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, ChordPads, Rewind, Play, Record, Cycle, Metronome };
+
+        Icon icon;
+        juce::Colour activeColour = TabLogicTheme::kMenuActive;
+        bool isPlayingState = false;
+
+        StudioIconButton (const juce::String& name, Icon ic, juce::Colour onCol = TabLogicTheme::kMenuActive)
+            : juce::Button (name), icon (ic), activeColour (onCol)
+        {
+            setTooltip (name);
+        }
+
+        void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+        {
+            auto b = getLocalBounds().toFloat().reduced (1.0f);
+            const bool active = getToggleState();
+
+            juce::Colour bg = active ? activeColour : TabLogicTheme::kPanelBg;
+            if (down) bg = bg.brighter (0.16f);
+            else if (highlighted) bg = bg.brighter (0.08f);
+
+            juce::ColourGradient grad (bg.brighter (0.09f), b.getX(), b.getY(),
+                                       bg.darker (0.10f),   b.getX(), b.getBottom(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (b, 5.0f);
+
+            g.setColour (juce::Colours::white.withAlpha (active ? 0.14f : 0.06f));
+            g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 3.0f, b.getRight() - 3.0f);
+
+            g.setColour (active ? activeColour.brighter (0.35f).withAlpha (0.85f)
+                                : TabLogicTheme::kCreamText.withAlpha (0.15f));
+            g.drawRoundedRectangle (b, 5.0f, 0.9f);
+
+            const float cx = b.getCentreX();
+            const float cy = b.getCentreY();
+            const juce::Colour fg = active ? TabLogicTheme::kCreamText : TabLogicTheme::kCreamText.withAlpha (0.82f);
+
+            switch (icon)
+            {
+                case Icon::Inspector:
+                {
+                    g.setColour (fg);
+                    g.drawRoundedRectangle (cx - 7.5f, cy - 5.5f, 15.0f, 11.0f, 2.0f, 1.3f);
+                    g.fillRect (cx - 7.5f, cy - 5.5f, 5.0f, 11.0f);
+                    break;
+                }
+                case Icon::PianoRoll:
+                {
+                    g.setColour (fg);
+                    g.drawRoundedRectangle (cx - 8.0f, cy - 5.5f, 16.0f, 11.0f, 2.0f, 1.2f);
+                    g.fillRect (cx - 5.5f, cy - 2.5f, 5.0f, 2.0f);
+                    g.fillRect (cx - 1.0f, cy + 1.0f, 6.5f, 2.0f);
+                    break;
+                }
+                case Icon::SmartControls:
+                {
+                    juce::Path arc;
+                    arc.addCentredArc (cx, cy + 0.5f, 6.0f, 6.0f, 0.0f,
+                                       juce::MathConstants<float>::pi * 1.25f,
+                                       juce::MathConstants<float>::pi * 2.75f, true);
+                    g.setColour (fg);
+                    g.strokePath (arc, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    g.drawLine (cx, cy + 0.5f, cx + 3.2f, cy - 3.2f, 1.6f);
+                    break;
+                }
+                case Icon::Mixer:
+                {
+                    g.setColour (fg);
+                    const float xs[3]  = { cx - 5.0f, cx, cx + 5.0f };
+                    const float kys[3] = { cy - 2.0f, cy + 2.0f, cy - 1.0f };
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        g.drawLine (xs[i], cy - 5.5f, xs[i], cy + 5.5f, 1.2f);
+                        g.fillRect (xs[i] - 2.0f, kys[i] - 1.5f, 4.0f, 3.0f);
+                    }
+                    break;
+                }
+                case Icon::ChordPads:
+                {
+                    g.setColour (fg);
+                    for (int r = 0; r < 2; ++r)
+                        for (int c = 0; c < 2; ++c)
+                            g.fillRoundedRectangle (cx - 6.0f + static_cast<float> (c) * 7.0f,
+                                                    cy - 5.5f + static_cast<float> (r) * 6.5f, 5.0f, 4.5f, 1.2f);
+                    break;
+                }
+                case Icon::Rewind:
+                {
+                    g.setColour (fg);
+                    g.fillRect (cx - 6.0f, cy - 5.0f, 2.0f, 10.0f);
+                    juce::Path tri;
+                    tri.addTriangle (cx + 5.5f, cy - 5.0f, cx + 5.5f, cy + 5.0f, cx - 3.0f, cy);
+                    g.fillPath (tri);
+                    break;
+                }
+                case Icon::Play:
+                {
+                    g.setColour (TabLogicTheme::kCreamText);
+                    if (isPlayingState)
+                    {
+                        g.fillRoundedRectangle (cx - 4.5f, cy - 4.5f, 9.0f, 9.0f, 1.5f);
+                    }
+                    else
+                    {
+                        juce::Path tri;
+                        tri.addTriangle (cx - 4.5f, cy - 5.5f, cx - 4.5f, cy + 5.5f, cx + 6.0f, cy);
+                        g.fillPath (tri);
+                    }
+                    break;
+                }
+                case Icon::Record:
+                {
+                    g.setColour (active ? TabLogicTheme::kCreamText : TabLogicTheme::kRecordRed);
+                    g.fillEllipse (cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+                    break;
+                }
+                case Icon::Cycle:
+                {
+                    g.setColour (active ? TabLogicTheme::kForestBg.darker (0.2f) : TabLogicTheme::kAmberTape);
+                    juce::Path p;
+                    p.addRoundedRectangle (cx - 6.5f, cy - 3.5f, 13.0f, 7.0f, 3.0f);
+                    g.strokePath (p, juce::PathStrokeType (1.6f));
+                    juce::Path arr;
+                    arr.addTriangle (cx + 2.5f, cy - 5.8f, cx + 6.5f, cy - 3.5f, cx + 2.5f, cy - 1.2f);
+                    g.fillPath (arr);
+                    break;
+                }
+                case Icon::Metronome:
+                {
+                    g.setColour (fg);
+                    juce::Path body;
+                    body.startNewSubPath (cx - 5.5f, cy + 5.5f);
+                    body.lineTo (cx - 2.2f, cy - 5.5f);
+                    body.lineTo (cx + 2.2f, cy - 5.5f);
+                    body.lineTo (cx + 5.5f, cy + 5.5f);
+                    body.closeSubPath();
+                    g.strokePath (body, juce::PathStrokeType (1.35f));
+                    g.setColour (active ? TabLogicTheme::kAmberTape : fg);
+                    g.drawLine (cx, cy + 4.0f, cx + 3.8f, cy - 4.0f, 1.5f);
+                    break;
+                }
+            }
+        }
+    };
+
     struct DockSplitter : public juce::Component
     {
         std::function<void (int deltaY)> onDragDelta;
@@ -130,28 +280,30 @@ private:
     std::unique_ptr<te::Edit> edit;
     std::atomic<double> audioSampleRate { 48000.0 };
 
-    // Clean, minimal Logic Pro Control Bar (secondary commands live in native macOS Menu Bar!)
-    juce::TextButton inspToggleBtn { "Insp" };
-    juce::TextButton editToggleBtn { "Edit" };
-    juce::TextButton mixToggleBtn  { "Mix" };
-    juce::TextButton playToggleBtn { "Play" };
+    // Flagship Vector Control Bar (Logic Pro segmented trays!)
+    StudioIconButton inspToggleBtn  { "Inspector (I)",      StudioIconButton::Icon::Inspector,     TabLogicTheme::kMenuActive };
+    StudioIconButton editToggleBtn  { "Piano Roll (E)",     StudioIconButton::Icon::PianoRoll,     TabLogicTheme::kMenuActive };
+    StudioIconButton smartToggleBtn { "Smart Controls (B)", StudioIconButton::Icon::SmartControls, TabLogicTheme::kMenuActive };
+    StudioIconButton mixToggleBtn   { "Mixer Console (X)",  StudioIconButton::Icon::Mixer,         TabLogicTheme::kMenuActive };
+    StudioIconButton playToggleBtn  { "Chord Pads",         StudioIconButton::Icon::ChordPads,     TabLogicTheme::kPlaySurfaceBdr };
 
-    // Center Transport + wide recessed Logic Pro LCD
-    juce::TextButton rewindBtn   { "|<" };
-    juce::TextButton playBtn     { "Play" };
-    juce::TextButton recBtn      { "Rec" };
-    juce::TextButton cycleBtn    { "Cycle" };
-    juce::TextButton clickBtn    { "Click" };
-    juce::Rectangle<int> lcdBounds;
+    // Center Hardware Transport + 3-Zone Studio LCD
+    StudioIconButton rewindBtn { "Return to Bar 1 (Return)", StudioIconButton::Icon::Rewind,    TabLogicTheme::kMenuActive };
+    StudioIconButton playBtn   { "Play / Stop (Space)",      StudioIconButton::Icon::Play,      TabLogicTheme::kPlayBtnTop };
+    StudioIconButton recBtn    { "Record (R)",               StudioIconButton::Icon::Record,    TabLogicTheme::kRecordRed };
+    StudioIconButton cycleBtn  { "Cycle / Loop (C)",         StudioIconButton::Icon::Cycle,     TabLogicTheme::kAmberTape };
+    StudioIconButton clickBtn  { "Metronome Click (K)",      StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
+    juce::Rectangle<int> leftTrayBounds, transportTrayBounds, lcdBounds;
 
     // Right utilities (clean & breathable!)
     TunerCard tunerCard;
     juce::TextButton saveSyncBtn { "Sync" };
 
-    // Bottom Dock header
+    // Logic Pro Bottom Dock Tab Strip
     juce::Rectangle<int> dockHeaderBounds;
+    std::array<juce::Rectangle<int>, 6> dockTabRects;
     juce::Label dockTitleLabel;
-    juce::TextButton dockHideBtn { "Hide" };
+    juce::TextButton dockHideBtn { "×" };
     DockSplitter dockSplitter;
 
     // Status bar

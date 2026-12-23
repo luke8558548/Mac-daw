@@ -844,13 +844,32 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.setColour (TabLogicTheme::kForestBg);
             g.fillRect (grid.getX(), y, grid.getWidth(), rowHeightPx);
 
-            // Piano key column
+            // Beveled 3D Ivory / Ebony Piano Key column
             const bool hovered = (n == hoveredKeyNote);
+            juce::Rectangle<float> keyRect (kb.getX(), y, kb.getWidth() - 1.0f, rowHeightPx);
             if (hovered)
+            {
                 g.setColour (TabLogicTheme::kAmberTape);
+                g.fillRect (keyRect);
+            }
+            else if (isBlack)
+            {
+                // Raised ebony key with subtle horizontal sheen
+                juce::ColourGradient ebGrad (TabLogicTheme::kPanelDark.brighter (0.12f), keyRect.getX(), y,
+                                             TabLogicTheme::kForestBg.darker (0.28f), keyRect.getRight(), y, false);
+                g.setGradientFill (ebGrad);
+                g.fillRect (keyRect);
+                g.setColour (juce::Colours::white.withAlpha (0.07f));
+                g.drawHorizontalLine (static_cast<int> (y), keyRect.getX(), keyRect.getRight() - 4.0f);
+            }
             else
-                g.setColour (isBlack ? TabLogicTheme::kPanelDark : TabLogicTheme::kCreamText.withAlpha (0.86f));
-            g.fillRect (kb.getX(), y, kb.getWidth() - 1.0f, rowHeightPx);
+            {
+                // Warm ivory key gradient
+                juce::ColourGradient ivGrad (TabLogicTheme::kCreamText.withAlpha (0.94f), keyRect.getX(), y,
+                                             TabLogicTheme::kMutedCream.withAlpha (0.86f), keyRect.getRight(), y, false);
+                g.setGradientFill (ivGrad);
+                g.fillRect (keyRect);
+            }
 
             // Scale dot on piano key if scale quantize active
             if (shadeScale && inScale && rowHeightPx >= 10.0f)
@@ -955,10 +974,14 @@ void PianoRollView::paint (juce::Graphics& g)
                 const bool isHighlighted = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
 
                 auto noteCol = isHighlighted ? TabLogicTheme::kAmberTape
-                                             : velocityTintedColour (baseCol, n->getVelocity()).withAlpha (0.94f);
-                g.setColour (noteCol);
+                                             : velocityTintedColour (baseCol, n->getVelocity()).withAlpha (0.96f);
+                juce::ColourGradient nGrad (noteCol.brighter (0.14f), nx, ny,
+                                            noteCol.darker (0.12f),   nx, ny + nh, false);
+                g.setGradientFill (nGrad);
                 g.fillRoundedRectangle (nx, ny, nw, nh, 2.5f);
-                g.setColour (TabLogicTheme::kCreamText.withAlpha (isHighlighted ? 0.95f : 0.45f));
+                g.setColour (juce::Colours::white.withAlpha (0.18f));
+                g.drawHorizontalLine (static_cast<int> (ny + 1.0f), nx + 2.0f, nx + nw - 2.0f);
+                g.setColour (isHighlighted ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg.withAlpha (0.65f));
                 g.drawRoundedRectangle (nx, ny, nw, nh, 2.5f, isHighlighted ? 1.4f : 1.0f);
 
                 // Inline pitch label inside note bars when zoomed in (just like Logic Pro!)

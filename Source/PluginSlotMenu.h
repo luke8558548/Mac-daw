@@ -52,44 +52,55 @@ namespace TabLogicPluginSlots
             auto b = getLocalBounds().toFloat().reduced (0.5f);
             juce::Colour bg;
             if (! hasPlugin)
-                bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceTop.withAlpha (0.75f)
+                bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceTop.withAlpha (0.78f)
                    : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.withAlpha (0.20f)
                                                     : TabLogicTheme::kPanelDark;
             else if (isBypassed)
                 bg = TabLogicTheme::kPanelDark.brighter (0.04f);
             else
-                bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceBdr.darker (0.18f)
-                   : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.darker (0.05f)
+                bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceBdr.darker (0.20f)
+                   : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.darker (0.08f)
                                                     : TabLogicTheme::kMenuActive;
 
             if (isHovered)
                 bg = bg.brighter (0.10f);
 
-            g.setColour (bg);
+            // Subtle machined top-to-bottom Logic Pro pill gradient
+            juce::ColourGradient grad (bg.brighter (0.07f), b.getX(), b.getY(),
+                                       bg.darker (0.08f),   b.getX(), b.getBottom(), false);
+            g.setGradientFill (grad);
             g.fillRoundedRectangle (b, 4.0f);
+
+            // Subtle 1px top specular highlight on occupied slots
+            if (hasPlugin)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.07f));
+                g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 3.0f, b.getRight() - 3.0f);
+            }
 
             auto textArea = getLocalBounds().reduced (5, 0);
             if (hasPlugin)
             {
-                g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.35f)
+                // Left Logic Pro power LED dot (direct click bypasses!)
+                g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.30f)
                                         : TabLogicTheme::kAmberTape);
-                g.fillEllipse (b.getX() + 4.5f, b.getCentreY() - 2.5f, 5.0f, 5.0f);
-                textArea.removeFromLeft (9);
+                g.fillEllipse (b.getX() + 4.5f, b.getCentreY() - 2.75f, 5.5f, 5.5f);
+                textArea.removeFromLeft (10);
             }
 
             auto arrowArea = textArea.removeFromRight (14);
-            g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.9f : 0.45f));
-            g.setFont (TabLogicTheme::uiFont (8.5f, true));
-            g.drawText ("v", arrowArea, juce::Justification::centred);
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.92f : 0.40f));
+            g.setFont (TabLogicTheme::uiFont (8.0f, true));
+            g.drawText (isHovered && hasPlugin ? "⇕" : "v", arrowArea, juce::Justification::centred);
 
-            g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.6f)
+            g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.55f)
                                     : (hasPlugin ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream));
-            g.setFont (TabLogicTheme::uiFont (hasPlugin ? 9.5f : 9.0f, hasPlugin));
+            g.setFont (TabLogicTheme::uiFont (hasPlugin ? 9.5f : 8.8f, hasPlugin));
             g.drawText (labelText, textArea, juce::Justification::centredLeft, true);
 
-            g.setColour (hasPlugin ? TabLogicTheme::kCreamText.withAlpha (0.22f)
+            g.setColour (hasPlugin ? TabLogicTheme::kCreamText.withAlpha (0.24f)
                                    : TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
-            g.drawRoundedRectangle (b, 4.0f, 0.9f);
+            g.drawRoundedRectangle (b, 4.0f, 0.85f);
         }
 
         void mouseEnter (const juce::MouseEvent&) override { isHovered = true; repaint(); }
@@ -106,7 +117,8 @@ namespace TabLogicPluginSlots
                 return;
             }
 
-            if (e.mods.isAltDown())
+            // Direct left power-dot click OR Option-click toggles Bypass cleanly like Logic Pro 11!
+            if (e.mods.isAltDown() || e.x <= 14)
             {
                 if (onToggleBypass) onToggleBypass();
                 return;
@@ -227,6 +239,51 @@ namespace TabLogicPluginSlots
         return fxs;
     }
 
+    inline bool isUadPlugin (const juce::PluginDescription& d)
+    {
+        return d.manufacturerName.containsIgnoreCase ("Universal Audio")
+            || d.name.startsWithIgnoreCase ("UADx")
+            || d.name.startsWithIgnoreCase ("UAD ");
+    }
+
+    inline bool isProQ4Plugin (const te::ExternalPlugin& ext)
+    {
+        return ext.getName().containsIgnoreCase ("Pro-Q");
+    }
+
+    inline te::ExternalPlugin* getTrackProQ4 (te::AudioTrack& track)
+    {
+        for (auto* p : track.pluginList)
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                if (! ext->desc.isInstrument && isProQ4Plugin (*ext))
+                    return ext;
+        return nullptr;
+    }
+
+    inline bool findPluginByQuery (te::Engine& engine,
+                                   const juce::String& nameNeedle,
+                                   bool isInstrument,
+                                   juce::PluginDescription& outDesc,
+                                   bool preferVst3 = true)
+    {
+        bool found = false;
+        for (const auto& d : engine.getPluginManager().knownPluginList.getTypes())
+        {
+            if (d.isInstrument != isInstrument)
+                continue;
+            if (! d.name.containsIgnoreCase (nameNeedle))
+                continue;
+            if (! found || (preferVst3 && d.pluginFormatName == "VST3"))
+            {
+                outDesc = d;
+                found = true;
+                if (preferVst3 && d.pluginFormatName == "VST3")
+                    break;
+            }
+        }
+        return found;
+    }
+
     inline void showPluginGuiWhenReady (te::ExternalPlugin::Ptr safeExt, int attemptsLeft = 20)
     {
         if (safeExt == nullptr)
@@ -313,6 +370,56 @@ namespace TabLogicPluginSlots
         return ext;
     }
 
+    /**
+     * Logic Pro–style 1-Click Channel EQ powered by FabFilter Pro-Q 4:
+     *  - If Pro-Q 4 is already on the track -> opens/focuses its floating window immediately.
+     *  - If not yet on the track -> inserts Pro-Q 4 [VST3] at the top of Audio FX & opens its GUI!
+     */
+    inline te::ExternalPlugin* openOrInsertProQ4 (te::Edit& edit,
+                                                  te::AudioTrack& track,
+                                                  bool autoOpenGui = true,
+                                                  juce::String* errorOut = nullptr)
+    {
+        if (auto* existing = getTrackProQ4 (track))
+        {
+            if (autoOpenGui)
+                showPluginGuiWhenReady (te::ExternalPlugin::Ptr (existing));
+            return existing;
+        }
+
+        juce::PluginDescription pqDesc;
+        if (! findPluginByQuery (edit.engine, "Pro-Q 4", false, pqDesc, true)
+            && ! findPluginByQuery (edit.engine, "Pro-Q", false, pqDesc, true))
+        {
+            if (errorOut != nullptr)
+                *errorOut = "FabFilter Pro-Q 4 not found in plugin index (run Plugins -> Scan AU + VST3).";
+            return nullptr;
+        }
+
+        // Insert right after MIDI FX & Instrument (top of Audio FX chain, just like Logic Channel EQ!)
+        int insertAt = 0;
+        if (TabLogicMidiFx::getTrackMidiFx (track) != nullptr) ++insertAt;
+        if (getTrackInstrument (track) != nullptr) ++insertAt;
+
+        auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, pqDesc);
+        auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+        if (ext == nullptr || (! ext->isInitialisingAsync() && ext->getAudioPluginInstance() == nullptr))
+        {
+            if (errorOut != nullptr)
+                *errorOut = "Could not load FabFilter Pro-Q 4.";
+            return nullptr;
+        }
+
+        track.pluginList.insertPlugin (*plugin, insertAt, nullptr);
+        edit.getTransport().ensureContextAllocated();
+        edit.restartPlayback();
+        recordRecentPlugin (pqDesc);
+
+        if (autoOpenGui)
+            showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ext));
+        return ext;
+    }
+
     //==========================================================================
     /**
      * Sleek Logic Pro 11–style Searchable Plugin Picker Popover:
@@ -356,7 +463,8 @@ namespace TabLogicPluginSlots
                 return a.name.compareIgnoreCase (b.name) < 0;
             });
 
-            // Build left sidebar vendor list ("All", "Recent", then sorted manufacturers)
+            // Build left sidebar vendor list ("★ UAD Studio", "All", "Recent", then sorted manufacturers)
+            vendorRows.add ("★ UAD Studio");
             vendorRows.add ("All");
             vendorRows.add ("Recent");
             std::set<juce::String> vendorSet;
@@ -467,12 +575,68 @@ namespace TabLogicPluginSlots
                 addAndMakeVisible (b);
             }
 
-            // Left Vendor ListBox
+            // 1-Click UAD Stock & Pro-Q 4 Quick-Load Strip!
+            struct QuickPick { const char* label; const char* needle; };
+            const std::vector<QuickPick> quickPicks = (kind == SlotKind::AudioFx)
+                ? std::vector<QuickPick> {
+                    { "Pro-Q 4",   "Pro-Q 4" },
+                    { "1176",      "UADx 1176 FET" },
+                    { "LA-2A",     "UADx LA-2A Tube" },
+                    { "LA-6176",   "UADx LA-6176" },
+                    { "Pultec",    "UADx Pultec" },
+                    { "Chambers",  "UADx Capitol Chambers" },
+                    { "Galaxy",    "UADx Galaxy Tape" }
+                }
+                : std::vector<QuickPick> {
+                    { "Keyscape",  "Keyscape" },
+                    { "Electra 88","UADx Electra 88" },
+                    { "Anthem",    "UADx Anthem" },
+                    { "Analog Lab","Analog Lab" }
+                };
+
+            for (const auto& qp : quickPicks)
+            {
+                juce::PluginDescription match;
+                if (findPluginByQuery (edit.engine, qp.needle, kind == SlotKind::Instrument, match, true))
+                {
+                    auto* qb = new juce::TextButton (qp.label);
+                    const bool isUad = isUadPlugin (match);
+                    qb->setColour (juce::TextButton::buttonColourId,
+                                   isUad ? TabLogicTheme::kAmberTape.darker (0.48f) : TabLogicTheme::kForestAccent.darker (0.28f));
+                    qb->setTooltip ("1-Click Stock Load: " + match.name + " [" + match.pluginFormatName + "]");
+                    qb->onClick = [this, match]
+                    {
+                        if (alreadyActivated || track == nullptr) return;
+                        alreadyActivated = true;
+                        auto cb = changedCb;
+                        auto safeTrack = track;
+                        auto safeExisting = existing;
+                        auto k = kind;
+                        auto& ed = edit;
+                        dismissPopover();
+                        juce::MessageManager::callAsync ([&ed, safeTrack, match, k, safeExisting, cb]
+                        {
+                            if (safeTrack != nullptr)
+                            {
+                                juce::String err;
+                                auto* loaded = loadPluginIntoSlot (ed, *safeTrack, match, k, safeExisting.get(), true, &err);
+                                if (loaded == nullptr && err.isNotEmpty())
+                                    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Issue", err);
+                                if (cb) cb();
+                            }
+                        });
+                    };
+                    quickStockBtns.add (qb);
+                    addAndMakeVisible (qb);
+                }
+            }
+
+            // Left Vendor ListBox (default to "All" at row 1, with "★ UAD Studio" pinned right at row 0!)
             vendorList.setModel (&vendorModel);
             vendorList.setRowHeight (24);
             vendorList.setColour (juce::ListBox::backgroundColourId, TabLogicTheme::kPanelDark);
             vendorList.setColour (juce::ListBox::outlineColourId, TabLogicTheme::kWalnutEdge);
-            vendorList.selectRow (0);
+            vendorList.selectRow (1);
             addAndMakeVisible (vendorList);
 
             // Right Plugin ListBox
@@ -496,8 +660,8 @@ namespace TabLogicPluginSlots
             updateFilterColours();
             rebuildFilteredList();
 
-            const int h = (existing != nullptr) ? 488 : 454;
-            setSize (448, h);
+            const int h = (existing != nullptr) ? 516 : 482;
+            setSize (476, h);
 
             // Auto-focus search field right after CallOutBox shows
             juce::Component::SafePointer<PluginPickerPopover> safeThis (this);
@@ -543,6 +707,19 @@ namespace TabLogicPluginSlots
 
             a.removeFromTop (6);
             searchBox.setBounds (a.removeFromTop (30));
+
+            if (! quickStockBtns.isEmpty())
+            {
+                a.removeFromTop (6);
+                auto qBar = a.removeFromTop (22);
+                const int nq = quickStockBtns.size();
+                const int qw = (qBar.getWidth() - (nq - 1) * 4) / juce::jmax (1, nq);
+                for (int i = 0; i < nq; ++i)
+                {
+                    quickStockBtns[i]->setBounds (qBar.removeFromLeft (qw));
+                    if (i + 1 < nq) qBar.removeFromLeft (4);
+                }
+            }
 
             a.removeFromTop (6);
             auto catBar = a.removeFromTop (22);
@@ -646,7 +823,13 @@ namespace TabLogicPluginSlots
                 return matchesMultiWordQuery (d, query);
             };
 
-            if (! searching && selectedVendor == "Recent")
+            if (! searching && selectedVendor == "★ UAD Studio")
+            {
+                for (const auto& d : allMatching)
+                    if (isUadPlugin (d) && passesCommon (d))
+                        filtered.push_back (d);
+            }
+            else if (! searching && selectedVendor == "Recent")
             {
                 for (const auto& recId : recentIds)
                 {
@@ -751,9 +934,11 @@ namespace TabLogicPluginSlots
                     g.setColour (TabLogicTheme::kAmberTape);
                     g.fillRect (0, 0, 3, h);
                 }
-                const bool isSpecial = (row <= 1);
+                const bool isUadRow = (row == 0);
+                const bool isSpecial = (row <= 2);
                 g.setColour (selected ? TabLogicTheme::kCreamText
-                                      : (isSpecial ? TabLogicTheme::kAmberCenter : TabLogicTheme::kMutedCream));
+                                      : (isUadRow ? TabLogicTheme::kAmberTape
+                                                  : (isSpecial ? TabLogicTheme::kAmberCenter : TabLogicTheme::kMutedCream)));
                 g.setFont (TabLogicTheme::uiFont (10.5f, selected || isSpecial));
                 g.drawText (owner.vendorRows[row], 8, 0, w - 12, h, juce::Justification::centredLeft, true);
             }
@@ -843,6 +1028,7 @@ namespace TabLogicPluginSlots
         juce::TextButton removeBtn  { "No Plug-in" };
 
         juce::TextEditor searchBox;
+        juce::OwnedArray<juce::TextButton> quickStockBtns;
         juce::OwnedArray<juce::TextButton> categoryButtons;
 
         VendorListModel vendorModel;
