@@ -22,7 +22,8 @@ namespace te = tracktion;
  *  - M / S / R / I (Input Monitor) + Peak-Hold/Clip Stereo Meters
  *  - Dedicated AUX BUSES section + Pinned Stereo Out Master Strip with "+ Aux Bus".
  */
-class MixerView : public juce::Component
+class MixerView : public juce::Component,
+                  private juce::Timer
 {
 public:
     explicit MixerView (te::Edit& editToUse);
@@ -44,6 +45,8 @@ public:
     std::function<void ()>                                             onMixChanged;
 
 private:
+    void timerCallback() override;
+
     struct Strip : public juce::Component
     {
         te::Edit& edit;

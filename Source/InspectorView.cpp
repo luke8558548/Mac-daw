@@ -1,88 +1,11 @@
 #include "InspectorView.h"
 #include "TabLogicLookAndFeel.h"
+#include "ProQ4CurveReader.h"
 
 #include <cmath>
 
 namespace
 {
-    void drawMiniEqCurve (juce::Graphics& g, juce::Rectangle<float> area,
-                          const RevampEqState& eq, te::ExternalPlugin* proQ4)
-    {
-        // Recessed dark studio EQ glass display
-        juce::ColourGradient bg (TabLogicTheme::kForestBg.darker (0.28f), area.getX(), area.getY(),
-                                 TabLogicTheme::kPanelDark, area.getX(), area.getBottom(), false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (area, 5.0f);
-
-        // Subtle studio frequency grid lines
-        g.setColour (TabLogicTheme::kGridSub.withAlpha (0.45f));
-        g.drawHorizontalLine (static_cast<int> (area.getCentreY()), area.getX() + 3.0f, area.getRight() - 3.0f);
-        for (float f : { 0.25f, 0.5f, 0.75f })
-            g.drawVerticalLine (static_cast<int> (area.getX() + area.getWidth() * f), area.getY() + 3.0f, area.getBottom() - 3.0f);
-
-        const bool hasProQ = (proQ4 != nullptr);
-        const bool proQActive = (hasProQ && proQ4->isEnabled());
-
-        juce::Path curve, fill;
-        constexpr int steps = 48;
-        const float midY = area.getCentreY();
-        fill.startNewSubPath (area.getX() + 4.0f, midY);
-
-        for (int s = 0; s <= steps; ++s)
-        {
-            const float norm = static_cast<float> (s) / static_cast<float> (steps);
-            const double freq = 20.0 * std::pow (1000.0, norm);
-            double db = 0.0;
-
-            if (eq.enabled)
-            {
-                for (int i = 0; i < 7; ++i)
-                {
-                    const auto& b = eq.bands[static_cast<size_t> (i)];
-                    if (! b.enabled) continue;
-                    if (b.isFilter)
-                    {
-                        if (i == 0 && freq < b.frequencyHz) db -= 18.0 * std::log2 (b.frequencyHz / freq);
-                        else if (i == 6 && freq > b.frequencyHz) db -= 18.0 * std::log2 (freq / b.frequencyHz);
-                    }
-                    else
-                    {
-                        const double dist = std::log2 (freq / b.frequencyHz);
-                        db += b.gainDb * std::exp (-dist * dist * 1.6);
-                    }
-                }
-            }
-
-            db = juce::jlimit (-24.0, 24.0, db);
-            const float x = area.getX() + 4.0f + norm * (area.getWidth() - 8.0f);
-            const float y = midY - static_cast<float> (db / 24.0) * (area.getHeight() * 0.42f);
-            if (s == 0) curve.startNewSubPath (x, y);
-            else        curve.lineTo (x, y);
-            fill.lineTo (x, y);
-        }
-        fill.lineTo (area.getRight() - 4.0f, midY);
-        fill.closeSubPath();
-
-        const juce::Colour lineCol = proQActive ? TabLogicTheme::kAmberTape
-                                   : (hasProQ   ? TabLogicTheme::kMutedCream.withAlpha (0.4f)
-                                   : (eq.enabled ? juce::Colour (0xff7ac74f) : TabLogicTheme::kMutedCream.withAlpha (0.38f)));
-        g.setColour (lineCol.withAlpha (0.16f));
-        g.fillPath (fill);
-        g.setColour (lineCol);
-        g.strokePath (curve, juce::PathStrokeType (1.7f));
-
-        // Top-left crisp badge: PRO-Q 4 (Logic-style 1-click EQ!)
-        const juce::String badge = proQActive ? "PRO-Q 4"
-                                 : (hasProQ   ? "PRO-Q 4 (BYP)"
-                                 : (eq.enabled ? "EQ  (ON)" : "EQ • Pro-Q 4"));
-        g.setColour (proQActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream);
-        g.setFont (TabLogicTheme::uiFont (8.8f, true));
-        g.drawText (badge, area.toNearestInt().reduced (6, 2), juce::Justification::topLeft);
-
-        g.setColour (proQActive ? TabLogicTheme::kAmberTape.withAlpha (0.55f) : TabLogicTheme::kWalnutEdge);
-        g.drawRoundedRectangle (area.reduced (0.5f), 5.0f, 1.0f);
-    }
-
     juce::String formatDb (double db)
     {
         if (db <= -59.5) return "-inf";
@@ -575,7 +498,7 @@ void InspectorView::paint (juce::Graphics& g)
         auto* t = getSelectedTrack();
         const auto eq = t != nullptr ? RevampEqState::loadFromTrack (*t) : RevampEqState::makeDefault();
         auto* proQ = t != nullptr ? TabLogicPluginSlots::getTrackProQ4 (*t) : nullptr;
-        drawMiniEqCurve (g, eqThumbBounds.toFloat(), eq, proQ);
+        TabLogicProQ4::drawEqThumbnail (g, eqThumbBounds.toFloat(), eq, proQ, true);
     }
 
     const int divX = getWidth() / 2 + 12;

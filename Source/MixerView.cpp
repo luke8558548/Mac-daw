@@ -1,5 +1,6 @@
 #include "MixerView.h"
 #include "TabLogicLookAndFeel.h"
+#include "ProQ4CurveReader.h"
 
 #include <cmath>
 
@@ -9,63 +10,6 @@ namespace
     {
         if (db <= -59.5) return "-inf";
         return (db > 0.05 ? "+" : "") + juce::String (db, 1) + " dB";
-    }
-
-    void drawStripEqThumb (juce::Graphics& g, juce::Rectangle<float> area,
-                           const RevampEqState& eq, te::ExternalPlugin* proQ4)
-    {
-        g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
-        g.fillRoundedRectangle (area, 4.0f);
-        g.setColour (TabLogicTheme::kGridSub.withAlpha (0.45f));
-        g.drawHorizontalLine (static_cast<int> (area.getCentreY()), area.getX() + 2.0f, area.getRight() - 2.0f);
-
-        const bool hasProQ = (proQ4 != nullptr);
-        const bool proQActive = (hasProQ && proQ4->isEnabled());
-
-        juce::Path curve;
-        constexpr int steps = 32;
-        for (int s = 0; s <= steps; ++s)
-        {
-            const float norm = static_cast<float> (s) / static_cast<float> (steps);
-            const double freq = 20.0 * std::pow (1000.0, norm);
-            double db = 0.0;
-            if (eq.enabled)
-            {
-                for (int i = 0; i < 7; ++i)
-                {
-                    const auto& b = eq.bands[static_cast<size_t> (i)];
-                    if (! b.enabled) continue;
-                    if (b.isFilter)
-                    {
-                        if (i == 0 && freq < b.frequencyHz) db -= 18.0 * std::log2 (b.frequencyHz / freq);
-                        else if (i == 6 && freq > b.frequencyHz) db -= 18.0 * std::log2 (freq / b.frequencyHz);
-                    }
-                    else
-                    {
-                        const double dist = std::log2 (freq / b.frequencyHz);
-                        db += b.gainDb * std::exp (-dist * dist * 1.6);
-                    }
-                }
-            }
-            db = juce::jlimit (-24.0, 24.0, db);
-            const float x = area.getX() + 3.0f + norm * (area.getWidth() - 6.0f);
-            const float y = area.getCentreY() - static_cast<float> (db / 24.0) * (area.getHeight() * 0.42f);
-            if (s == 0) curve.startNewSubPath (x, y);
-            else        curve.lineTo (x, y);
-        }
-
-        const juce::Colour lineCol = proQActive ? TabLogicTheme::kAmberTape
-                                   : (eq.enabled ? juce::Colour (0xff7ac74f) : TabLogicTheme::kMutedCream.withAlpha (0.38f));
-        g.setColour (lineCol);
-        g.strokePath (curve, juce::PathStrokeType (1.5f));
-
-        g.setColour (proQActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.7f));
-        g.setFont (TabLogicTheme::uiFont (7.8f, true));
-        g.drawText (proQActive ? "PRO-Q 4" : (hasProQ ? "PRO-Q BYP" : "EQ"),
-                    area.toNearestInt().reduced (4, 1), juce::Justification::topLeft);
-
-        g.setColour (proQActive ? TabLogicTheme::kAmberTape.withAlpha (0.5f) : TabLogicTheme::kWalnutEdge);
-        g.drawRoundedRectangle (area.reduced (0.5f), 4.0f, 0.9f);
     }
 }
 
@@ -362,8 +306,8 @@ void MixerView::Strip::paint (juce::Graphics& g)
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 
     if (! eqThumbBounds.isEmpty() && track != nullptr)
-        drawStripEqThumb (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track),
-                          TabLogicPluginSlots::getTrackProQ4 (*track));
+        TabLogicProQ4::drawEqThumbnail (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track),
+                                        TabLogicPluginSlots::getTrackProQ4 (*track), false);
 
     g.setColour (isSelected ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
                             : (isAuxBus ? accent.withAlpha (0.55f) : TabLogicTheme::kWalnutEdge));
@@ -646,13 +590,30 @@ MixerView::MixerView (te::Edit& editToUse)
     addAndMakeVisible (*masterStrip);
 
     rebuildStrips();
+    startTimerHz (15);
 }
 
 MixerView::~MixerView()
 {
+    stopTimer();
     strips.clear();
     auxDivider.reset();
     masterStrip.reset();
+}
+
+void MixerView::timerCallback()
+{
+    if (! isVisible())
+        return;
+
+    for (auto* s : strips)
+    {
+        if (s != nullptr && s->track != nullptr && ! s->eqThumbBounds.isEmpty()
+            && TabLogicPluginSlots::getTrackProQ4 (*s->track) != nullptr)
+        {
+            s->repaint (s->eqThumbBounds);
+        }
+    }
 }
 
 void MixerView::setSelectedTrackIndex (int idx)

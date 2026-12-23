@@ -5,6 +5,7 @@
 
 #include "TunerCard.h"
 #include "EqWindow.h"
+#include "ProQ4CurveReader.h"
 #include "TrackSends.h"
 #include "ArrangementMarkers.h"
 #include "PluginSlotMenu.h"
@@ -629,7 +630,37 @@ namespace TabLogicSelfTest
                     auto* pq2 = TabLogicPluginSlots::openOrInsertProQ4 (*eqEdit, *eqTr, false, nullptr);
                     r.check (pq1 != nullptr && pq1 == pq2 && TabLogicPluginSlots::getTrackProQ4 (*eqTr) == pq1,
                              "Logic-style 1-click Pro-Q 4 EQ inserts once & reopens idempotently");
-                    if (pq1 != nullptr) pq1->deleteFromParent();
+
+                    // Verify live Pro-Q 4 parameter reader mimics real plugin EQ curve!
+                    bool proQCurveOk = false;
+                    juce::String proQCurveDetail;
+                    if (pq1 != nullptr)
+                    {
+                        if (auto* inst = pq1->getAudioPluginInstance())
+                        {
+                            for (auto* p : inst->getParameters())
+                            {
+                                const auto low = p->getName (64).trim().toLowerCase();
+                                if (low == "band 1 used")    p->setValue (1.0f);
+                                if (low == "band 1 enabled") p->setValue (1.0f);
+                                if (low == "band 1 gain")    p->setValue (0.75f); // ~+15 dB boost
+                            }
+                            const auto snap = TabLogicProQ4::readLiveSnapshot (pq1);
+                            if (! snap.activeBands.empty())
+                            {
+                                const double peakHz = snap.activeBands[0].frequencyHz;
+                                const double peakDb = TabLogicProQ4::evaluateSnapshotDb (snap, peakHz);
+                                proQCurveOk = (peakDb > 6.0);
+                                proQCurveDetail = "bands=" + juce::String (static_cast<int> (snap.activeBands.size()))
+                                                + ", f=" + juce::String (peakHz, 1) + "Hz"
+                                                + ", gain=" + juce::String (peakDb, 1) + "dB";
+                            }
+                        }
+                        pq1->deleteFromParent();
+                    }
+                    r.check (proQCurveOk,
+                             "Live Pro-Q 4 EQ thumbnail mirrors real VST3 band parameters & magnitude curve",
+                             proQCurveDetail);
 
                     auto* verbBus = TrackSendsState::ensureAuxBusWithPreset (*eqEdit, 0, "VintageVerb", "ValhallaVintageVerb");
                     bool hasVerbFx = false;
