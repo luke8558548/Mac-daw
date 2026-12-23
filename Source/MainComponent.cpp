@@ -269,6 +269,7 @@ MainComponent::~MainComponent()
 {
     stopTimer();
     releaseAllMusicalTypingNotes();
+    musicalTypingWindow.reset();
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
@@ -703,6 +704,21 @@ void MainComponent::releaseAllMusicalTypingNotes()
             track->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, note), typingMidiSourceId);
     }
     heldTypingNotes.clear();
+    syncMusicalTypingWindow();
+}
+
+void MainComponent::syncMusicalTypingWindow()
+{
+    if (musicalTypingWindow == nullptr)
+        return;
+
+    juce::String trackName = "Track 1";
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    if (! tracks.isEmpty())
+        trackName = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]->getName();
+
+    musicalTypingWindow->getTypingContent().setState (musicalTypingOctave, musicalTypingVelocity,
+                                                      trackName, heldTypingNotes);
 }
 
 void MainComponent::toggleMusicalTyping()
@@ -713,12 +729,99 @@ void MainComponent::toggleMusicalTyping()
 
     if (musicalTypingEnabled)
     {
+        if (musicalTypingWindow == nullptr)
+        {
+            musicalTypingWindow = std::make_unique<MusicalTypingWindow> (
+                lookAndFeel,
+                [this]
+                {
+                    if (musicalTypingEnabled)
+                        toggleMusicalTyping();
+                });
+
+            auto& tc = musicalTypingWindow->getTypingContent();
+            tc.onNoteOn = [this] (int midiNote, int velocity)
+            {
+                auto tracks = TrackSendsState::getMusicalTracks (*edit);
+                if (! tracks.isEmpty())
+                {
+                    tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
+                        ->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (velocity)),
+                                                 typingMidiSourceId);
+                    recentLiveNotes.push_back ({ midiNote, velocity, juce::Time::getMillisecondCounterHiRes() * 0.001 });
+                    if (recentLiveNotes.size() > 256)
+                        recentLiveNotes.erase (recentLiveNotes.begin());
+                }
+            };
+            tc.onNoteOff = [this] (int midiNote)
+            {
+                auto tracks = TrackSendsState::getMusicalTracks (*edit);
+                if (! tracks.isEmpty())
+                    tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
+                        ->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, midiNote), typingMidiSourceId);
+            };
+            tc.onSendCC = [this] (int ccNumber, int value)
+            {
+                auto tracks = TrackSendsState::getMusicalTracks (*edit);
+                if (! tracks.isEmpty())
+                    tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
+                        ->injectLiveMidiMessage (juce::MidiMessage::controllerEvent (1, ccNumber, juce::jlimit (0, 127, value)),
+                                                 typingMidiSourceId);
+            };
+            tc.onPitchWheel = [this] (int wheelVal)
+            {
+                auto tracks = TrackSendsState::getMusicalTracks (*edit);
+                if (! tracks.isEmpty())
+                    tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
+                        ->injectLiveMidiMessage (juce::MidiMessage::pitchWheel (1, juce::jlimit (0, 16383, wheelVal)),
+                                                 typingMidiSourceId);
+            };
+            tc.onOctaveChanged = [this] (int newOct)
+            {
+                releaseAllMusicalTypingNotes();
+                musicalTypingOctave = juce::jlimit (1, 6, newOct);
+                syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave)
+                                         + ", Vel " + juce::String (musicalTypingVelocity) + ")", juce::dontSendNotification);
+                syncMusicalTypingWindow();
+                repaint (lcdBounds);
+            };
+            tc.onVelocityChanged = [this] (int newVel)
+            {
+                musicalTypingVelocity = juce::jlimit (16, 127, newVel);
+                syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave)
+                                         + ", Vel " + juce::String (musicalTypingVelocity) + ")", juce::dontSendNotification);
+                syncMusicalTypingWindow();
+            };
+            tc.onForwardKeyPress = [this] (const juce::KeyPress& k) { return keyPressed (k); };
+            tc.onForwardKeyState = [this] (bool down)               { return keyStateChanged (down); };
+        }
+
+        // Position near bottom-center of main window so it floats cleanly like Logic Pro's Cmd+K window
+        if (isShowing())
+        {
+            const auto mainScreen = getScreenBounds();
+            const int wx = mainScreen.getCentreX() - musicalTypingWindow->getWidth() / 2;
+            const int wy = juce::jmax (mainScreen.getY() + 80, mainScreen.getBottom() - musicalTypingWindow->getHeight() - 48);
+            musicalTypingWindow->setTopLeftPosition (wx, wy);
+        }
+
+        syncMusicalTypingWindow();
+        musicalTypingWindow->setVisible (true);
+        if (isShowing())
+        {
+            musicalTypingWindow->toFront (true);
+            musicalTypingWindow->getTypingContent().grabKeyboardFocus();
+        }
+
         syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave)
-                                 + "): A-K plays loaded VST3/AU, Z/X shifts octave, Cmd+K to exit.",
+                                 + ", Vel " + juce::String (musicalTypingVelocity)
+                                 + "): A–P plays loaded VST3/AU, Z/X octave, C/V velocity, Tab sustain, Cmd+K to close.",
                                  juce::dontSendNotification);
     }
     else
     {
+        if (musicalTypingWindow != nullptr)
+            musicalTypingWindow->setVisible (false);
         syncStatusLabel.setText ("Musical Typing OFF  |  iCloud sync: " + syncRootDir.getFullPathName(),
                                  juce::dontSendNotification);
     }
@@ -743,6 +846,7 @@ void MainComponent::selectTrack (int trackIdx)
     pluginHostView->setSelectedTrackIndex (selectedTrackIdx);
 
     routeMidiInputsToSelectedTrack();
+    syncMusicalTypingWindow();
 
     if (activeBottomPane != BottomPane::None)
         setBottomPane (activeBottomPane);
@@ -1195,7 +1299,16 @@ void MainComponent::mouseDown (const juce::MouseEvent& e)
 
     if (getLcdKeyBounds().contains (e.getPosition()))
     {
-        showKeySignatureMenu();
+        if (musicalTypingEnabled && musicalTypingWindow != nullptr && ! e.mods.isRightButtonDown())
+        {
+            musicalTypingWindow->setVisible (true);
+            musicalTypingWindow->toFront (true);
+            musicalTypingWindow->getTypingContent().grabKeyboardFocus();
+        }
+        else
+        {
+            showKeySignatureMenu();
+        }
         return;
     }
 
@@ -1302,21 +1415,39 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (key == juce::KeyPress::leftKey)  { timelineView->setVisibleBars (16.0); return true; }
     }
 
-    // Logic Pro Musical Typing mode (A-K plays loaded VST3/AU live, Z/X shifts octave!)
+    // Logic Pro Musical Typing mode (A-P plays loaded VST3/AU live, Z/X shifts octave, C/V velocity!)
     if (musicalTypingEnabled)
     {
         if (c == 'z')
         {
             releaseAllMusicalTypingNotes();
             musicalTypingOctave = juce::jlimit (1, 6, musicalTypingOctave - 1);
-            syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave) + ")", juce::dontSendNotification);
+            syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave)
+                                     + ", Vel " + juce::String (musicalTypingVelocity) + ")", juce::dontSendNotification);
+            syncMusicalTypingWindow();
+            repaint (lcdBounds);
             return true;
         }
         if (c == 'x')
         {
             releaseAllMusicalTypingNotes();
             musicalTypingOctave = juce::jlimit (1, 6, musicalTypingOctave + 1);
-            syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave) + ")", juce::dontSendNotification);
+            syncStatusLabel.setText ("Musical Typing ON (Octave C" + juce::String (musicalTypingOctave)
+                                     + ", Vel " + juce::String (musicalTypingVelocity) + ")", juce::dontSendNotification);
+            syncMusicalTypingWindow();
+            repaint (lcdBounds);
+            return true;
+        }
+        if (c == 'c')
+        {
+            musicalTypingVelocity = juce::jlimit (16, 127, musicalTypingVelocity - 16);
+            syncMusicalTypingWindow();
+            return true;
+        }
+        if (c == 'v')
+        {
+            musicalTypingVelocity = juce::jlimit (16, 127, musicalTypingVelocity + 16);
+            syncMusicalTypingWindow();
             return true;
         }
         for (const auto& def : kMusicalTypingMap)
@@ -1330,11 +1461,17 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
                     if (! tracks.isEmpty())
                     {
                         tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
-                            ->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (104)), typingMidiSourceId);
-                        recentLiveNotes.push_back ({ midiNote, 104, juce::Time::getMillisecondCounterHiRes() * 0.001 });
+                            ->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (musicalTypingVelocity)),
+                                                     typingMidiSourceId);
+                        recentLiveNotes.push_back ({ midiNote, musicalTypingVelocity, juce::Time::getMillisecondCounterHiRes() * 0.001 });
                         if (recentLiveNotes.size() > 256)
                             recentLiveNotes.erase (recentLiveNotes.begin());
                     }
+                    if (musicalTypingWindow != nullptr)
+                        musicalTypingWindow->getTypingContent().setLastPlayedLabel (
+                            juce::MidiMessage::getMidiNoteName (midiNote, true, true, 3)
+                            + "  •  vel " + juce::String (musicalTypingVelocity));
+                    syncMusicalTypingWindow();
                 }
                 return true;
             }
@@ -1368,6 +1505,7 @@ bool MainComponent::keyStateChanged (bool /*isKeyDown*/)
         return false;
     auto* track = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 
+    bool releasedAny = false;
     for (const auto& def : kMusicalTypingMap)
     {
         const int midiNote = juce::jlimit (12, 108, (musicalTypingOctave + 1) * 12 + def.semitoneOffset);
@@ -1376,8 +1514,11 @@ bool MainComponent::keyStateChanged (bool /*isKeyDown*/)
         {
             heldTypingNotes.erase (midiNote);
             track->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, midiNote), typingMidiSourceId);
+            releasedAny = true;
         }
     }
+    if (releasedAny)
+        syncMusicalTypingWindow();
     return false;
 }
 

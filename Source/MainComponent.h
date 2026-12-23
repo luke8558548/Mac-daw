@@ -13,6 +13,7 @@
 #include "SmartControlsView.h"
 #include "MidiFxPlugin.h"
 #include "NewTrackDialog.h"
+#include "MusicalTypingWindow.h"
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 
@@ -66,6 +67,7 @@ public:
     int  getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
     bool isInspectorVisible() const noexcept    { return showInspector; }
     bool isMusicalTypingEnabled() const noexcept{ return musicalTypingEnabled; }
+    bool isMusicalTypingWindowOpen() const noexcept { return musicalTypingWindow != nullptr && musicalTypingWindow->isVisible(); }
     BottomPane getBottomPane() const noexcept   { return activeBottomPane; }
 
 private:
@@ -260,6 +262,7 @@ private:
     void timerCallback() override;
     void routeMidiInputsToSelectedTrack();
     void releaseAllMusicalTypingNotes();
+    void syncMusicalTypingWindow();
     void updateToolbarStates();
     void onRewindToStart();
     void onPlayToggle();
@@ -325,10 +328,12 @@ private:
     struct CapturedMidiNote { int note; int velocity; double timeSec; };
     bool musicalTypingEnabled = false;
     int  musicalTypingOctave = 4; // C4 = MIDI 60
+    int  musicalTypingVelocity = 104;
     std::set<int> heldTypingNotes;
     std::vector<CapturedMidiNote> recentLiveNotes;
     te::MPESourceID typingMidiSourceId = te::createUniqueMPESourceID();
     juce::String selectedMidiInputName = "All MIDI Ins";
+    std::unique_ptr<MusicalTypingWindow> musicalTypingWindow;
 
     // Logic Pro LCD drag-tempo / drag-playhead / inline BPM edit state
     enum class LcdDragMode { None, DragBpm, DragPlayhead };

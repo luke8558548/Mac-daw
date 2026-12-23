@@ -689,14 +689,14 @@ namespace TabLogicSelfTest
         mainComp->toggleCycle();
         mainComp->toggleClick();
         mainComp->toggleMusicalTyping();
-        const bool typingOn = mainComp->isMusicalTypingEnabled();
+        const bool typingOn = mainComp->isMusicalTypingEnabled() && mainComp->isMusicalTypingWindowOpen();
         mainComp->toggleMusicalTyping();
         const auto menus = mainComp->getMenuBarNames();
         r.check (menus.size() == 7 && menus[0] == "File" && menus[3] == "MIDI" && menus[4] == "View",
                  "Native macOS Menu Bar exposes File, Edit, Track, MIDI, View, Transport, Plugins",
                  menus.joinIntoString (" | "));
-        r.check (typingOn && ! mainComp->isMusicalTypingEnabled(),
-                 "Logic Pro Musical Typing (Cmd+K) toggles cleanly");
+        r.check (typingOn && ! mainComp->isMusicalTypingEnabled() && ! mainComp->isMusicalTypingWindowOpen(),
+                 "Logic Pro floating Musical Typing Keyboard window (Cmd+K) opens & closes cleanly");
         const double origBpm = mainComp->getBpm();
         mainComp->setBpm (132.5);
         const bool bpmSetOk = std::abs (mainComp->getBpm() - 132.5) < 0.01;
