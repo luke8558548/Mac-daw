@@ -49,6 +49,7 @@ target_sources(TabLogicDAW PRIVATE
     Source/FlexWarpEngine.h
     Source/LogicProjectImporter.h
     Source/MidiControllerView.h
+    Source/ChannelStripPresets.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h

@@ -50,6 +50,8 @@ namespace
         kTrackPackTakes,
         kTrackOpenEq,
         kTrackOpenPluginGui,
+        kTrackSavePreset,
+        kTrackLoadPreset,
         kTrackClearPlugins,
         // View
         kViewToggleInspector = 400,
@@ -316,6 +318,7 @@ void MainComponent::buildWorkspaceViews()
     inspectorView->onOpenPluginBrowser = openFilteredPlugins;
     inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
     inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
+    inspectorView->onStatusMessage     = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
@@ -701,6 +704,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSeparator();
         m.addItem (kTrackOpenEq,        "Open 7-Band Revamp EQ...");
         m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
+        m.addSeparator();
+        m.addItem (kTrackSavePreset,    "Save Channel Strip Preset As...");
+        m.addItem (kTrackLoadPreset,    "Open / Load Channel Strip Preset...");
+        m.addSeparator();
         m.addItem (kTrackClearPlugins,  "Remove External Plugins on Track");
     }
     else if (menuName == "MIDI")
@@ -876,6 +883,8 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             break;
         case kTrackOpenEq:        openEqWindow (selectedTrackIdx); break;
         case kTrackOpenPluginGui: pluginHostView->openActivePluginGUI(); break;
+        case kTrackSavePreset:    inspectorView->saveCurrentChannelStripPreset(); break;
+        case kTrackLoadPreset:    inspectorView->loadChannelStripPresetFromFile(); break;
         case kTrackClearPlugins:  pluginHostView->clearTrackExternalPlugins(); break;
 
         case kViewToggleInspector:     toggleInspector(); break;

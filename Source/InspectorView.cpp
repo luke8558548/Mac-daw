@@ -373,15 +373,116 @@ InspectorView::~InspectorView()
     masterMeter.setMeasurer (nullptr);
 }
 
+void InspectorView::saveCurrentChannelStripPreset()
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+
+    juce::Component::SafePointer<InspectorView> safeThis (this);
+    TabLogicChannelStripPresets::showSavePresetDialog (*t, [safeThis] (const juce::String& msg)
+    {
+        if (safeThis != nullptr && safeThis->onStatusMessage)
+            safeThis->onStatusMessage (msg);
+    });
+}
+
+void InspectorView::loadChannelStripPresetFromFile()
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+
+    juce::Component::SafePointer<InspectorView> safeThis (this);
+    TabLogicChannelStripPresets::showLoadPresetFileChooser (edit, *t, [safeThis] (const juce::String& msg)
+    {
+        if (safeThis == nullptr) return;
+        safeThis->refreshFromEdit();
+        if (safeThis->onMixChanged) safeThis->onMixChanged();
+        if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+    });
+}
+
 void InspectorView::openSettingPresetMenu()
 {
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+
+    const auto savedPresets = TabLogicChannelStripPresets::listSavedPresets();
+
     juce::PopupMenu m;
-    m.addSectionHeader ("CHANNEL STRIP SETTING");
+    m.addSectionHeader ("CHANNEL STRIP SETTING  (" + t->getName() + ")");
+    m.addItem (100, "Save Channel Strip Preset As...");
+    m.addItem (101, "Open / Load Preset File (.tlcst)...");
+    m.addSeparator();
+    m.addItem (102, "Copy Channel Strip Setting");
+    m.addItem (103, "Paste Channel Strip Setting", TabLogicChannelStripPresets::hasClipboard());
+
+    // User Saved Channel Strip Presets (1-click recall, grouped cleanly by category!)
+    m.addSeparator();
+    m.addSectionHeader ("MY SAVED PRESETS (" + juce::String (static_cast<int> (savedPresets.size())) + ")");
+    if (savedPresets.empty())
+    {
+        m.addItem (999, "No saved presets yet - click Save above!", false);
+    }
+    else
+    {
+        std::map<juce::String, std::vector<int>> byCategory;
+        for (int i = 0; i < static_cast<int> (savedPresets.size()); ++i)
+            byCategory[savedPresets[static_cast<size_t> (i)].category].push_back (i);
+
+        // Top-level "User" presets appear directly for instant 1-click loading
+        if (auto it = byCategory.find ("User"); it != byCategory.end())
+        {
+            for (int idx : it->second)
+            {
+                const auto& pe = savedPresets[static_cast<size_t> (idx)];
+                juce::String lbl = pe.name;
+                if (pe.pluginCount > 0)
+                    lbl += "  [" + juce::String (pe.pluginCount) + " FX]";
+                m.addItem (1000 + idx, lbl);
+            }
+            byCategory.erase (it);
+        }
+
+        // Categorized presets (Keys, Vocals, Drums, Bass, Guitars, Synths, Mix Bus, etc.)
+        for (const auto& [cat, indices] : byCategory)
+        {
+            juce::PopupMenu sub;
+            for (int idx : indices)
+            {
+                const auto& pe = savedPresets[static_cast<size_t> (idx)];
+                juce::String lbl = pe.name;
+                if (pe.pluginCount > 0)
+                    lbl += "  [" + juce::String (pe.pluginCount) + " FX]";
+                sub.addItem (1000 + idx, lbl);
+            }
+            m.addSubMenu (cat, sub);
+        }
+    }
+
+    // Manage Presets submenu (Export, Delete, Reveal in Finder)
+    {
+        juce::PopupMenu mgmt;
+        mgmt.addItem (104, "Export Preset File As (.tlcst)...");
+        if (! savedPresets.empty())
+        {
+            juce::PopupMenu delMenu;
+            for (int i = 0; i < static_cast<int> (savedPresets.size()); ++i)
+            {
+                const auto& pe = savedPresets[static_cast<size_t> (i)];
+                delMenu.addItem (2000 + i, pe.category + " / " + pe.name);
+            }
+            mgmt.addSubMenu ("Delete Saved Preset", delMenu);
+        }
+        mgmt.addSeparator();
+        mgmt.addItem (105, "Reveal Presets Folder in Finder");
+        m.addSubMenu ("Manage Presets", mgmt);
+    }
+
+    m.addSeparator();
+    m.addSectionHeader ("FACTORY & UAD STUDIO CHAINS");
     m.addItem (1, "Warm Studio Piano (EQ + Bus 1 Reverb)");
     m.addItem (2, "Punchy Lead Vocal (HPF + Presence + Bus 1/2)");
     m.addItem (3, "Wide Lush Synth (Bus 1 Reverb + Bus 3 Chorus)");
-    m.addSeparator();
-    m.addSectionHeader ("UAD STUDIO CHAINS (1-CLICK)");
     m.addItem (4, "UAD Vocal Chain (Pro-Q 4 + UADx 1176 + LA-2A)");
     m.addItem (5, "UAD Analog Strip (Pro-Q 4 + UADx LA-6176)");
     m.addItem (6, "UAD Mastering Glue (UADx API 2500 + Ampex ATR-102)");
@@ -389,10 +490,74 @@ void InspectorView::openSettingPresetMenu()
     m.addItem (9, "Reset Channel Strip (EQ, Sends, Pan, Vol)");
 
     juce::Component::SafePointer<InspectorView> safeThis (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis] (int id)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis, savedPresets] (int id)
     {
-        if (safeThis != nullptr && id > 0)
+        if (safeThis == nullptr || id <= 0) return;
+        auto* tr = safeThis->getSelectedTrack();
+        if (tr == nullptr) return;
+
+        if (id == 100)
+        {
+            safeThis->saveCurrentChannelStripPreset();
+        }
+        else if (id == 101)
+        {
+            safeThis->loadChannelStripPresetFromFile();
+        }
+        else if (id == 102)
+        {
+            TabLogicChannelStripPresets::copyTrackToClipboard (*tr);
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage ("Copied channel strip setting from '" + tr->getName() + "'");
+        }
+        else if (id == 103)
+        {
+            juce::String msg;
+            if (TabLogicChannelStripPresets::pasteClipboardToTrack (safeThis->edit, *tr, &msg))
+            {
+                safeThis->refreshFromEdit();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+            }
+        }
+        else if (id == 104)
+        {
+            TabLogicChannelStripPresets::showExportPresetFileChooser (*tr, [safeThis] (const juce::String& msg)
+            {
+                if (safeThis != nullptr && safeThis->onStatusMessage)
+                    safeThis->onStatusMessage (msg);
+            });
+        }
+        else if (id == 105)
+        {
+            TabLogicChannelStripPresets::getPresetsDirectory().revealToUser();
+        }
+        else if (id >= 1000 && id < 2000)
+        {
+            const int idx = id - 1000;
+            if (idx >= 0 && idx < static_cast<int> (savedPresets.size()))
+            {
+                juce::String msg;
+                TabLogicChannelStripPresets::loadTrackPresetFromFile (safeThis->edit, *tr, savedPresets[static_cast<size_t> (idx)].file, &msg);
+                safeThis->refreshFromEdit();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+            }
+        }
+        else if (id >= 2000 && id < 3000)
+        {
+            const int idx = id - 2000;
+            if (idx >= 0 && idx < static_cast<int> (savedPresets.size()))
+            {
+                const auto& pe = savedPresets[static_cast<size_t> (idx)];
+                if (pe.file.deleteFile() && safeThis->onStatusMessage)
+                    safeThis->onStatusMessage ("Deleted channel strip preset '" + pe.name + "'");
+            }
+        }
+        else
+        {
             safeThis->applyChannelStripPreset (id);
+        }
     });
 }
 

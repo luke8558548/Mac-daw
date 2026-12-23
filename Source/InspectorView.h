@@ -7,6 +7,7 @@
 #include "TrackSends.h"
 #include "PluginSlotMenu.h"
 #include "MidiFxPlugin.h"
+#include "ChannelStripPresets.h"
 
 #include <array>
 #include <functional>
@@ -34,6 +35,8 @@ public:
     int  getFocusedAuxBus() const noexcept { return focusedAuxBusIdx; }
     void refreshFromEdit();
     void applyChannelStripPreset (int presetId);
+    void saveCurrentChannelStripPreset();
+    void loadChannelStripPresetFromFile();
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -43,6 +46,7 @@ public:
     std::function<void (int trackIdx, TabLogicPluginSlots::SlotKind)>  onOpenPluginBrowser;
     std::function<void ()>                                             onAddTrack;
     std::function<void ()>                                             onMixChanged;
+    std::function<void (const juce::String&)>                          onStatusMessage;
 
 private:
     void timerCallback() override;

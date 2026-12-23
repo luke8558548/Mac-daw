@@ -1,0 +1,538 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <tracktion_engine/tracktion_engine.h>
+#include "EqWindow.h"
+#include "TrackSends.h"
+#include "MidiFxPlugin.h"
+#include "PluginSlotMenu.h"
+
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <memory>
+#include <vector>
+
+namespace te = tracktion;
+
+/**
+ * Logic Pro-style Channel Strip Settings (.tlcst) Save, Load, Browse, Copy/Paste & Delete manager.
+ *
+ * Captures and restores a complete channel strip losslessly:
+ *  - Instrument plugin (VST3 / AU) + full flushed plugin preset state + bypass state
+ *  - All Audio FX plugins in exact signal-chain order + full flushed XML states + bypass states
+ *  - Track MIDI FX (Arpeggiator / Chord Trigger / Transposer / etc.)
+ *  - 7-Band Revamp EQ state
+ *  - Bus Sends (Slots 1 & 2, auto-creating Aux Buses if needed) & Output Bus routing
+ *  - Track Volume (dB) & Pan
+ *
+ * Stored as human-readable .tlcst XML files in:
+ *   ~/Library/Mobile Documents/com~apple~CloudDocs/LukeDAW/ChannelStripPresets/
+ * (falling back to ~/Library/Application Support/TabLogicDAW/ChannelStripPresets/ if iCloud Drive is absent).
+ */
+namespace TabLogicChannelStripPresets
+{
+    struct PresetEntry
+    {
+        juce::File file;
+        juce::String name;
+        juce::String category;
+        int pluginCount = 0;
+    };
+
+    inline juce::File getPresetsDirectory()
+    {
+        auto icloudRoot = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                              .getChildFile ("Library/Mobile Documents/com~apple~CloudDocs/LukeDAW");
+        juce::File baseDir = icloudRoot.isDirectory()
+                                 ? icloudRoot.getChildFile ("ChannelStripPresets")
+                                 : juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                       .getChildFile ("TabLogicDAW/ChannelStripPresets");
+        baseDir.createDirectory();
+        return baseDir;
+    }
+
+    inline juce::StringArray getDefaultCategories()
+    {
+        return { "User", "Keys", "Vocals", "Drums", "Bass", "Guitars", "Synths", "Mix Bus" };
+    }
+
+    inline juce::String sanitizeFileName (const juce::String& raw)
+    {
+        juce::String cleaned = juce::File::createLegalFileName (raw.trim());
+        cleaned = cleaned.replaceCharacter ('/', '_').replaceCharacter (':', '_');
+        if (cleaned.isEmpty())
+            cleaned = "Untitled Preset";
+        return cleaned;
+    }
+
+    /** Captures a full lossless snapshot of an AudioTrack's channel strip into XML. */
+    inline std::unique_ptr<juce::XmlElement> captureTrackToXml (te::AudioTrack& track,
+                                                                const juce::String& presetName,
+                                                                const juce::String& category = "User")
+    {
+        auto root = std::make_unique<juce::XmlElement> ("ChannelStripPreset");
+        root->setAttribute ("version", 1);
+        root->setAttribute ("name", presetName.isNotEmpty() ? presetName : track.getName());
+        root->setAttribute ("category", category.isNotEmpty() ? category : "User");
+        root->setAttribute ("trackKind", track.state.getProperty ("trackKind", "instrument").toString());
+        root->setAttribute ("savedAt", juce::Time::getCurrentTime().toISO8601 (true));
+
+        double volDb = 0.0;
+        double pan   = 0.0;
+        if (auto* vp = track.getVolumePlugin())
+        {
+            volDb = vp->getVolumeDb();
+            pan   = vp->getPan();
+        }
+        root->setAttribute ("volumeDb", volDb);
+        root->setAttribute ("pan", pan);
+        root->setAttribute ("outputBusIndex", TrackSendsState::getTrackOutputBusIndex (track));
+
+        // 1. 7-Band Revamp EQ
+        auto* eqEl = root->createNewChildElement ("RevampEq");
+        const auto eq = RevampEqState::loadFromTrack (track);
+        eqEl->setAttribute ("json", juce::JSON::toString (eq.toJson(), true));
+
+        // 2. Bus Sends
+        auto* sendsEl = root->createNewChildElement ("Sends");
+        const auto sends = TrackSendsState::loadFromTrack (track);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto& sl = sends.slots[static_cast<size_t> (i)];
+            auto* slotEl = sendsEl->createNewChildElement ("Slot");
+            slotEl->setAttribute ("index", i);
+            slotEl->setAttribute ("busIndex", sl.busIndex);
+            slotEl->setAttribute ("busName", sl.busName);
+            slotEl->setAttribute ("gainDb", sl.gainDb);
+            slotEl->setAttribute ("enabled", sl.enabled);
+        }
+
+        // 3. MIDI FX (if present)
+        if (auto* mfx = TabLogicMidiFx::getTrackMidiFx (track))
+        {
+            auto* mfxEl = root->createNewChildElement ("MidiFx");
+            mfxEl->setAttribute ("enabled", mfx->isEnabled());
+            if (auto stateXml = mfx->state.createXml())
+                mfxEl->addChildElement (stateXml.release());
+        }
+
+        // 4. All External Plugins (Instrument + Audio FX in exact signal-chain order)
+        auto* pluginsEl = root->createNewChildElement ("Plugins");
+        int extCount = 0;
+        for (auto* p : track.pluginList)
+        {
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+            {
+                ext->flushPluginStateToValueTree();
+                auto* plugEl = pluginsEl->createNewChildElement ("Plugin");
+                plugEl->setAttribute ("name", ext->desc.name);
+                plugEl->setAttribute ("format", ext->desc.pluginFormatName);
+                plugEl->setAttribute ("manufacturer", ext->desc.manufacturerName);
+                plugEl->setAttribute ("fileOrIdentifier", ext->desc.fileOrIdentifier);
+                plugEl->setAttribute ("uniqueId", ext->desc.uniqueId);
+                plugEl->setAttribute ("isInstrument", ext->desc.isInstrument);
+                plugEl->setAttribute ("enabled", ext->isEnabled());
+
+                if (auto stateXml = ext->state.createXml())
+                {
+                    auto* wrap = plugEl->createNewChildElement ("PluginState");
+                    wrap->addChildElement (stateXml.release());
+                }
+                ++extCount;
+            }
+        }
+        root->setAttribute ("pluginCount", extCount);
+        return root;
+    }
+
+    inline bool saveTrackPresetToFile (te::AudioTrack& track,
+                                       const juce::File& targetFile,
+                                       const juce::String& presetName,
+                                       const juce::String& category = "User")
+    {
+        targetFile.getParentDirectory().createDirectory();
+        auto xml = captureTrackToXml (track, presetName, category);
+        if (xml == nullptr)
+            return false;
+        return xml->writeTo (targetFile);
+    }
+
+    inline bool findMatchingPluginDescription (te::Engine& engine,
+                                               const juce::XmlElement& plugEl,
+                                               juce::PluginDescription& outDesc)
+    {
+        const auto name   = plugEl.getStringAttribute ("name");
+        const auto fmt    = plugEl.getStringAttribute ("format");
+        const auto fileId = plugEl.getStringAttribute ("fileOrIdentifier");
+        const bool isInst = plugEl.getBoolAttribute ("isInstrument", false);
+        const auto types  = engine.getPluginManager().knownPluginList.getTypes();
+
+        // Pass 1: exact fileOrIdentifier + format match
+        if (fileId.isNotEmpty())
+        {
+            for (const auto& d : types)
+                if (d.fileOrIdentifier == fileId && d.pluginFormatName == fmt)
+                {
+                    outDesc = d;
+                    return true;
+                }
+        }
+
+        // Pass 2: exact name + format + instrument flag
+        for (const auto& d : types)
+            if (d.name.equalsIgnoreCase (name) && d.pluginFormatName == fmt && d.isInstrument == isInst)
+            {
+                outDesc = d;
+                return true;
+            }
+
+        // Pass 3: exact name (prefer VST3)
+        bool found = false;
+        for (const auto& d : types)
+        {
+            if (! d.name.equalsIgnoreCase (name))
+                continue;
+            if (! found || d.pluginFormatName == "VST3")
+            {
+                outDesc = d;
+                found = true;
+                if (d.pluginFormatName == "VST3")
+                    break;
+            }
+        }
+        return found;
+    }
+
+    /** Restores a full Channel Strip Preset XML onto an AudioTrack. */
+    inline bool applyXmlToTrack (te::Edit& edit,
+                                 te::AudioTrack& track,
+                                 const juce::XmlElement& root,
+                                 juce::String* outSummary = nullptr)
+    {
+        if (! root.hasTagName ("ChannelStripPreset"))
+        {
+            if (outSummary) *outSummary = "Invalid channel strip preset file.";
+            return false;
+        }
+
+        // 1. Remove existing ExternalPlugins & MIDI FX cleanly (keep Volume, Meter, AuxSend intact)
+        for (int i = track.pluginList.size(); --i >= 0;)
+        {
+            auto* p = track.pluginList[i];
+            if (dynamic_cast<te::ExternalPlugin*> (p) != nullptr
+                || dynamic_cast<TabLogicMidiFxPlugin*> (p) != nullptr)
+            {
+                p->deleteFromParent();
+            }
+        }
+
+        // 2. Restore MIDI FX (if saved)
+        if (auto* mfxEl = root.getChildByName ("MidiFx"))
+        {
+            if (auto* mfx = TabLogicMidiFx::ensureTrackMidiFx (edit, track))
+            {
+                if (auto* innerXml = mfxEl->getFirstChildElement())
+                {
+                    auto vt = juce::ValueTree::fromXml (*innerXml);
+                    if (vt.isValid())
+                        for (int pi = 0; pi < vt.getNumProperties(); ++pi)
+                        {
+                            const auto propId = vt.getPropertyName (pi);
+                            if (propId.toString() != "id")
+                                mfx->state.setProperty (propId, vt.getProperty (propId), nullptr);
+                        }
+                }
+                mfx->setEnabled (mfxEl->getBoolAttribute ("enabled", true));
+            }
+        }
+
+        // 3. Restore Instrument + Audio FX plugins in exact signal-chain order before VolumeAndPanPlugin
+        int loadedPlugins = 0;
+        juce::StringArray missingPlugins;
+
+        if (auto* pluginsEl = root.getChildByName ("Plugins"))
+        {
+            for (auto* plugEl : pluginsEl->getChildWithTagNameIterator ("Plugin"))
+            {
+                juce::PluginDescription match;
+                if (! findMatchingPluginDescription (edit.engine, *plugEl, match))
+                {
+                    missingPlugins.add (plugEl->getStringAttribute ("name"));
+                    continue;
+                }
+
+                auto created = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, match);
+                auto* ext = dynamic_cast<te::ExternalPlugin*> (created.get());
+                if (ext == nullptr)
+                {
+                    missingPlugins.add (match.name);
+                    continue;
+                }
+
+                int insertAt = track.pluginList.size();
+                if (auto* vp = track.getVolumePlugin())
+                {
+                    const int vIdx = track.pluginList.indexOf (vp);
+                    if (vIdx >= 0) insertAt = vIdx;
+                }
+                track.pluginList.insertPlugin (*created, insertAt, nullptr);
+
+                if (auto* stateWrap = plugEl->getChildByName ("PluginState"))
+                {
+                    if (auto* stateXml = stateWrap->getFirstChildElement())
+                    {
+                        auto vt = juce::ValueTree::fromXml (*stateXml);
+                        if (vt.isValid())
+                            ext->restorePluginStateFromValueTree (vt);
+                    }
+                }
+
+                ext->setEnabled (plugEl->getBoolAttribute ("enabled", true));
+                ++loadedPlugins;
+            }
+        }
+
+        // 4. Restore 7-Band Revamp EQ
+        if (auto* eqEl = root.getChildByName ("RevampEq"))
+        {
+            const auto eqJson = juce::JSON::parse (eqEl->getStringAttribute ("json"));
+            if (! eqJson.isVoid())
+                RevampEqState::saveToTrack (track, RevampEqState::fromJson (eqJson));
+        }
+
+        // 5. Restore Bus Sends (Slots 1 & 2)
+        if (auto* sendsEl = root.getChildByName ("Sends"))
+        {
+            TrackSendsState sends;
+            for (auto* slotEl : sendsEl->getChildWithTagNameIterator ("Slot"))
+            {
+                const int idx = slotEl->getIntAttribute ("index", -1);
+                if (idx >= 0 && idx < 2)
+                {
+                    auto& sl = sends.slots[static_cast<size_t> (idx)];
+                    sl.busIndex = slotEl->getIntAttribute ("busIndex", -1);
+                    sl.busName  = slotEl->getStringAttribute ("busName");
+                    sl.gainDb   = slotEl->getDoubleAttribute ("gainDb", -60.0);
+                    sl.enabled  = slotEl->getBoolAttribute ("enabled", false);
+                }
+            }
+            TrackSendsState::saveToTrack (track, sends);
+        }
+
+        // 6. Restore Output Bus Routing, Volume & Pan
+        if (! TrackSendsState::isAuxBusTrack (track))
+        {
+            const int outBus = root.getIntAttribute ("outputBusIndex", -1);
+            TrackSendsState::setTrackOutputBus (edit, track, outBus);
+        }
+
+        if (auto* vp = track.getVolumePlugin())
+        {
+            vp->setVolumeDb (static_cast<float> (juce::jlimit (-60.0, 6.0, root.getDoubleAttribute ("volumeDb", 0.0))));
+            vp->setPan (static_cast<float> (juce::jlimit (-1.0, 1.0, root.getDoubleAttribute ("pan", 0.0))));
+        }
+
+        edit.getTransport().ensureContextAllocated();
+        edit.restartPlayback();
+
+        if (outSummary != nullptr)
+        {
+            const auto nm = root.getStringAttribute ("name", "Preset");
+            juce::String msg = "Loaded preset '" + nm + "' (" + juce::String (loadedPlugins) + " plugin"
+                             + (loadedPlugins == 1 ? "" : "s") + ")";
+            if (! missingPlugins.isEmpty())
+                msg += " - missing: " + missingPlugins.joinIntoString (", ");
+            *outSummary = msg;
+        }
+        return true;
+    }
+
+    inline bool loadTrackPresetFromFile (te::Edit& edit,
+                                         te::AudioTrack& track,
+                                         const juce::File& file,
+                                         juce::String* outSummary = nullptr)
+    {
+        if (! file.existsAsFile())
+        {
+            if (outSummary) *outSummary = "Preset file not found.";
+            return false;
+        }
+        auto xml = juce::XmlDocument::parse (file);
+        if (xml == nullptr)
+        {
+            if (outSummary) *outSummary = "Could not parse preset XML: " + file.getFileName();
+            return false;
+        }
+        return applyXmlToTrack (edit, track, *xml, outSummary);
+    }
+
+    /** Scans the presets directory recursively for all saved .tlcst channel strip presets. */
+    inline std::vector<PresetEntry> listSavedPresets()
+    {
+        std::vector<PresetEntry> entries;
+        const auto rootDir = getPresetsDirectory();
+        if (! rootDir.isDirectory())
+            return entries;
+
+        juce::Array<juce::File> files;
+        rootDir.findChildFiles (files, juce::File::findFiles, true, "*.tlcst");
+
+        for (const auto& f : files)
+        {
+            PresetEntry e;
+            e.file = f;
+            e.name = f.getFileNameWithoutExtension();
+            const auto relParent = f.getParentDirectory().getRelativePathFrom (rootDir);
+            e.category = (relParent == "." || relParent.isEmpty()) ? "User" : relParent;
+
+            if (auto xml = juce::XmlDocument::parse (f))
+            {
+                const auto xmlName = xml->getStringAttribute ("name");
+                const auto xmlCat  = xml->getStringAttribute ("category");
+                if (xmlName.isNotEmpty()) e.name = xmlName;
+                if (xmlCat.isNotEmpty())  e.category = xmlCat;
+                e.pluginCount = xml->getIntAttribute ("pluginCount", 0);
+            }
+            entries.push_back (std::move (e));
+        }
+
+        std::sort (entries.begin(), entries.end(), [] (const PresetEntry& a, const PresetEntry& b)
+        {
+            if (a.category != b.category)
+            {
+                if (a.category == "User") return true;
+                if (b.category == "User") return false;
+                return a.category.compareIgnoreCase (b.category) < 0;
+            }
+            return a.name.compareIgnoreCase (b.name) < 0;
+        });
+
+        return entries;
+    }
+
+    //==========================================================================
+    // Session Clipboard for instant Copy / Paste Channel Strip Setting
+    inline std::unique_ptr<juce::XmlElement>& getClipboardStorage()
+    {
+        static std::unique_ptr<juce::XmlElement> clip;
+        return clip;
+    }
+
+    inline bool hasClipboard()
+    {
+        return getClipboardStorage() != nullptr;
+    }
+
+    inline void copyTrackToClipboard (te::AudioTrack& track)
+    {
+        getClipboardStorage() = captureTrackToXml (track, track.getName(), "Clipboard");
+    }
+
+    inline bool pasteClipboardToTrack (te::Edit& edit, te::AudioTrack& track, juce::String* outSummary = nullptr)
+    {
+        auto& clip = getClipboardStorage();
+        if (clip == nullptr)
+            return false;
+        return applyXmlToTrack (edit, track, *clip, outSummary);
+    }
+
+    //==========================================================================
+    // Interactive Save Dialog + Native FileChooser Load / Export Helpers
+    inline void showSavePresetDialog (te::AudioTrack& track,
+                                      std::function<void (const juce::String& statusMsg)> onFinished = {})
+    {
+        auto safeTrack = te::AudioTrack::Ptr (&track);
+        auto* aw = new juce::AlertWindow ("Save Channel Strip Preset",
+                                          "Saves Instrument, Audio FX chain (with full plugin states), MIDI FX, EQ, Sends, Pan, and Volume.",
+                                          juce::MessageBoxIconType::NoIcon);
+        aw->addTextEditor ("presetName", track.getName(), "Preset Name:");
+        aw->addComboBox ("category", getDefaultCategories(), "Category:");
+        aw->addButton ("Save Preset", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        aw->addButton ("Cancel",      0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, safeTrack, onFinished] (int res)
+        {
+            if (res == 1 && safeTrack != nullptr)
+            {
+                const auto name = aw->getTextEditorContents ("presetName").trim();
+                const auto cat  = aw->getComboBoxComponent ("category")->getText().trim();
+                const auto safeName = sanitizeFileName (name.isEmpty() ? safeTrack->getName() : name);
+                const auto safeCat  = cat.isEmpty() ? "User" : sanitizeFileName (cat);
+
+                juce::File dir = (safeCat == "User")
+                                     ? getPresetsDirectory()
+                                     : getPresetsDirectory().getChildFile (safeCat);
+                dir.createDirectory();
+                auto target = dir.getChildFile (safeName + ".tlcst");
+
+                const bool ok = saveTrackPresetToFile (*safeTrack, target,
+                                                       name.isEmpty() ? safeTrack->getName() : name,
+                                                       cat.isEmpty() ? "User" : cat);
+                if (onFinished)
+                    onFinished (ok ? ("Saved channel strip preset '" + safeName + "' (" + safeCat + ")")
+                                   : "Failed to save channel strip preset.");
+            }
+            delete aw;
+        }), false);
+    }
+
+    inline std::shared_ptr<juce::FileChooser>& getActiveChooser()
+    {
+        static std::shared_ptr<juce::FileChooser> chooser;
+        return chooser;
+    }
+
+    inline void showLoadPresetFileChooser (te::Edit& edit,
+                                           te::AudioTrack& track,
+                                           std::function<void (const juce::String& statusMsg)> onFinished = {})
+    {
+        auto safeTrack = te::AudioTrack::Ptr (&track);
+        auto chooser = std::make_shared<juce::FileChooser> (
+            "Load Channel Strip Preset (.tlcst)",
+            getPresetsDirectory(),
+            "*.tlcst");
+        getActiveChooser() = chooser;
+
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [chooser, &edit, safeTrack, onFinished] (const juce::FileChooser& fc)
+        {
+            const auto file = fc.getResult();
+            if (file.existsAsFile() && safeTrack != nullptr)
+            {
+                juce::String summary;
+                loadTrackPresetFromFile (edit, *safeTrack, file, &summary);
+                if (onFinished) onFinished (summary);
+            }
+        });
+    }
+
+    inline void showExportPresetFileChooser (te::AudioTrack& track,
+                                             std::function<void (const juce::String& statusMsg)> onFinished = {})
+    {
+        auto safeTrack = te::AudioTrack::Ptr (&track);
+        const auto defaultFile = getPresetsDirectory().getChildFile (sanitizeFileName (track.getName()) + ".tlcst");
+        auto chooser = std::make_shared<juce::FileChooser> (
+            "Export Channel Strip Preset (.tlcst)",
+            defaultFile,
+            "*.tlcst");
+        getActiveChooser() = chooser;
+
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                  | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [chooser, safeTrack, onFinished] (const juce::FileChooser& fc)
+        {
+            auto file = fc.getResult();
+            if (file != juce::File() && safeTrack != nullptr)
+            {
+                if (! file.hasFileExtension (".tlcst"))
+                    file = file.withFileExtension (".tlcst");
+                const bool ok = saveTrackPresetToFile (*safeTrack, file, file.getFileNameWithoutExtension(), "User");
+                if (onFinished)
+                    onFinished (ok ? ("Exported channel strip preset to " + file.getFileName())
+                                   : "Failed to export channel strip preset.");
+            }
+        });
+    }
+}
