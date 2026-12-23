@@ -39,6 +39,12 @@ target_sources(TabLogicDAW PRIVATE
     Source/TrackSends.h
     Source/PluginSlotMenu.h
     Source/ArrangementMarkers.h
+    Source/SmartControlsView.h
+    Source/MidiFxPlugin.h
+    Source/NewTrackDialog.h
+    Source/MusicalTypingWindow.h
+    Source/LogicToolSelector.h
+    Source/ProQ4CurveReader.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h
@@ -86,3 +92,12 @@ target_link_libraries(TabLogicDAW PRIVATE
 )
 
 juce_generate_juce_header(TabLogicDAW)
+
+if (APPLE)
+    add_custom_command(TARGET TabLogicDAW POST_BUILD
+        COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign_app.sh"
+                "$<TARGET_BUNDLE_DIR:TabLogicDAW>"
+                "nz.activatemusic.tablogicdaw"
+        COMMENT "Code-signing TabLogicDAW.app (stable identity if present for persistent macOS Mic permission)"
+    )
+endif()

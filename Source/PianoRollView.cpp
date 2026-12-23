@@ -956,10 +956,12 @@ void PianoRollView::paint (juce::Graphics& g)
             g.setColour (TabLogicTheme::kForestBg.withAlpha (0.35f));
             g.drawHorizontalLine (static_cast<int> (y + rowHeightPx), kb.getX(), grid.getRight());
 
-            if (pc == 0 || (rowHeightPx >= 18.0f && ! isBlack))
+            if (pc == 0 || rowHeightPx >= 14.0f)
             {
-                g.setColour (isBlack ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg);
-                g.setFont (TabLogicTheme::uiFont (juce::jlimit (8.5f, 11.0f, rowHeightPx * 0.65f), pc == 0));
+                g.setColour (hovered ? TabLogicTheme::kForestBg
+                                     : (isBlack ? juce::Colours::white.withAlpha (0.94f)
+                                                : TabLogicTheme::kForestBg));
+                g.setFont (TabLogicTheme::uiFont (juce::jlimit (8.5f, 10.5f, rowHeightPx * 0.60f), pc == 0 || isBlack));
                 g.drawText (midiNoteToName (n), static_cast<int> (kb.getX()) + 8, static_cast<int> (y),
                             static_cast<int> (kb.getWidth()) - 12, static_cast<int> (rowHeightPx),
                             juce::Justification::centredRight);
