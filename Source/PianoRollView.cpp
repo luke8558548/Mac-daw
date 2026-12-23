@@ -330,10 +330,106 @@ void PianoRollView::applyHumanizeVelocity()
     {
         if (selectedNotes.empty() || selectedNotes.count (n) > 0)
         {
-            const int delta = rng.nextInt (17) - 8; // +/- 8 subtle musical velocity humanize
+            const int delta = rng.nextInt (17) - 8;
+            const double timeJitter = (rng.nextDouble() - 0.5) * 0.06; // subtle Logic Humanize feel
             n->setVelocity (juce::jlimit (12, 127, n->getVelocity() + delta), nullptr);
+            n->setStartAndLength (te::BeatPosition::fromBeats (juce::jmax (0.0, n->getStartBeat().inBeats() + timeJitter)),
+                                  n->getLengthBeats(), nullptr);
         }
     }
+    updateSelectedNoteReadout();
+    repaint();
+}
+
+void PianoRollView::applyFixedVelocity (int velocity)
+{
+    auto* mc = getOrCreateMidiClip();
+    if (mc == nullptr) return;
+    const int v = juce::jlimit (1, 127, velocity);
+    for (auto* n : mc->getSequence().getNotes())
+        if (selectedNotes.empty() || selectedNotes.count (n) > 0)
+            n->setVelocity (v, nullptr);
+    updateSelectedNoteReadout();
+    repaint();
+}
+
+void PianoRollView::applyScaleSpeed (double factor)
+{
+    auto* mc = getOrCreateMidiClip();
+    if (mc == nullptr || factor <= 0.01) return;
+
+    std::vector<te::MidiNote*> targets;
+    for (auto* n : mc->getSequence().getNotes())
+        if (selectedNotes.empty() || selectedNotes.count (n) > 0)
+            targets.push_back (n);
+    if (targets.empty()) return;
+
+    double minStart = targets.front()->getStartBeat().inBeats();
+    for (auto* n : targets)
+        minStart = juce::jmin (minStart, n->getStartBeat().inBeats());
+
+    for (auto* n : targets)
+    {
+        const double rel = n->getStartBeat().inBeats() - minStart;
+        const double newStart = juce::jmax (0.0, minStart + rel * factor);
+        const double newLen   = juce::jmax (0.125, n->getLengthBeats().inBeats() * factor);
+        n->setStartAndLength (te::BeatPosition::fromBeats (newStart),
+                              te::BeatDuration::fromBeats (newLen), nullptr);
+    }
+    updateSelectedNoteReadout();
+    repaint();
+}
+
+void PianoRollView::applyReverseNotes()
+{
+    auto* mc = getOrCreateMidiClip();
+    if (mc == nullptr) return;
+
+    std::vector<te::MidiNote*> targets;
+    for (auto* n : mc->getSequence().getNotes())
+        if (selectedNotes.empty() || selectedNotes.count (n) > 0)
+            targets.push_back (n);
+    if (targets.size() < 2) return;
+
+    double minStart = targets.front()->getStartBeat().inBeats();
+    double maxEnd   = targets.front()->getEndBeat().inBeats();
+    for (auto* n : targets)
+    {
+        minStart = juce::jmin (minStart, n->getStartBeat().inBeats());
+        maxEnd   = juce::jmax (maxEnd,   n->getEndBeat().inBeats());
+    }
+
+    for (auto* n : targets)
+    {
+        const double len = n->getLengthBeats().inBeats();
+        const double mirrored = minStart + (maxEnd - n->getEndBeat().inBeats());
+        n->setStartAndLength (te::BeatPosition::fromBeats (juce::jmax (0.0, mirrored)),
+                              te::BeatDuration::fromBeats (len), nullptr);
+    }
+    updateSelectedNoteReadout();
+    repaint();
+}
+
+void PianoRollView::applyInvertPitch()
+{
+    auto* mc = getOrCreateMidiClip();
+    if (mc == nullptr) return;
+
+    std::vector<te::MidiNote*> targets;
+    for (auto* n : mc->getSequence().getNotes())
+        if (selectedNotes.empty() || selectedNotes.count (n) > 0)
+            targets.push_back (n);
+    if (targets.size() < 2) return;
+
+    int minN = 127, maxN = 0;
+    for (auto* n : targets)
+    {
+        minN = juce::jmin (minN, n->getNoteNumber());
+        maxN = juce::jmax (maxN, n->getNoteNumber());
+    }
+    const int pivotSum = minN + maxN;
+    for (auto* n : targets)
+        n->setNoteNumber (juce::jlimit (kMinNote, kMaxNote, pivotSum - n->getNoteNumber()), nullptr);
     updateSelectedNoteReadout();
     repaint();
 }
@@ -1418,16 +1514,22 @@ void PianoRollView::mouseWheelMove (const juce::MouseEvent& e, const juce::Mouse
 {
     if (e.mods.isCommandDown() || e.mods.isAltDown())
     {
-        if (e.mods.isShiftDown())
+        // Logic Pro trackpad zoom ergonomics:
+        //  - Option + Vertical scroll (or Cmd+Shift+Scroll) -> vertical pitch zoom
+        //  - Option + Horizontal scroll (or Cmd + Scroll)   -> horizontal time zoom anchored at pointer
+        const bool verticalZoom = e.mods.isShiftDown()
+                                  || (e.mods.isAltDown() && ! e.mods.isCommandDown()
+                                      && std::abs (wheel.deltaY) > std::abs (wheel.deltaX) * 1.25f);
+        if (verticalZoom)
         {
-            // Cmd+Shift+Scroll -> Vertical pitch zoom
             setVerticalZoom (rowHeightPx * (1.0f + wheel.deltaY * 0.65f));
         }
         else
         {
-            // Cmd+Scroll -> Horizontal time zoom anchored around mouse cursor (just like Logic Pro!)
+            const double zoomDelta = static_cast<double> ((std::abs (wheel.deltaX) > std::abs (wheel.deltaY))
+                                                              ? -wheel.deltaX : wheel.deltaY);
             const double anchorBeat = xToBeat (e.position.x);
-            const double newPpb = juce::jlimit (20.0, 220.0, pixelsPerBeat * (1.0 + static_cast<double> (wheel.deltaY) * 0.65));
+            const double newPpb = juce::jlimit (20.0, 220.0, pixelsPerBeat * (1.0 + zoomDelta * 0.65));
             pixelsPerBeat = newPpb;
             hZoomSlider.setValue (pixelsPerBeat, juce::dontSendNotification);
             const double offsetPx = static_cast<double> (e.position.x - getGridRect().getX());
@@ -1436,11 +1538,22 @@ void PianoRollView::mouseWheelMove (const juce::MouseEvent& e, const juce::Mouse
         return;
     }
 
-    // Two-finger pan: deltaX scrolls beats horizontally, deltaY scrolls pitch vertically
+    // Two-finger trackpad pan: deltaX scrolls beats, deltaY scrolls pitch smoothly
     if (std::abs (wheel.deltaX) > 0.001f)
-        setScrollBeats (scrollBeats - static_cast<double> (wheel.deltaX) * (160.0 / pixelsPerBeat));
+        setScrollBeats (scrollBeats - static_cast<double> (wheel.deltaX) * (180.0 / pixelsPerBeat));
     if (std::abs (wheel.deltaY) > 0.001f)
-        setScrollTopNote (scrollTopNote + static_cast<double> (wheel.deltaY) * 6.0);
+        setScrollTopNote (scrollTopNote + static_cast<double> (wheel.deltaY) * 6.5);
+}
+
+void PianoRollView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
+{
+    if (scaleFactor <= 0.01f) return;
+    const double anchorBeat = xToBeat (e.position.x);
+    const double newPpb = juce::jlimit (20.0, 220.0, pixelsPerBeat * static_cast<double> (scaleFactor));
+    pixelsPerBeat = newPpb;
+    hZoomSlider.setValue (pixelsPerBeat, juce::dontSendNotification);
+    const double offsetPx = static_cast<double> (e.position.x - getGridRect().getX());
+    setScrollBeats (anchorBeat - offsetPx / pixelsPerBeat);
 }
 
 bool PianoRollView::keyPressed (const juce::KeyPress& key)

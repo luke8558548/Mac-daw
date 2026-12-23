@@ -6,6 +6,7 @@
 #include "EqWindow.h"
 #include "TrackSends.h"
 #include "PluginSlotMenu.h"
+#include "MidiFxPlugin.h"
 
 #include <array>
 #include <functional>
@@ -14,12 +15,11 @@ namespace te = tracktion;
 
 /**
  * Logic Pro–style Left Track Inspector featuring:
- *  - Track title + Add Track button
- *  - Live clickable 7-band Revamp EQ curve thumbnail
- *  - Dedicated Instrument slot + 3 Audio FX insert slots with hierarchical
- *    Manufacturer -> Plugin popup menus, left-click GUI, Option-click Bypass!
- *  - Aux Sends (Bus 1 Reverb, Bus 2 Delay)
- *  - Dual side-by-side Channel Strips: Selected Track + Stereo Out Master.
+ *  - Track title + clickable 7-band Revamp EQ curve thumbnail
+ *  - Green MIDI FX slot (Arpeggiator, Chord Trigger, Transposer, Velocity)
+ *  - Purple Instrument slot + 3 Audio FX insert slots
+ *  - Clear Logic Pro SENDS section ("+ Send 1", "+ Send 2" -> Bus 1 Reverb, Bus 2 Delay, Bus 3 Chorus, Bus 4 Aux)
+ *  - Explicitly labeled PAN knob (with live C / L / R readout) + Dual Channel Strips (Track + Stereo Out).
  */
 class InspectorView : public juce::Component,
                       private juce::Timer
@@ -42,6 +42,7 @@ public:
 
 private:
     void timerCallback() override;
+    void updatePanLabel (float pan);
     te::AudioTrack* getSelectedTrack() const;
 
     te::Edit& edit;
@@ -49,21 +50,21 @@ private:
     bool isSyncingControls = false;
 
     juce::Label headerTitle;
-
     juce::Rectangle<int> eqThumbBounds;
 
-    // Logic Pro Instrument + 3 Audio FX insert slots
+    // Logic Pro MIDI FX + Instrument + 3 Audio FX insert slots
+    TabLogicPluginSlots::SlotButton midiFxSlot;
     TabLogicPluginSlots::SlotButton instSlot;
     std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
 
-    // Sends
-    juce::Label send1Label { {}, "Bus 1" };
-    juce::Label send2Label { {}, "Bus 2" };
-    juce::Slider send1Knob;
-    juce::Slider send2Knob;
+    // Clear Logic Pro Sends section
+    juce::Label sendsSectionLabel { {}, "SENDS" };
+    TabLogicSendSlotRow sendRow1;
+    TabLogicSendSlotRow sendRow2;
 
-    // Selected track strip
+    // Selected track strip (explicit PAN label + readout!)
     juce::Label trackStripTitle;
+    juce::Label panLabel { {}, "PAN  C" };
     juce::Slider trackPanKnob;
     juce::Slider trackFader;
     LevelMeterBar trackMeter { true };

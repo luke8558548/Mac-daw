@@ -40,6 +40,10 @@ public:
     void   applyScaleQuantize();
     void   applyForceLegato();
     void   applyHumanizeVelocity();
+    void   applyFixedVelocity (int velocity = 100);
+    void   applyScaleSpeed (double factor); // 2.0 = half speed, 0.5 = double speed
+    void   applyReverseNotes();
+    void   applyInvertPitch();
     void   selectAllNotes();
     void   transposeSelection (int semitones);
     void   splitAtPlayhead();
@@ -55,6 +59,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override;
     bool keyPressed (const juce::KeyPress& key) override;
 
 private:

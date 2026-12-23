@@ -11,6 +11,7 @@
 #include "PluginHostView.h"
 #include "LibraryView.h"
 #include "SmartControlsView.h"
+#include "MidiFxPlugin.h"
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 
@@ -32,7 +33,12 @@ public:
 
     void paint (juce::Graphics& g) override;
     void resized() override;
+    void mouseMove (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     bool keyPressed (const juce::KeyPress& key) override;
     bool keyStateChanged (bool isKeyDown) override;
 
@@ -51,6 +57,10 @@ public:
     void toggleClick();
     void toggleMusicalTyping();
     void adjustBpm (double delta);
+    void setBpm (double newBpm);
+    double getBpm() const;
+    void sendMidiPanic();
+    bool captureRecentMidiNotes();
     int  getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
     bool isInspectorVisible() const noexcept    { return showInspector; }
     bool isMusicalTypingEnabled() const noexcept{ return musicalTypingEnabled; }
@@ -109,6 +119,11 @@ private:
     void onImportMediaFile();
     void onBounceMixToWav();
     void openEqWindow (int trackIdx);
+    void showInlineBpmEditor();
+    void showKeySignatureMenu();
+    juce::Rectangle<int> getLcdBpmBounds() const;
+    juce::Rectangle<int> getLcdKeyBounds() const;
+    juce::Rectangle<int> getLcdPosBounds() const;
 
     TabLogicLookAndFeel lookAndFeel;
     te::Engine engine { "TabLogicDAW", std::make_unique<TabLogicUIBehaviour>(), nullptr };
@@ -154,11 +169,23 @@ private:
     std::unique_ptr<LibraryView>       libraryView;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
 
-    // Musical Typing state (Logic Pro Cmd+K)
+    // Musical Typing & Capture Recording state (Logic Pro Cmd+K & Shift+R)
+    struct CapturedMidiNote { int note; int velocity; double timeSec; };
     bool musicalTypingEnabled = false;
     int  musicalTypingOctave = 4; // C4 = MIDI 60
     std::set<int> heldTypingNotes;
+    std::vector<CapturedMidiNote> recentLiveNotes;
     te::MPESourceID typingMidiSourceId = te::createUniqueMPESourceID();
+    juce::String selectedMidiInputName = "All MIDI Ins";
+
+    // Logic Pro LCD drag-tempo / drag-playhead / inline BPM edit state
+    enum class LcdDragMode { None, DragBpm, DragPlayhead };
+    LcdDragMode lcdDragMode = LcdDragMode::None;
+    int lcdDragStartY = 0;
+    double lcdDragStartVal = 120.0;
+    bool lcdDragMoved = false;
+    std::unique_ptr<juce::TextEditor> bpmInlineEditor;
+    juce::String currentMusicalKey = "G major";
 
     int selectedTrackIdx = 0;
     bool showInspector = true;

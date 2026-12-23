@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "TabLogicLookAndFeel.h"
+#include "MidiFxPlugin.h"
 
 #include <algorithm>
 #include <functional>
@@ -24,7 +25,7 @@ namespace te = tracktion;
  */
 namespace TabLogicPluginSlots
 {
-    enum class SlotKind { Instrument, AudioFx };
+    enum class SlotKind { MidiFx, Instrument, AudioFx };
 
     struct SlotButton : public juce::Component
     {
@@ -52,11 +53,13 @@ namespace TabLogicPluginSlots
             juce::Colour bg;
             if (! hasPlugin)
                 bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceTop.withAlpha (0.75f)
+                   : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.withAlpha (0.20f)
                                                     : TabLogicTheme::kPanelDark;
             else if (isBypassed)
                 bg = TabLogicTheme::kPanelDark.brighter (0.04f);
             else
                 bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceBdr.darker (0.18f)
+                   : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.darker (0.05f)
                                                     : TabLogicTheme::kMenuActive;
 
             if (isHovered)
@@ -253,13 +256,15 @@ namespace TabLogicPluginSlots
                                                    juce::String* errorOut = nullptr)
     {
         // Guarantee strict Logic Pro signal flow:
-        // [Slot 0: Instrument] -> [Audio FX 1..N] -> [Volume & Pan] -> [Level Meter]
-        int insertIndex = 0;
+        // [Slot 0: optional MIDI FX] -> [Instrument] -> [Audio FX 1..N] -> [Volume & Pan] -> [Aux Sends] -> [Level Meter]
+        const int firstSlotAfterMidiFx = (TabLogicMidiFx::getTrackMidiFx (track) != nullptr) ? 1 : 0;
+        int insertIndex = firstSlotAfterMidiFx;
         if (existingInSlot != nullptr)
         {
             insertIndex = track.pluginList.indexOf (existingInSlot);
             if (insertIndex < 0)
-                insertIndex = (kind == SlotKind::Instrument) ? 0 : juce::jmax (0, track.pluginList.indexOf (track.getVolumePlugin()));
+                insertIndex = (kind == SlotKind::Instrument) ? firstSlotAfterMidiFx
+                                                             : juce::jmax (firstSlotAfterMidiFx, track.pluginList.indexOf (track.getVolumePlugin()));
             existingInSlot->deleteFromParent();
         }
         else if (kind == SlotKind::Instrument || desc.isInstrument)
@@ -268,7 +273,7 @@ namespace TabLogicPluginSlots
                 if (auto* ext = dynamic_cast<te::ExternalPlugin*> (track.pluginList[i]))
                     if (ext->desc.isInstrument)
                         ext->deleteFromParent();
-            insertIndex = 0;
+            insertIndex = (TabLogicMidiFx::getTrackMidiFx (track) != nullptr) ? 1 : 0;
         }
         else
         {

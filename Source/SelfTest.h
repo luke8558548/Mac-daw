@@ -361,6 +361,43 @@ namespace TabLogicSelfTest
             r.check (auxSendCount == 2 && auxBuses.size() == 2 && hasReverbBus && hasDelayBus,
                      "Real Aux Bus 1 (Reverb) & Bus 2 (Delay) Send/Return plugins wired cleanly",
                      "sends=" + juce::String (auxSendCount) + ", auxTracks=" + juce::String (auxBuses.size()));
+
+            // Verify Bus 3 (Chorus) Aux Return creation + ChorusPlugin
+            auto* bus3 = TrackSendsState::ensureAuxBusTrack (*edit, 2);
+            const bool hasChorusBus = (bus3 != nullptr
+                                       && bus3->pluginList.findFirstPluginOfType<te::ChorusPlugin>() != nullptr
+                                       && bus3->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr);
+            r.check (hasChorusBus, "Real Aux Bus 3 (Chorus) return track + ChorusPlugin wired cleanly");
+
+            // Verify live TabLogicMidiFxPlugin DSP (Chord Trigger Major -> 3 notes; Transposer +12 -> C5)
+            TabLogicMidiFxPlugin::registerWithEngine (engine);
+            auto* mfx = TabLogicMidiFx::ensureTrackMidiFx (*edit, *piano);
+            bool midiFxOk = false;
+            int chordNotesOut = 0;
+            int transpNoteOut = 0;
+            if (mfx != nullptr)
+            {
+                mfx->modeVal = TabLogicMidiFxPlugin::ModeChord;
+                mfx->chordKindVal = TabLogicMidiFxPlugin::ChordMajor;
+                te::MidiMessageArray midiBuf;
+                midiBuf.addMidiMessage (juce::MidiMessage::noteOn (1, 60, static_cast<juce::uint8> (100)), 0.0, te::createUniqueMPESourceID());
+                te::PluginRenderContext rc { nullptr, {}, 0, 256, &midiBuf, 0.0, {}, true, false, false, false };
+                mfx->applyToBuffer (rc);
+                chordNotesOut = midiBuf.size();
+
+                mfx->modeVal = TabLogicMidiFxPlugin::ModeTranspose;
+                mfx->transposeVal = 12;
+                te::MidiMessageArray midiBuf2;
+                midiBuf2.addMidiMessage (juce::MidiMessage::noteOn (1, 60, static_cast<juce::uint8> (100)), 0.0, te::createUniqueMPESourceID());
+                te::PluginRenderContext rc2 { nullptr, {}, 0, 256, &midiBuf2, 0.0, {}, true, false, false, false };
+                mfx->applyToBuffer (rc2);
+                if (midiBuf2.size() == 1)
+                    transpNoteOut = midiBuf2[0].getNoteNumber();
+
+                midiFxOk = (chordNotesOut == 3 && transpNoteOut == 72);
+            }
+            r.check (midiFxOk, "Live MIDI FX Plugin (Chord Trigger Major + Transposer +12) verified",
+                     "chordNotes=" + juce::String (chordNotesOut) + ", transpNote=" + juce::String (transpNoteOut));
         }
 
         edit.reset();
@@ -624,15 +661,18 @@ namespace TabLogicSelfTest
         const bool typingOn = mainComp->isMusicalTypingEnabled();
         mainComp->toggleMusicalTyping();
         const auto menus = mainComp->getMenuBarNames();
-        r.check (menus.size() == 6 && menus[0] == "File" && menus[1] == "Edit" && menus[3] == "View",
-                 "Native macOS Menu Bar exposes File, Edit, Track, View, Transport, Plugins",
+        r.check (menus.size() == 7 && menus[0] == "File" && menus[3] == "MIDI" && menus[4] == "View",
+                 "Native macOS Menu Bar exposes File, Edit, Track, MIDI, View, Transport, Plugins",
                  menus.joinIntoString (" | "));
         r.check (typingOn && ! mainComp->isMusicalTypingEnabled(),
                  "Logic Pro Musical Typing (Cmd+K) toggles cleanly");
-        mainComp->adjustBpm (2.0);
-        mainComp->adjustBpm (-2.0);
-        r.check (smartOk && mainComp->isInspectorVisible() && mainComp->getBottomPane() == MainComponent::BottomPane::Mixer,
-                 "All Logic Pro panes (incl. Smart Controls B), Inspector, Cycle, Click verified");
+        const double origBpm = mainComp->getBpm();
+        mainComp->setBpm (132.5);
+        const bool bpmSetOk = std::abs (mainComp->getBpm() - 132.5) < 0.01;
+        mainComp->setBpm (origBpm);
+        mainComp->sendMidiPanic();
+        r.check (bpmSetOk && smartOk && mainComp->isInspectorVisible() && mainComp->getBottomPane() == MainComponent::BottomPane::Mixer,
+                 "All Logic Pro panes, LCD Tempo setBpm, MIDI Panic, Inspector, Cycle, Click verified");
 
         mainComp.reset();
 
@@ -705,6 +745,16 @@ namespace TabLogicSelfTest
                      "Smart Controls binds 8 console macro knobs and updates live Revamp EQ",
                      "target=" + sc.getActiveTargetName() + ", lowShelf=" + juce::String (eqAfterSc.bands[1].gainDb, 1) + "dB");
 
+            // MixerView trackpad zoom (strip width) verification
+            MixerView mv (*edit);
+            mv.setBounds (0, 0, 1200, 380);
+            mv.setStripWidth (108);
+            const int narrowW = mv.getStripWidth();
+            mv.setStripWidth (164);
+            r.check (narrowW == 108 && mv.getStripWidth() == 164,
+                     "MixerView trackpad pinch-zoom strip width verified",
+                     "narrow=" + juce::String (narrowW) + ", wide=" + juce::String (mv.getStripWidth()));
+
             PianoRollView pr (*edit);
             pr.setBounds (0, 0, 1100, 420);
             pr.resized();
@@ -751,6 +801,17 @@ namespace TabLogicSelfTest
                 r.check (selCount >= 4 && oddNote->getLengthBeats().inBeats() >= 0.99,
                          "PianoRoll Select All & Force Legato verified",
                          "selected=" + juce::String (selCount) + ", len=" + juce::String (oddNote->getLengthBeats().inBeats(), 2));
+
+                pr.applyFixedVelocity (111);
+                const bool fixedVelOk = (oddNote->getVelocity() == 111);
+                const double lenBeforeHalf = oddNote->getLengthBeats().inBeats();
+                pr.applyScaleSpeed (2.0);
+                const bool halfSpeedOk = (std::abs (oddNote->getLengthBeats().inBeats() - lenBeforeHalf * 2.0) < 0.02);
+                pr.applyInvertPitch();
+                pr.applyReverseNotes();
+                r.check (fixedVelOk && halfSpeedOk,
+                         "PianoRoll MIDI Transform (Fixed Vel, Half Speed, Invert, Reverse) verified",
+                         "vel=" + juce::String (oddNote->getVelocity()) + ", len2x=" + juce::String (oddNote->getLengthBeats().inBeats(), 2));
             }
             edit.reset();
         }

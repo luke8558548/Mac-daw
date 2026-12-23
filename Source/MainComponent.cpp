@@ -70,7 +70,26 @@ namespace
         kPlugScan,
         kPlugOpenGui,
         kPlugSaveState,
-        kPlugLoadState
+        kPlugLoadState,
+        // MIDI (Logic Pro MIDI Options & Transform!)
+        kMidiCaptureLast = 700,
+        kMidiToggleTyping,
+        kMidiPanic,
+        kMidiFxArp8,
+        kMidiFxArp16,
+        kMidiFxChordMaj,
+        kMidiFxChordMin,
+        kMidiFxTranspUp,
+        kMidiFxTranspDown,
+        kMidiFxRemove,
+        kMidiFixedVel100,
+        kMidiHalfSpeed,
+        kMidiDoubleSpeed,
+        kMidiReverse,
+        kMidiInvert,
+        kMidiTranspSemiUp,
+        kMidiTranspSemiDown,
+        kMidiInputBase = 750
     };
 
     // Logic Pro Musical Typing key map (ASDFGHJK = white keys, WETYU = black keys)
@@ -98,6 +117,7 @@ MainComponent::MainComponent()
     syncRootDir.createDirectory();
 
     engine.getDeviceManager().initialise (2, 2);
+    TabLogicMidiFxPlugin::registerWithEngine (engine);
 
     auto editFile = syncRootDir.getChildFile (currentSongName + ".lukedaw")
                         .getChildFile ("mac_project.tracktionedit");
@@ -267,10 +287,10 @@ MainComponent::~MainComponent()
 }
 
 //==============================================================================
-// Native macOS Menu Bar (File | Edit | Track | View | Transport | Plugins)
+// Native macOS Menu Bar (File | Edit | Track | MIDI | View | Transport | Plugins)
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "Track", "View", "Transport", "Plugins" };
+    return { "File", "Edit", "Track", "MIDI", "View", "Transport", "Plugins" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const juce::String& menuName)
@@ -319,6 +339,60 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackOpenEq,        "Open 7-Band Revamp EQ...");
         m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
         m.addItem (kTrackClearPlugins,  "Remove External Plugins on Track");
+    }
+    else if (menuName == "MIDI")
+    {
+        // MIDI Input Device Selector
+        juce::PopupMenu inMenu;
+        inMenu.addItem (kMidiInputBase, "All MIDI Ins", true, selectedMidiInputName == "All MIDI Ins");
+        int devIdx = 1;
+        for (auto* inInst : edit->getAllInputDevices())
+        {
+            if (inInst->getInputDevice().isMidi())
+            {
+                const auto nm = inInst->getInputDevice().getName();
+                if (nm != "All MIDI Ins")
+                    inMenu.addItem (kMidiInputBase + devIdx++, nm, true, selectedMidiInputName == nm);
+            }
+        }
+        m.addSubMenu ("MIDI Input Device", inMenu);
+
+        // Live Track MIDI FX
+        juce::PopupMenu fxMenu;
+        fxMenu.addItem (kMidiFxArp8,       "Arpeggiator (1/8 Up)");
+        fxMenu.addItem (kMidiFxArp16,      "Arpeggiator (1/16 Up)");
+        fxMenu.addItem (kMidiFxChordMaj,   "Chord Trigger (Major Triad)");
+        fxMenu.addItem (kMidiFxChordMin,   "Chord Trigger (Minor Triad)");
+        fxMenu.addItem (kMidiFxTranspUp,   "Transposer (+1 Octave)");
+        fxMenu.addItem (kMidiFxTranspDown, "Transposer (-1 Octave)");
+        fxMenu.addSeparator();
+        fxMenu.addItem (kMidiFxRemove,     "Remove Track MIDI FX");
+        m.addSubMenu ("Track MIDI FX (Live)", fxMenu);
+
+        // Logic Pro MIDI Transform Suite
+        juce::PopupMenu xform;
+        xform.addItem (kEditTimeQuantize,     "Quantize Timing   Q");
+        xform.addItem (kEditScaleQuantize,    "Snap to Scale");
+        xform.addItem (kEditForceLegato,      "Force Legato");
+        xform.addItem (kEditHumanizeVelocity, "Humanize (Timing + Velocity)");
+        xform.addSeparator();
+        xform.addItem (kMidiFixedVel100,      "Fixed Velocity (100)");
+        xform.addItem (kMidiHalfSpeed,        "Half Speed (0.5x)");
+        xform.addItem (kMidiDoubleSpeed,      "Double Speed (2x)");
+        xform.addItem (kMidiReverse,          "Reverse Notes");
+        xform.addItem (kMidiInvert,           "Invert Pitch");
+        xform.addSeparator();
+        xform.addItem (kMidiTranspSemiUp,     "Transpose +1 Semitone");
+        xform.addItem (kMidiTranspSemiDown,   "Transpose -1 Semitone");
+        xform.addItem (kEditTransposeUp,      "Transpose +12 (+1 Octave)");
+        xform.addItem (kEditTransposeDown,    "Transpose -12 (-1 Octave)");
+        m.addSubMenu ("MIDI Transform", xform);
+
+        m.addSeparator();
+        m.addItem (kMidiCaptureLast,  "Capture Last Recording   Shift+R");
+        m.addItem (kMidiToggleTyping, "Musical Typing Keyboard   Cmd+K", true, musicalTypingEnabled);
+        m.addSeparator();
+        m.addItem (kMidiPanic,        "MIDI Panic (All Notes Off)   Cmd+.");
     }
     else if (menuName == "View")
     {
@@ -452,7 +526,69 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kPlugOpenGui:   pluginHostView->openActivePluginGUI(); break;
         case kPlugSaveState: pluginHostView->saveEditState(); break;
         case kPlugLoadState: pluginHostView->loadEditState(); break;
-        default: break;
+
+        case kMidiCaptureLast:  captureRecentMidiNotes(); break;
+        case kMidiToggleTyping: toggleMusicalTyping(); break;
+        case kMidiPanic:        sendMidiPanic(); break;
+        case kMidiFixedVel100:  pianoRollView->applyFixedVelocity (100); break;
+        case kMidiHalfSpeed:    pianoRollView->applyScaleSpeed (2.0); break;
+        case kMidiDoubleSpeed:  pianoRollView->applyScaleSpeed (0.5); break;
+        case kMidiReverse:      pianoRollView->applyReverseNotes(); break;
+        case kMidiInvert:       pianoRollView->applyInvertPitch(); break;
+        case kMidiTranspSemiUp:   pianoRollView->transposeSelection (1); break;
+        case kMidiTranspSemiDown: pianoRollView->transposeSelection (-1); break;
+        case kMidiFxArp8:
+        case kMidiFxArp16:
+        case kMidiFxChordMaj:
+        case kMidiFxChordMin:
+        case kMidiFxTranspUp:
+        case kMidiFxTranspDown:
+            if (curTrack != nullptr)
+            {
+                if (auto* fx = TabLogicMidiFx::ensureTrackMidiFx (*edit, *curTrack))
+                {
+                    fx->setEnabled (true);
+                    if (id == kMidiFxArp8)       { fx->modeVal = TabLogicMidiFxPlugin::ModeArp; fx->arpDivVal = 2; fx->arpStyleVal = TabLogicMidiFxPlugin::ArpUp; }
+                    else if (id == kMidiFxArp16) { fx->modeVal = TabLogicMidiFxPlugin::ModeArp; fx->arpDivVal = 4; fx->arpStyleVal = TabLogicMidiFxPlugin::ArpUp; }
+                    else if (id == kMidiFxChordMaj) { fx->modeVal = TabLogicMidiFxPlugin::ModeChord; fx->chordKindVal = TabLogicMidiFxPlugin::ChordMajor; }
+                    else if (id == kMidiFxChordMin) { fx->modeVal = TabLogicMidiFxPlugin::ModeChord; fx->chordKindVal = TabLogicMidiFxPlugin::ChordMinor; }
+                    else if (id == kMidiFxTranspUp) { fx->modeVal = TabLogicMidiFxPlugin::ModeTranspose; fx->transposeVal = 12; }
+                    else if (id == kMidiFxTranspDown) { fx->modeVal = TabLogicMidiFxPlugin::ModeTranspose; fx->transposeVal = -12; }
+                    inspectorView->refreshFromEdit();
+                    if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                    syncStatusLabel.setText ("MIDI FX active on " + curTrack->getName() + ": " + fx->getShortLabel(), juce::dontSendNotification);
+                }
+            }
+            break;
+        case kMidiFxRemove:
+            if (curTrack != nullptr)
+                if (auto* fx = TabLogicMidiFx::getTrackMidiFx (*curTrack))
+                {
+                    fx->deleteFromParent();
+                    edit->restartPlayback();
+                    inspectorView->refreshFromEdit();
+                    if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                }
+            break;
+        default:
+            if (id >= kMidiInputBase)
+            {
+                if (id == kMidiInputBase)
+                {
+                    selectedMidiInputName = "All MIDI Ins";
+                }
+                else
+                {
+                    int devIdx = 1;
+                    for (auto* inInst : edit->getAllInputDevices())
+                        if (inInst->getInputDevice().isMidi() && inInst->getInputDevice().getName() != "All MIDI Ins")
+                            if (kMidiInputBase + devIdx++ == id)
+                                selectedMidiInputName = inInst->getInputDevice().getName();
+                }
+                routeMidiInputsToSelectedTrack();
+                syncStatusLabel.setText ("MIDI Input: " + selectedMidiInputName, juce::dontSendNotification);
+            }
+            break;
     }
     menuItemsChanged();
 }
@@ -545,9 +681,11 @@ void MainComponent::routeMidiInputsToSelectedTrack()
             auto& dev = inInst->getInputDevice();
             if (dev.isMidi())
             {
-                dev.setEnabled (true);
-                dev.setMonitorMode (te::InputDevice::MonitorMode::on);
-                (void) inInst->setTarget (targetTrack->itemID, true, nullptr);
+                const bool useThis = (selectedMidiInputName == "All MIDI Ins" || dev.getName() == selectedMidiInputName);
+                dev.setEnabled (useThis);
+                dev.setMonitorMode (useThis ? te::InputDevice::MonitorMode::on : te::InputDevice::MonitorMode::off);
+                if (useThis)
+                    (void) inInst->setTarget (targetTrack->itemID, true, nullptr);
             }
         }
     }
@@ -698,12 +836,76 @@ void MainComponent::toggleClick()
     menuItemsChanged();
 }
 
-void MainComponent::adjustBpm (double delta)
+double MainComponent::getBpm() const
+{
+    return juce::jmax (20.0, edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+}
+
+void MainComponent::setBpm (double newBpm)
 {
     auto& tempo = edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0));
-    tempo.setBpm (juce::jlimit (40.0, 240.0, tempo.getBpm() + delta));
+    tempo.setBpm (juce::jlimit (40.0, 240.0, newBpm));
     repaint (lcdBounds);
     timelineView->repaint();
+    pianoRollView->repaint();
+}
+
+void MainComponent::adjustBpm (double delta)
+{
+    setBpm (getBpm() + delta);
+}
+
+void MainComponent::sendMidiPanic()
+{
+    releaseAllMusicalTypingNotes();
+    for (auto* t : te::getAudioTracks (*edit))
+    {
+        t->injectLiveMidiMessage (juce::MidiMessage::allNotesOff (1), typingMidiSourceId);
+        t->injectLiveMidiMessage (juce::MidiMessage::allSoundOff (1), typingMidiSourceId);
+        for (auto* p : t->pluginList)
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                ext->midiPanic();
+    }
+    syncStatusLabel.setText ("MIDI Panic: All Notes Off sent to all tracks & plugins.", juce::dontSendNotification);
+}
+
+bool MainComponent::captureRecentMidiNotes()
+{
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    if (tracks.isEmpty() || recentLiveNotes.empty())
+    {
+        syncStatusLabel.setText ("Capture Recording: play some notes first (Cmd+K Musical Typing), then press Shift+R.", juce::dontSendNotification);
+        return false;
+    }
+
+    auto* track = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
+    const double bpm = getBpm();
+    const double baseTime = recentLiveNotes.front().timeSec;
+    const double startSec = edit->getTransport().getPosition().inSeconds();
+    double maxRelSec = 1.0;
+    for (const auto& n : recentLiveNotes)
+        maxRelSec = juce::jmax (maxRelSec, (n.timeSec - baseTime) + 0.5);
+
+    const double lenBars = std::ceil ((maxRelSec * (bpm / 60.0)) / 4.0);
+    te::TimeRange r (te::TimePosition::fromSeconds (startSec),
+                     te::TimePosition::fromSeconds (startSec + juce::jmax (1.0, lenBars) * 4.0 * (60.0 / bpm)));
+    auto mc = track->insertMIDIClip ("Captured MIDI", r, nullptr);
+    if (mc == nullptr) return false;
+
+    for (const auto& n : recentLiveNotes)
+    {
+        const double beat = juce::jmax (0.0, (n.timeSec - baseTime) * (bpm / 60.0));
+        mc->getSequence().addNote (n.note, te::BeatPosition::fromBeats (beat),
+                                   te::BeatDuration::fromBeats (0.5), n.velocity, 0, nullptr);
+    }
+
+    const int count = static_cast<int> (recentLiveNotes.size());
+    recentLiveNotes.clear();
+    timelineView->repaint();
+    pianoRollView->repaint();
+    syncStatusLabel.setText ("Captured " + juce::String (count) + " live MIDI notes onto " + track->getName() + "!",
+                             juce::dontSendNotification);
+    return true;
 }
 
 void MainComponent::updateToolbarStates()
@@ -766,7 +968,7 @@ void MainComponent::openEqWindow (int trackIdx)
 
 void MainComponent::onSaveAndSync()
 {
-    auto res = SessionSync::saveAndAutoBounce (engine, *edit, syncRootDir, currentSongName, "G major", 48000.0);
+    auto res = SessionSync::saveAndAutoBounce (engine, *edit, syncRootDir, currentSongName, currentMusicalKey, 48000.0);
     syncStatusLabel.setText (res.message + "  ->  " + res.packageDir.getFullPathName(),
                              juce::dontSendNotification);
     if (activeBottomPane == BottomPane::Library)
@@ -854,13 +1056,169 @@ void MainComponent::onBounceMixToWav()
         });
 }
 
+juce::Rectangle<int> MainComponent::getLcdPosBounds() const
+{
+    auto inner = lcdBounds.reduced (8, 3);
+    return inner.withWidth (inner.getWidth() / 2);
+}
+
+juce::Rectangle<int> MainComponent::getLcdBpmBounds() const
+{
+    auto inner = lcdBounds.reduced (8, 3);
+    auto right = inner.removeFromRight (inner.getWidth() / 2);
+    return right.removeFromTop (18);
+}
+
+juce::Rectangle<int> MainComponent::getLcdKeyBounds() const
+{
+    auto inner = lcdBounds.reduced (8, 3);
+    auto right = inner.removeFromRight (inner.getWidth() / 2);
+    right.removeFromTop (18);
+    return right;
+}
+
+void MainComponent::showInlineBpmEditor()
+{
+    if (lcdBounds.isEmpty()) return;
+    bpmInlineEditor = std::make_unique<juce::TextEditor>();
+    bpmInlineEditor->setFont (TabLogicTheme::lcdFont (13.0f));
+    bpmInlineEditor->setColour (juce::TextEditor::backgroundColourId, TabLogicTheme::kForestBg);
+    bpmInlineEditor->setColour (juce::TextEditor::textColourId, TabLogicTheme::kAmberTape);
+    bpmInlineEditor->setColour (juce::TextEditor::outlineColourId, TabLogicTheme::kAmberTape);
+    bpmInlineEditor->setInputRestrictions (6, "0123456789.");
+    bpmInlineEditor->setText (juce::String (getBpm(), 1), false);
+    bpmInlineEditor->selectAll();
+    bpmInlineEditor->setBounds (getLcdBpmBounds().expanded (2, 1));
+
+    auto commit = [this]
+    {
+        if (bpmInlineEditor != nullptr)
+        {
+            const double val = bpmInlineEditor->getText().getDoubleValue();
+            if (val >= 40.0 && val <= 240.0)
+                setBpm (val);
+            bpmInlineEditor.reset();
+            grabKeyboardFocus();
+        }
+    };
+    bpmInlineEditor->onReturnKey = commit;
+    bpmInlineEditor->onFocusLost = commit;
+    bpmInlineEditor->onEscapeKey = [this] { bpmInlineEditor.reset(); grabKeyboardFocus(); };
+
+    addAndMakeVisible (*bpmInlineEditor);
+    bpmInlineEditor->grabKeyboardFocus();
+}
+
+void MainComponent::showKeySignatureMenu()
+{
+    static const char* kKeys[] = {
+        "C major", "G major", "D major", "A major", "E major", "F major", "Bb major",
+        "A minor", "E minor", "D minor", "B minor", "F# minor"
+    };
+    juce::PopupMenu m;
+    m.addSectionHeader ("PROJECT KEY SIGNATURE");
+    int idx = 1;
+    for (const char* k : kKeys)
+        m.addItem (idx++, k, true, currentMusicalKey == k);
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (getLcdKeyBounds())),
+        [safeThis] (int id)
+        {
+            if (safeThis == nullptr || id < 1 || id > 12) return;
+            safeThis->currentMusicalKey = kKeys[id - 1];
+            safeThis->repaint (safeThis->lcdBounds);
+        });
+}
+
+void MainComponent::mouseMove (const juce::MouseEvent& e)
+{
+    if (getLcdBpmBounds().contains (e.getPosition()) || getLcdPosBounds().contains (e.getPosition()))
+        setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+    else if (getLcdKeyBounds().contains (e.getPosition()))
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    else
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+}
+
 void MainComponent::mouseDown (const juce::MouseEvent& e)
 {
-    // Click right half of LCD to step BPM (+1 left-click, -1 right-click)
-    if (lcdBounds.contains (e.getPosition()))
+    lcdDragMode = LcdDragMode::None;
+    lcdDragMoved = false;
+
+    if (getLcdBpmBounds().contains (e.getPosition()))
     {
-        if (e.x > lcdBounds.getCentreX())
-            adjustBpm (e.mods.isRightButtonDown() ? -1.0 : 1.0);
+        lcdDragMode = LcdDragMode::DragBpm;
+        lcdDragStartY = e.y;
+        lcdDragStartVal = getBpm();
+        return;
+    }
+
+    if (getLcdKeyBounds().contains (e.getPosition()))
+    {
+        showKeySignatureMenu();
+        return;
+    }
+
+    if (getLcdPosBounds().contains (e.getPosition()))
+    {
+        lcdDragMode = LcdDragMode::DragPlayhead;
+        lcdDragStartY = e.y;
+        lcdDragStartVal = edit->getTransport().getPosition().inSeconds();
+        return;
+    }
+}
+
+void MainComponent::mouseDrag (const juce::MouseEvent& e)
+{
+    const int dy = lcdDragStartY - e.y; // drag UP = increase (just like Logic Pro LCD!)
+    if (std::abs (dy) > 2)
+        lcdDragMoved = true;
+
+    if (lcdDragMode == LcdDragMode::DragBpm)
+    {
+        const double step = e.mods.isShiftDown() ? 0.1 : 0.5;
+        setBpm (lcdDragStartVal + std::round (static_cast<double> (dy) * 0.5) * step);
+    }
+    else if (lcdDragMode == LcdDragMode::DragPlayhead)
+    {
+        const double secPerBeat = 60.0 / getBpm();
+        const double newSec = juce::jmax (0.0, lcdDragStartVal + static_cast<double> (dy) * 0.12 * secPerBeat);
+        edit->getTransport().setPosition (te::TimePosition::fromSeconds (newSec));
+        repaint (lcdBounds);
+        timelineView->repaint();
+    }
+}
+
+void MainComponent::mouseUp (const juce::MouseEvent& e)
+{
+    if (lcdDragMode == LcdDragMode::DragBpm && ! lcdDragMoved)
+        adjustBpm (e.mods.isRightButtonDown() ? -1.0 : 1.0);
+    lcdDragMode = LcdDragMode::None;
+}
+
+void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (getLcdBpmBounds().contains (e.getPosition()))
+        showInlineBpmEditor();
+}
+
+void MainComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    // Two-finger trackpad scroll right over Logic Pro LCD BPM smoothly dials tempo up/down!
+    if (getLcdBpmBounds().contains (e.getPosition()) && std::abs (wheel.deltaY) > 0.001f)
+    {
+        const double delta = (wheel.deltaY > 0.0f ? 1.0 : -1.0) * (e.mods.isShiftDown() ? 0.2 : 1.0);
+        adjustBpm (delta);
+        return;
+    }
+    if (getLcdPosBounds().contains (e.getPosition()) && std::abs (wheel.deltaY) > 0.001f)
+    {
+        const double secPerBeat = 60.0 / getBpm();
+        const double cur = edit->getTransport().getPosition().inSeconds();
+        edit->getTransport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, cur + (wheel.deltaY > 0 ? secPerBeat : -secPerBeat))));
+        repaint (lcdBounds);
+        timelineView->repaint();
     }
 }
 
@@ -895,6 +1253,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (c == 'g') { pluginHostView->openActivePluginGUI(); return true; }
         if (c == 't') { pianoRollView->splitAtPlayhead(); timelineView->repaint(); return true; }
         if (c == 'j') { pianoRollView->glueTrackClips();  timelineView->repaint(); return true; }
+        if (c == '.') { sendMidiPanic(); return true; }
         if (c == ',') { pluginHostView->openAudioSettings(); return true; }
 
         if (activeBottomPane == BottomPane::PianoRoll)
@@ -929,8 +1288,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
                 {
                     auto tracks = TrackSendsState::getMusicalTracks (*edit);
                     if (! tracks.isEmpty())
+                    {
                         tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
                             ->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (104)), typingMidiSourceId);
+                        recentLiveNotes.push_back ({ midiNote, 104, juce::Time::getMillisecondCounterHiRes() * 0.001 });
+                        if (recentLiveNotes.size() > 256)
+                            recentLiveNotes.erase (recentLiveNotes.begin());
+                    }
                 }
                 return true;
             }
@@ -939,6 +1303,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (key == juce::KeyPress::spaceKey)  { onPlayToggle(); return true; }
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
+    if (c == 'r' && key.getModifiers().isShiftDown()) { captureRecentMidiNotes(); return true; }
     if (c == 'r') { onRecordToggle(); return true; }
     if (c == 'a') { timelineView->toggleAutomation(); menuItemsChanged(); return true; }
     if (c == 'b') { toggleBottomPane (BottomPane::SmartControls); return true; }
@@ -1022,11 +1387,11 @@ void MainComponent::paint (juce::Graphics& g)
         g.drawText (timeStr, leftHalf, juce::Justification::centredLeft);
 
         g.setColour (TabLogicTheme::kAmberCenter);
-        g.setFont (TabLogicTheme::lcdFont (13.5f));
-        g.drawText (juce::String (bpm, 1) + " BPM", rightHalf.removeFromTop (18), juce::Justification::centredRight);
+        g.setFont (TabLogicTheme::lcdFont (13.0f));
+        g.drawText (juce::String (bpm, 1) + " BPM ↕", rightHalf.removeFromTop (18), juce::Justification::centredRight);
         g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream);
         g.setFont (TabLogicTheme::lcdFont (10.0f));
-        g.drawText (musicalTypingEnabled ? ("KEYS C" + juce::String (musicalTypingOctave)) : "4/4  |  G maj",
+        g.drawText (musicalTypingEnabled ? ("KEYS C" + juce::String (musicalTypingOctave)) : ("4/4  |  " + currentMusicalKey),
                     rightHalf, juce::Justification::centredRight);
     }
 

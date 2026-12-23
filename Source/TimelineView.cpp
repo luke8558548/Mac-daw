@@ -1409,17 +1409,46 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
 
 void TimelineView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (e.mods.isCommandDown() || e.mods.isAltDown())
+    const float gridX = kHeaderW;
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+
+    if (e.mods.isAltDown() || e.mods.isCommandDown())
     {
-        if (e.mods.isShiftDown())
-            setTrackHeight (trackHeight * (1.0f + wheel.deltaY * 0.5f));
+        // Logic Pro trackpad gestures:
+        //  - Option+Horizontal scroll (or Cmd+Scroll) -> horizontal time zoom anchored around pointer
+        //  - Option+Vertical scroll (or Shift+Cmd+Scroll) -> vertical track height zoom
+        const bool verticalZoom = e.mods.isShiftDown()
+                                  || (e.mods.isAltDown() && ! e.mods.isCommandDown()
+                                      && std::abs (wheel.deltaY) > std::abs (wheel.deltaX) * 1.25f);
+        if (verticalZoom)
+        {
+            setTrackHeight (trackHeight * (1.0f + wheel.deltaY * 0.55f));
+        }
         else
-            setVisibleBars (visibleBars * (1.0 - static_cast<double> (wheel.deltaY) * 0.5));
+        {
+            const float zoomDelta = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY)) ? -wheel.deltaX : wheel.deltaY;
+            const double anchorTime = xToTime (e.position.x, gridX, gridW);
+            const double ratio = juce::jlimit (0.0, 1.0, static_cast<double> ((e.position.x - gridX) / gridW));
+            setVisibleBars (visibleBars * (1.0 - static_cast<double> (zoomDelta) * 0.55));
+            setScrollSeconds (anchorTime - ratio * getViewLengthSec());
+        }
         return;
     }
 
+    // Two-finger trackpad horizontal pan
     if (std::abs (wheel.deltaX) > 0.001f)
-        setScrollSeconds (scrollSec - static_cast<double> (wheel.deltaX) * (getViewLengthSec() * 0.35));
+        setScrollSeconds (scrollSec - static_cast<double> (wheel.deltaX) * (getViewLengthSec() * 0.42));
+}
+
+void TimelineView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
+{
+    if (scaleFactor <= 0.01f) return;
+    const float gridX = kHeaderW;
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const double anchorTime = xToTime (e.position.x, gridX, gridW);
+    const double ratio = juce::jlimit (0.0, 1.0, static_cast<double> ((e.position.x - gridX) / gridW));
+    setVisibleBars (visibleBars / static_cast<double> (scaleFactor));
+    setScrollSeconds (anchorTime - ratio * getViewLengthSec());
 }
 
 bool TimelineView::keyPressed (const juce::KeyPress& key)

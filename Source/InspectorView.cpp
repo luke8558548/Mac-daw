@@ -64,6 +64,13 @@ namespace
         if (db <= -59.5) return "-inf";
         return (db > 0.05 ? "+" : "") + juce::String (db, 1);
     }
+
+    juce::String formatPan (float pan)
+    {
+        if (std::abs (pan) < 0.03f) return "PAN  C";
+        const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (pan) * 100.0f));
+        return pan < 0.0f ? ("PAN  L" + juce::String (pct)) : ("PAN  R" + juce::String (pct));
+    }
 }
 
 InspectorView::InspectorView (te::Edit& editToUse)
@@ -73,7 +80,33 @@ InspectorView::InspectorView (te::Edit& editToUse)
     headerTitle.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
     addAndMakeVisible (headerTitle);
 
-    // Instrument slot (Logic Pro hierarchical menu + GUI + Opt-click Bypass)
+    // Green Logic Pro MIDI FX slot
+    midiFxSlot.kind = TabLogicPluginSlots::SlotKind::MidiFx;
+    midiFxSlot.onOpenGui = [this] { if (midiFxSlot.onOpenMenu) midiFxSlot.onOpenMenu(); };
+    midiFxSlot.onToggleBypass = [this]
+    {
+        if (auto* t = getSelectedTrack())
+            if (auto* fx = TabLogicMidiFx::getTrackMidiFx (*t))
+            {
+                fx->setEnabled (! fx->isEnabled());
+                refreshFromEdit();
+                if (onMixChanged) onMixChanged();
+            }
+    };
+    midiFxSlot.onOpenMenu = [this]
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            TabLogicMidiFx::showMidiFxMenu (&midiFxSlot, edit, *t, [this]
+            {
+                refreshFromEdit();
+                if (onMixChanged) onMixChanged();
+            });
+        }
+    };
+    addAndMakeVisible (midiFxSlot);
+
+    // Purple Instrument slot
     instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
     instSlot.onOpenGui = [this]
     {
@@ -154,57 +187,49 @@ InspectorView::InspectorView (te::Edit& editToUse)
         addAndMakeVisible (slot);
     }
 
+    // Clear SENDS section with Logic Pro "+ Send" rows
+    sendsSectionLabel.setFont (TabLogicTheme::uiFont (9.0f, true));
+    sendsSectionLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
+    addAndMakeVisible (sendsSectionLabel);
+
+    auto wireSendRow = [this] (TabLogicSendSlotRow& row)
+    {
+        row.onSendChanged = [this] { if (onMixChanged) onMixChanged(); };
+        row.onAuxBusCreated = [this] { if (onMixChanged) onMixChanged(); };
+        addAndMakeVisible (row);
+    };
+    wireSendRow (sendRow1);
+    wireSendRow (sendRow2);
+
     auto styleSmallLabel = [] (juce::Label& l)
     {
         l.setJustificationType (juce::Justification::centred);
         l.setFont (TabLogicTheme::uiFont (10.0f, false));
         l.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     };
-    styleSmallLabel (send1Label);
-    styleSmallLabel (send2Label);
     styleSmallLabel (trackStripTitle);
     styleSmallLabel (masterStripTitle);
-    addAndMakeVisible (send1Label);
-    addAndMakeVisible (send2Label);
     addAndMakeVisible (trackStripTitle);
     addAndMakeVisible (masterStripTitle);
 
-    auto setupSendKnob = [this] (juce::Slider& s, int slotIndex)
-    {
-        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        s.setRange (-60.0, 6.0, 0.5);
-        s.setValue (-60.0, juce::dontSendNotification);
-        s.setTooltip (slotIndex == 0 ? "Bus 1 (Reverb) Send Level" : "Bus 2 (Delay) Send Level");
-        s.onValueChange = [this, &s, slotIndex]
-        {
-            if (isSyncingControls) return;
-            if (auto* t = getSelectedTrack())
-            {
-                const int prevAuxCount = TrackSendsState::getAuxBusTracks (edit).size();
-                auto sends = TrackSendsState::loadFromTrack (*t);
-                sends.slots[static_cast<size_t> (slotIndex)].gainDb  = s.getValue();
-                sends.slots[static_cast<size_t> (slotIndex)].enabled = (s.getValue() > -59.5);
-                TrackSendsState::saveToTrack (*t, sends);
-                if (TrackSendsState::getAuxBusTracks (edit).size() != prevAuxCount && onMixChanged)
-                    onMixChanged();
-            }
-        };
-        addAndMakeVisible (s);
-    };
-    setupSendKnob (send1Knob, 0);
-    setupSendKnob (send2Knob, 1);
+    panLabel.setJustificationType (juce::Justification::centred);
+    panLabel.setFont (TabLogicTheme::lcdFont (9.0f));
+    panLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberCenter);
+    addAndMakeVisible (panLabel);
 
     trackPanKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     trackPanKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     trackPanKnob.setRange (-1.0, 1.0, 0.01);
     trackPanKnob.setDoubleClickReturnValue (true, 0.0);
+    trackPanKnob.setTooltip ("Stereo Pan (double-click to center)");
     trackPanKnob.onValueChange = [this]
     {
         if (isSyncingControls) return;
+        const float pan = static_cast<float> (trackPanKnob.getValue());
         if (auto* t = getSelectedTrack())
             if (auto* vp = t->getVolumePlugin())
-                vp->setPan (static_cast<float> (trackPanKnob.getValue()));
+                vp->setPan (pan);
+        updatePanLabel (pan);
         if (onMixChanged) onMixChanged();
     };
     addAndMakeVisible (trackPanKnob);
@@ -270,9 +295,6 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (armBtn);
 
-    if (auto* masterLm = edit.getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
-        masterMeter.setMeasurer (&masterLm->measurer);
-
     refreshFromEdit();
     startTimerHz (8);
 }
@@ -282,6 +304,11 @@ InspectorView::~InspectorView()
     stopTimer();
     trackMeter.setMeasurer (nullptr);
     masterMeter.setMeasurer (nullptr);
+}
+
+void InspectorView::updatePanLabel (float pan)
+{
+    panLabel.setText (formatPan (pan), juce::dontSendNotification);
 }
 
 te::AudioTrack* InspectorView::getSelectedTrack() const
@@ -316,6 +343,7 @@ void InspectorView::timerCallback()
                 {
                     isSyncingControls = true;
                     trackPanKnob.setValue (vp->getPan(), juce::dontSendNotification);
+                    updatePanLabel (vp->getPan());
                     isSyncingControls = false;
                 }
             }
@@ -337,6 +365,11 @@ void InspectorView::refreshFromEdit()
                              juce::dontSendNotification);
         trackStripTitle.setText (t->getName(), juce::dontSendNotification);
 
+        if (auto* mfx = TabLogicMidiFx::getTrackMidiFx (*t))
+            midiFxSlot.setSlotState (mfx->getShortLabel(), true, ! mfx->isEnabled());
+        else
+            midiFxSlot.setSlotState ("+ MIDI FX", false, false);
+
         if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
             instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
         else
@@ -352,13 +385,13 @@ void InspectorView::refreshFromEdit()
                 slot.setSlotState ("+ Audio FX " + juce::String (s + 1), false, false);
         }
 
-        auto sends = TrackSendsState::loadFromTrack (*t);
-        send1Knob.setValue (sends.slots[0].gainDb, juce::dontSendNotification);
-        send2Knob.setValue (sends.slots[1].gainDb, juce::dontSendNotification);
+        sendRow1.bind (t, 0);
+        sendRow2.bind (t, 1);
 
         if (auto* vp = t->getVolumePlugin())
         {
             trackPanKnob.setValue (vp->getPan(), juce::dontSendNotification);
+            updatePanLabel (vp->getPan());
             trackFader.setValue (vp->getVolumeDb(), juce::dontSendNotification);
             trackDbLabel.setText (formatDb (vp->getVolumeDb()), juce::dontSendNotification);
         }
@@ -410,28 +443,27 @@ void InspectorView::resized()
     auto a = getLocalBounds().reduced (10);
     a.removeFromTop (4);
 
-    auto topRow = a.removeFromTop (22);
-    headerTitle.setBounds (topRow);
+    headerTitle.setBounds (a.removeFromTop (20));
 
-    a.removeFromTop (6);
-    eqThumbBounds = a.removeFromTop (44);
+    a.removeFromTop (5);
+    eqThumbBounds = a.removeFromTop (40);
 
-    a.removeFromTop (6);
-    instSlot.setBounds (a.removeFromTop (22));
+    a.removeFromTop (5);
+    midiFxSlot.setBounds (a.removeFromTop (19));
+    a.removeFromTop (3);
+    instSlot.setBounds (a.removeFromTop (21));
     for (int s = 0; s < 3; ++s)
     {
         a.removeFromTop (3);
-        fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (20));
+        fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (19));
     }
 
     a.removeFromTop (6);
-    auto sendsRow = a.removeFromTop (44);
-    auto s1 = sendsRow.removeFromLeft (sendsRow.getWidth() / 2);
-    auto s2 = sendsRow;
-    send1Label.setBounds (s1.removeFromTop (13));
-    send1Knob.setBounds (s1.reduced (18, 0));
-    send2Label.setBounds (s2.removeFromTop (13));
-    send2Knob.setBounds (s2.reduced (18, 0));
+    sendsSectionLabel.setBounds (a.removeFromTop (12));
+    a.removeFromTop (2);
+    sendRow1.setBounds (a.removeFromTop (22));
+    a.removeFromTop (3);
+    sendRow2.setBounds (a.removeFromTop (22));
 
     a.removeFromTop (6);
 
@@ -439,8 +471,9 @@ void InspectorView::resized()
     a.removeFromLeft (8);
     auto rightStrip = a;
 
-    trackStripTitle.setBounds (leftStrip.removeFromTop (16));
-    trackPanKnob.setBounds (leftStrip.removeFromTop (36).reduced (22, 0));
+    trackStripTitle.setBounds (leftStrip.removeFromTop (15));
+    panLabel.setBounds (leftStrip.removeFromTop (12));
+    trackPanKnob.setBounds (leftStrip.removeFromTop (30).reduced (24, 0));
     auto msrRow = leftStrip.removeFromBottom (22);
     const int bw = (msrRow.getWidth() - 6) / 3;
     muteBtn.setBounds (msrRow.removeFromLeft (bw));
@@ -449,15 +482,15 @@ void InspectorView::resized()
     msrRow.removeFromLeft (3);
     armBtn.setBounds (msrRow);
     leftStrip.removeFromBottom (3);
-    trackDbLabel.setBounds (leftStrip.removeFromBottom (15));
+    trackDbLabel.setBounds (leftStrip.removeFromBottom (14));
     leftStrip.removeFromBottom (2);
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 4));
     trackFader.setBounds (leftStrip);
 
-    masterStripTitle.setBounds (rightStrip.removeFromTop (16));
-    rightStrip.removeFromTop (36);
+    masterStripTitle.setBounds (rightStrip.removeFromTop (15));
+    rightStrip.removeFromTop (42);
     rightStrip.removeFromBottom (25);
-    masterDbLabel.setBounds (rightStrip.removeFromBottom (15));
+    masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
     rightStrip.removeFromBottom (2);
     masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 4));
     masterFader.setBounds (rightStrip);
