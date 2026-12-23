@@ -533,9 +533,12 @@ void PluginHostView::loadSelectedPlugin()
     }
 
     track->pluginList.insertPlugin (*plugin, 0, nullptr);
-    activePluginLabel.setText ("Track 1 Plugin: " + desc.name + " [" + desc.pluginFormatName + "]",
+    activePluginLabel.setText ("Track " + juce::String (selectedTrackIdx + 1) + " (" + track->getName() + "): "
+                               + desc.name + " [" + desc.pluginFormatName + "]",
                                juce::dontSendNotification);
-    setStatus ("Loaded " + desc.name + ". Click 'Open Plugin GUI' to verify editor rendering.");
+    setStatus ("Loaded " + desc.name + " on " + track->getName() + ". Click 'Open Plugin GUI' to verify editor rendering.");
+    if (onPluginChanged)
+        onPluginChanged();
 }
 
 void PluginHostView::openActivePluginGUI()
@@ -553,15 +556,21 @@ void PluginHostView::openActivePluginGUI()
 
 void PluginHostView::saveEditState()
 {
-    // Flush external plugin chunk state into Edit ValueTree before serializing
-    if (auto ext = getActiveExternalPlugin())
-        ext->flushPluginStateToValueTree();
+    auto ext = getActiveExternalPlugin();
+    if (ext == nullptr)
+    {
+        setStatus ("Load an AU or VST3 plugin on Track 1 first.");
+        return;
+    }
 
-    if (auto xml = edit.state.createXml())
+    // Flush external plugin chunk state into its Tracktion ValueTree before serializing
+    ext->flushPluginStateToValueTree();
+
+    if (auto xml = ext->state.createXml())
     {
         if (xml->writeTo (stateSnapshotFile))
         {
-            setStatus ("Saved Edit + plugin state to: " + stateSnapshotFile.getFullPathName());
+            setStatus ("Saved " + ext->getName() + " plugin state to: " + stateSnapshotFile.getFullPathName());
             return;
         }
     }
@@ -591,18 +600,16 @@ void PluginHostView::loadEditState()
         return;
     }
 
-    edit.state.copyPropertiesAndChildrenFrom (restoredTree, nullptr);
-
     if (auto ext = getActiveExternalPlugin())
     {
+        ext->restorePluginStateFromValueTree (restoredTree);
         activePluginLabel.setText ("Track 1 Plugin: " + ext->getName() + " (restored)",
                                    juce::dontSendNotification);
-        setStatus ("Restored Edit + plugin state for " + ext->getName() + ". Open GUI to verify preset recall.");
+        setStatus ("Restored XML state for " + ext->getName() + ". Open GUI to verify preset recall.");
     }
     else
     {
-        activePluginLabel.setText ("Track 1 Plugin: (none in snapshot)", juce::dontSendNotification);
-        setStatus ("Restored snapshot, but no external plugin was found on Track 1.");
+        setStatus ("Load the target plugin on Track 1 first, then click 'Load State (.xml)'.");
     }
 }
 
@@ -648,10 +655,25 @@ void PluginHostView::setStatus (const juce::String& text)
     statusLabel.setText (text, juce::dontSendNotification);
 }
 
+void PluginHostView::setSelectedTrackIndex (int idx)
+{
+    selectedTrackIdx = juce::jmax (0, idx);
+    auto* t = getTestTrack();
+    loadButton.setButtonText (t != nullptr ? ("Load on T" + juce::String (selectedTrackIdx + 1)) : "Load on Track");
+    if (auto ext = getActiveExternalPlugin())
+        activePluginLabel.setText ("Track " + juce::String (selectedTrackIdx + 1) + " (" + t->getName() + "): "
+                                   + ext->getName() + " [" + ext->desc.pluginFormatName + "]",
+                                   juce::dontSendNotification);
+    else if (t != nullptr)
+        activePluginLabel.setText ("Track " + juce::String (selectedTrackIdx + 1) + " (" + t->getName() + "): (no plugin loaded)",
+                                   juce::dontSendNotification);
+}
+
 te::AudioTrack* PluginHostView::getTestTrack()
 {
     auto tracks = te::getAudioTracks (edit);
-    return tracks.isEmpty() ? nullptr : tracks.getFirst();
+    if (tracks.isEmpty()) return nullptr;
+    return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 }
 
 te::ExternalPlugin::Ptr PluginHostView::getActiveExternalPlugin()

@@ -4,64 +4,153 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include "TabLogicLookAndFeel.h"
 #include "TimelineView.h"
+#include "InspectorView.h"
 #include "PlayView.h"
 #include "PianoRollView.h"
 #include "MixerView.h"
 #include "PluginHostView.h"
 #include "LibraryView.h"
+#include "TunerCard.h"
+#include "TabLogicUIBehaviour.h"
+
+#include <atomic>
 
 namespace te = tracktion;
 
-class MainComponent : public juce::Component
+class MainComponent : public juce::Component,
+                      private juce::AudioIODeviceCallback,
+                      private juce::Timer
 {
 public:
+    enum class BottomPane { None, PianoRoll, Mixer, Play, Plugins, Library };
+
     MainComponent();
     ~MainComponent() override;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress& key) override;
+
+    // Public helpers (also used by SelfTest)
+    void selectTrack (int trackIdx);
+    void addNewTrack();
+    void toggleInspector();
+    void setBottomPane (BottomPane pane);
+    void toggleBottomPane (BottomPane pane);
+    void toggleCycle();
+    void toggleClick();
+    void adjustBpm (double delta);
+    int  getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
+    bool isInspectorVisible() const noexcept    { return showInspector; }
+    BottomPane getBottomPane() const noexcept   { return activeBottomPane; }
 
 private:
-    enum class Screen { Tracks, Play, Edit, Mix, Sound, Library };
+    // Draggable horizontal splitter between Tracks area and Bottom Dock
+    struct DockSplitter : public juce::Component
+    {
+        std::function<void (int deltaY)> onDragDelta;
+        int startScreenY = 0;
 
-    void showScreen (Screen s);
+        DockSplitter()
+        {
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto b = getLocalBounds().toFloat();
+            g.setColour (TabLogicTheme::kHeaderBg);
+            g.fillRect (b);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.55f));
+            g.fillRoundedRectangle (b.getCentreX() - 24.0f, b.getCentreY() - 1.5f, 48.0f, 3.0f, 1.5f);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            startScreenY = e.getScreenY();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            const int dy = e.getScreenY() - startScreenY;
+            startScreenY = e.getScreenY();
+            if (onDragDelta && dy != 0)
+                onDragDelta (dy);
+        }
+    };
+
+    // AudioIODeviceCallback — taps live mono input into TunerCard (zeros output!)
+    void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
+                                           int numInputChannels,
+                                           float* const* outputChannelData,
+                                           int numOutputChannels,
+                                           int numSamples,
+                                           const juce::AudioIODeviceCallbackContext& context) override;
+    void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
+    void audioDeviceStopped() override;
+
+    void timerCallback() override;
+    void updateToolbarStates();
+    void onRewindToStart();
     void onPlayToggle();
     void onRecordToggle();
     void onSaveAndSync();
     void onPullTabletMix();
-    void openEqWindow();
+    void openEqWindow (int trackIdx);
 
     TabLogicLookAndFeel lookAndFeel;
-    te::Engine engine { "TabLogicDAW" };
+    te::Engine engine { "TabLogicDAW", std::make_unique<TabLogicUIBehaviour>(), nullptr };
     std::unique_ptr<te::Edit> edit;
+    std::atomic<double> audioSampleRate { 48000.0 };
 
-    // Navigation (6 focused screens)
-    juce::TextButton tabTracks  { "Tracks" };
-    juce::TextButton tabPlay    { "Play" };
-    juce::TextButton tabEdit    { "Edit" };
-    juce::TextButton tabMix     { "Mix" };
-    juce::TextButton tabSound   { "Sound" };
-    juce::TextButton tabLibrary { "Library" };
+    // Left Control Bar pane toggles (Logic Pro style)
+    juce::TextButton inspToggleBtn    { "Insp" };
+    juce::TextButton editToggleBtn    { "Edit" };
+    juce::TextButton mixToggleBtn     { "Mix" };
+    juce::TextButton playToggleBtn    { "Play" };
+    juce::TextButton pluginsToggleBtn { "Plugins" };
+    juce::TextButton libraryToggleBtn { "Library" };
 
-    // Top transport + sync controls
-    juce::TextButton playBtn      { "Play" };
-    juce::TextButton recBtn       { "Rec" };
+    // Center Transport + BPM controls (recessed LCD painted between transport & right utilities)
+    juce::TextButton rewindBtn   { "|<" };
+    juce::TextButton playBtn     { "Play" };
+    juce::TextButton recBtn      { "Rec" };
+    juce::TextButton cycleBtn    { "Cycle" };
+    juce::TextButton clickBtn    { "Click" };
+    juce::TextButton bpmDownBtn  { "-" };
+    juce::TextButton bpmUpBtn    { "+" };
+    juce::Rectangle<int> lcdBounds;
+
+    // Right Control Bar utilities
+    TunerCard tunerCard;
     juce::TextButton eqBtn        { "EQ" };
     juce::TextButton saveSyncBtn  { "Save & Sync" };
-    juce::TextButton pullMixBtn   { "Pull Tablet Mix" };
-    juce::Label tempoLabel;
-    juce::Label tunerLabel;
+    juce::TextButton pullMixBtn   { "Pull Mix" };
+    juce::TextButton audioSetBtn  { "Audio" };
+
+    // Bottom Dock header controls
+    juce::Rectangle<int> dockHeaderBounds;
+    juce::Label dockTitleLabel;
+    juce::TextButton dockHideBtn { "Hide" };
+    DockSplitter dockSplitter;
+
+    // Status bar
     juce::Label syncStatusLabel;
+    juce::Label shortcutHintLabel;
 
-    // All 6 real screens
-    std::unique_ptr<TimelineView> timelineView;
-    std::unique_ptr<PlayView> playView;
-    std::unique_ptr<PianoRollView> pianoRollView;
-    std::unique_ptr<MixerView> mixerView;
+    // Workspace panes
+    std::unique_ptr<InspectorView>  inspectorView;
+    std::unique_ptr<TimelineView>   timelineView;
+    std::unique_ptr<PianoRollView>  pianoRollView;
+    std::unique_ptr<MixerView>      mixerView;
+    std::unique_ptr<PlayView>       playView;
     std::unique_ptr<PluginHostView> pluginHostView;
-    std::unique_ptr<LibraryView> libraryView;
+    std::unique_ptr<LibraryView>    libraryView;
 
-    Screen currentScreen = Screen::Tracks;
+    int selectedTrackIdx = 0;
+    bool showInspector = true;
+    BottomPane activeBottomPane = BottomPane::PianoRoll;
+    float bottomDockRatio = 0.42f;
     juce::File syncRootDir;
     juce::String currentSongName = "Sample_Session";
 

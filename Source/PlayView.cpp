@@ -28,6 +28,18 @@ PlayView::PlayView (te::Edit& editToUse)
 
 PlayView::~PlayView() = default;
 
+void PlayView::setTrackIndex (int idx)
+{
+    selectedTrackIdx = juce::jmax (0, idx);
+    auto tracks = te::getAudioTracks (edit);
+    if (! tracks.isEmpty())
+    {
+        auto* t = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
+        hintLabel.setText ("Tap a pad to stamp a 1-bar chord onto " + t->getName() + " at the playhead.",
+                           juce::dontSendNotification);
+    }
+}
+
 void PlayView::triggerChordPad (int padIndex)
 {
     static const int chords[8][3] = {
@@ -44,7 +56,7 @@ void PlayView::triggerChordPad (int padIndex)
     auto tracks = te::getAudioTracks (edit);
     if (tracks.isEmpty()) return;
 
-    auto* track = tracks.getFirst();
+    auto* track = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
     te::MidiClip* mc = nullptr;
     for (auto* c : track->getClips())
         if (auto* m = dynamic_cast<te::MidiClip*> (c)) { mc = m; break; }

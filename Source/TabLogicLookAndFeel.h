@@ -148,4 +148,56 @@ public:
                                              : TabLogicTheme::kCreamText.withAlpha (0.14f));
         g.drawRoundedRectangle (bounds, 5.0f, 1.0f);
     }
+
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
+                           float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
+                           const juce::Slider::SliderStyle style, juce::Slider& slider) override
+    {
+        if (style == juce::Slider::LinearVertical)
+        {
+            const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
+            const float trackW = 4.0f;
+            const float topY = static_cast<float> (y) + 8.0f;
+            const float botY = static_cast<float> (y + height) - 8.0f;
+            const float trackH = juce::jmax (8.0f, botY - topY);
+
+            // Subtle console scale ticks on both sides
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.20f));
+            for (int t = 0; t <= 6; ++t)
+            {
+                const float ty = topY + (static_cast<float> (t) / 6.0f) * trackH;
+                const float len = (t == 1) ? 7.0f : 4.0f; // highlight ~0 dB area
+                g.drawHorizontalLine (static_cast<int> (ty), cx - trackW - len, cx - trackW - 1.0f);
+                g.drawHorizontalLine (static_cast<int> (ty), cx + trackW + 1.0f, cx + trackW + len);
+            }
+
+            // Recessed fader slot
+            g.setColour (TabLogicTheme::kForestBg.darker (0.35f));
+            g.fillRoundedRectangle (cx - trackW * 0.5f, topY, trackW, trackH, 2.0f);
+
+            // Active amber fill below thumb
+            const float clampedPos = juce::jlimit (topY, botY, sliderPos);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.68f));
+            g.fillRoundedRectangle (cx - trackW * 0.5f, clampedPos, trackW, botY - clampedPos, 2.0f);
+
+            // Logic-style machined fader cap
+            const float capW = juce::jmin (26.0f, static_cast<float> (width) - 4.0f);
+            const float capH = 18.0f;
+            juce::Rectangle<float> cap (cx - capW * 0.5f, clampedPos - capH * 0.5f, capW, capH);
+
+            juce::ColourGradient capGrad (TabLogicTheme::kHeaderBg.brighter (0.22f), cap.getX(), cap.getY(),
+                                          TabLogicTheme::kPanelDark, cap.getX(), cap.getBottom(), false);
+            g.setGradientFill (capGrad);
+            g.fillRoundedRectangle (cap, 3.0f);
+            g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.75f));
+            g.drawRoundedRectangle (cap, 3.0f, 1.0f);
+
+            // Crisp cream center grip line
+            g.setColour (TabLogicTheme::kCreamText);
+            g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.75f, cap.getWidth() - 6.0f, 1.5f);
+            return;
+        }
+
+        juce::LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
+    }
 };

@@ -3,8 +3,18 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <functional>
+
 namespace te = tracktion;
 
+/**
+ * Logic Pro–style Tracks Area:
+ *  - Tracks sub-toolbar (+ Track, Zoom -/+, bar range indicator)
+ *  - Interactive Track Headers (selection highlight, M/S/R buttons, instrument name, mini volume bar)
+ *  - Dual-strip Ruler: draggable Amber Cycle/Loop Bar + Bar/Beat Ruler with playhead scrub
+ *  - Saturated Regions with live MIDI note preview silhouettes, drag-to-move, right-edge drag-to-resize,
+ *    and double-click to open in Piano Roll.
+ */
 class TimelineView : public juce::Component,
                      private juce::Timer
 {
@@ -12,16 +22,56 @@ public:
     explicit TimelineView (te::Edit& editToUse);
     ~TimelineView() override;
 
+    void setSelectedTrackIndex (int idx);
+    int getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
+    void setVisibleBars (double bars);
+
     void paint (juce::Graphics& g) override;
+    void resized() override;
+    void mouseMove (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+
+    std::function<void (int trackIdx)> onTrackSelected;
+    std::function<void (int trackIdx)> onOpenClipInEditor;
+    std::function<void ()>             onAddTrack;
+    std::function<void ()>             onMixChanged;
 
 private:
+    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveClip, ResizeClip, HeaderVolume };
+
     void timerCallback() override;
+    double getBpm() const;
+    double getViewLengthSec() const;
     float timeToX (double seconds, float areaX, float areaW) const;
+    double xToTime (float x, float areaX, float areaW) const;
+    te::Clip* findClipAt (juce::Point<float> pos, int& outTrackIdx, bool& onRightEdge) const;
 
     te::Edit& edit;
-    double viewLengthSec = 16.0;
-    const float headerWidth = 176.0f;
+    int selectedTrackIdx = 0;
+    double visibleBars = 12.0;
+
+    static constexpr float kToolBarH    = 30.0f;
+    static constexpr float kCycleH      = 14.0f;
+    static constexpr float kRulerH      = 24.0f;
+    static constexpr float kHeaderW     = 226.0f;
+    static constexpr float kTrackH      = 68.0f;
+
+    juce::TextButton addTrackBtn { "+ Track" };
+    juce::TextButton zoomOutBtn  { "-" };
+    juce::TextButton zoomInBtn   { "+" };
+    juce::Label zoomLabel;
+
+    DragMode dragMode = DragMode::None;
+    te::Clip* draggedClip = nullptr;
+    int draggedTrackIdx = -1;
+    double dragOriginStartSec = 0.0;
+    double dragOriginLenSec = 0.0;
+    double dragClickOffsetSec = 0.0;
+    double cycleAnchorSec = 0.0;
+    bool cycleHasDragged = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

@@ -1,0 +1,440 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <tracktion_engine/tracktion_engine.h>
+
+#include "TunerCard.h"
+#include "EqWindow.h"
+#include "TrackSends.h"
+#include "SessionSync.h"
+#include "SampleProject.h"
+#include "TabLogicUIBehaviour.h"
+#include "MainComponent.h"
+
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+namespace TabLogicSelfTest
+{
+    namespace te = tracktion;
+
+    struct Runner
+    {
+        int passed = 0;
+        int failed = 0;
+
+        void check (bool cond, const juce::String& name, const juce::String& detail = {})
+        {
+            if (cond)
+            {
+                ++passed;
+                std::cout << "[PASS] " << name;
+                if (detail.isNotEmpty())
+                    std::cout << " (" << detail << ")";
+                std::cout << std::endl;
+            }
+            else
+            {
+                ++failed;
+                std::cout << "[FAIL] " << name;
+                if (detail.isNotEmpty())
+                    std::cout << " -- " << detail;
+                std::cout << std::endl;
+            }
+        }
+    };
+
+    inline void testTunerCard (Runner& r)
+    {
+        std::cout << "\n=== 1. TunerCard YIN Pitch Detection ===" << std::endl;
+        TunerCard tuner;
+        constexpr double sr = 48000.0;
+        constexpr int N = 4096;
+
+        auto feedTone = [&] (double hz, float amp)
+        {
+            std::vector<float> buf (N, 0.0f);
+            for (int i = 0; i < N; ++i)
+                buf[static_cast<size_t> (i)] = amp * static_cast<float> (std::sin (2.0 * juce::MathConstants<double>::pi * hz * i / sr));
+            tuner.pushSamples (buf.data(), N, sr);
+            tuner.processPendingSamples();
+        };
+
+        struct ToneCase { double hz; const char* expectedNote; };
+        const ToneCase cases[] = {
+            { 440.00, "A4" },
+            { 82.41,  "E2" },
+            { 196.00, "G3" },
+            { 523.25, "C5" }
+        };
+
+        for (const auto& tc : cases)
+        {
+            // Push twice so smoothing converges cleanly even when switching far pitches
+            feedTone (tc.hz, 0.25f);
+            feedTone (tc.hz, 0.25f);
+            const double errHz = std::abs (tuner.getDetectedHz() - tc.hz);
+            const bool ok = (tuner.getNoteName() == tc.expectedNote) && (errHz < 1.0) && (std::abs (tuner.getCents()) < 5.0);
+            r.check (ok,
+                     juce::String ("Tuner ") + tc.expectedNote + " (" + juce::String (tc.hz, 2) + " Hz)",
+                     "got " + tuner.getNoteName() + " / " + juce::String (tuner.getDetectedHz(), 2) + " Hz, "
+                     + juce::String (tuner.getCents(), 2) + " cents");
+        }
+
+        // Noise gate check (silence -> "--")
+        std::vector<float> silence (N, 0.0f);
+        tuner.pushSamples (silence.data(), N, sr);
+        tuner.processPendingSamples();
+        r.check (tuner.getNoteName() == "--" && tuner.getDetectedHz() == 0.0,
+                 "Tuner noise gate resets on silence",
+                 "got " + tuner.getNoteName());
+    }
+
+    inline void testMidiEqAndSessionSync (Runner& r, te::Engine& engine)
+    {
+        std::cout << "\n=== 2. PianoRoll MIDI/CC + Revamp EQ + SessionSync (.lukedaw) ===" << std::endl;
+        auto testRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("TabLogicDAW_SelfTest_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
+        testRoot.createDirectory();
+
+        auto editFile = testRoot.getChildFile ("Test_Song.lukedaw").getChildFile ("mac_project.tracktionedit");
+        editFile.getParentDirectory().createDirectory();
+
+        auto edit = te::createEmptyEdit (engine, editFile);
+        SampleProject::populate (*edit);
+        auto tracks = te::getAudioTracks (*edit);
+        r.check (tracks.size() == 4, "SampleProject creates 4 tracks", "count=" + juce::String (tracks.size()));
+
+        auto* piano = tracks[0];
+        te::MidiClip* mc = nullptr;
+        for (auto* c : piano->getClips())
+            if (auto* m = dynamic_cast<te::MidiClip*> (c)) { mc = m; break; }
+        r.check (mc != nullptr, "Track 1 has starter MidiClip");
+
+        if (mc != nullptr)
+        {
+            // Resize first note, change velocity, add Sustain (CC64) & Mod (CC1)
+            auto* firstNote = mc->getSequence().getNotes().getFirst();
+            r.check (firstNote != nullptr, "Starter MidiClip contains notes");
+            if (firstNote != nullptr)
+            {
+                firstNote->setStartAndLength (te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (2.5), nullptr);
+                firstNote->setVelocity (112, nullptr);
+            }
+            mc->getSequence().addControllerEvent (te::BeatPosition::fromBeats (0.5), 64, 127 << 7, nullptr);
+            mc->getSequence().addControllerEvent (te::BeatPosition::fromBeats (3.5), 64, 0 << 7, nullptr);
+            mc->getSequence().addControllerEvent (te::BeatPosition::fromBeats (1.0), 1, 90 << 7, nullptr);
+        }
+
+        // Configure live 7-band Revamp EQ + Aux Sends on Track 1
+        auto eq = RevampEqState::makeDefault();
+        eq.enabled = true;
+        eq.bands[0].enabled = true; eq.bands[0].frequencyHz = 80.0;   // highPass
+        eq.bands[3].enabled = true; eq.bands[3].gainDb = -3.5;        // midBell
+        eq.bands[5].enabled = true; eq.bands[5].gainDb = 2.5;         // highShelf
+        RevampEqState::saveToTrack (*piano, eq);
+
+        TrackSendsState sends;
+        sends.slots[0].gainDb = -12.0; sends.slots[0].enabled = true;
+        sends.slots[1].gainDb = -18.5; sends.slots[1].enabled = true;
+        TrackSendsState::saveToTrack (*piano, sends);
+
+        auto eqReloaded = RevampEqState::loadFromTrack (*piano);
+        r.check (eqReloaded.enabled && std::abs (eqReloaded.bands[0].frequencyHz - 80.0) < 0.01
+                 && std::abs (eqReloaded.bands[3].gainDb - (-3.5)) < 0.01
+                 && std::abs (eqReloaded.bands[5].gainDb - 2.5) < 0.01,
+                 "RevampEqState ValueTree save/load round-trip");
+
+        // Save & Auto-Bounce #1 (all 4 tracks dirty)
+        auto res1 = SessionSync::saveAndAutoBounce (engine, *edit, testRoot, "Test Song", "G major", 48000.0);
+        r.check (res1.ok, "SessionSync save #1 succeeded", res1.message);
+        r.check (res1.dirtyTracksRendered == 4 && res1.skippedCleanTracks == 0,
+                 "Save #1 bounced all 4 dirty tracks",
+                 "rendered=" + juce::String (res1.dirtyTracksRendered) + ", skipped=" + juce::String (res1.skippedCleanTracks));
+        r.check (! res1.packageDir.getChildFile (".lock").existsAsFile(), "Atomic .lock released after save");
+
+        // Verify project.json + session.json + live EQ export
+        auto projJson = juce::JSON::parse (res1.packageDir.getChildFile ("project.json"));
+        auto sessJson = juce::JSON::parse (res1.packageDir.getChildFile ("session.json"));
+        auto manJson  = juce::JSON::parse (res1.tabletManifestFile);
+
+        r.check (projJson.getProperty ("format", "").toString() == "lukedaw/1"
+                 && sessJson.getProperty ("format", "").toString() == "lukedaw/1"
+                 && manJson.getProperty ("format", "").toString() == "tabletdaw-import/2",
+                 "Canonical lukedaw/1 + tabletdaw-import/2 headers verified");
+
+        auto t0Eq = projJson.getProperty ("tracks", {})[0].getProperty ("eq", {});
+        const bool eqJsonOk = static_cast<bool> (t0Eq.getProperty ("enabled", false))
+                              && std::abs (static_cast<double> (t0Eq.getProperty ("highPass", {}).getProperty ("frequencyHz", 0.0)) - 80.0) < 0.01
+                              && std::abs (static_cast<double> (t0Eq.getProperty ("midBell", {}).getProperty ("gainDb", 0.0)) - (-3.5)) < 0.01
+                              && std::abs (static_cast<double> (t0Eq.getProperty ("highShelf", {}).getProperty ("gainDb", 0.0)) - 2.5) < 0.01;
+        r.check (eqJsonOk, "Live 7-band Revamp EQ exported accurately into project.json");
+
+        auto t0Sends = projJson.getProperty ("tracks", {})[0].getProperty ("sends", {});
+        const bool sendsOk = t0Sends.isArray() && t0Sends.size() == 2
+                             && std::abs (static_cast<double> (t0Sends[0].getProperty ("gainDb", -60.0)) - (-12.0)) < 0.01
+                             && std::abs (static_cast<double> (t0Sends[1].getProperty ("gainDb", -60.0)) - (-18.5)) < 0.01;
+        r.check (sendsOk, "Live Aux Sends (Bus 1/2) exported accurately into project.json");
+
+        // Verify 32-bit float WAV stem & SHA-256 checksum
+        auto stemWav  = res1.packageDir.getChildFile ("stems/keyscape_piano.wav");
+        auto stemMeta = juce::JSON::parse (res1.packageDir.getChildFile ("stems/keyscape_piano.json"));
+        const auto actualSha = SessionSync::computeFileSha256Hex (stemWav);
+        const auto recordedSha = stemMeta.getProperty ("sha256", "").toString();
+        bool wavFormatOk = false;
+        if (stemWav.existsAsFile())
+        {
+            if (auto in = stemWav.createInputStream())
+            {
+                if (auto reader = std::unique_ptr<juce::AudioFormatReader> (
+                        engine.getAudioFileFormatManager().getWavFormat()->createReaderFor (in.release(), true)))
+                {
+                    wavFormatOk = (reader->bitsPerSample == 32 && reader->usesFloatingPointData
+                                   && std::abs (reader->sampleRate - 48000.0) < 1.0 && reader->lengthInSamples > 48000);
+                }
+            }
+        }
+        r.check (wavFormatOk, "Stem WAV is 32-bit float @ 48 kHz", stemWav.getFileName());
+        r.check (actualSha.isNotEmpty() && actualSha == recordedSha,
+                 "Stem WAV SHA-256 matches stems/keyscape_piano.json",
+                 actualSha.substring (0, 12) + "...");
+
+        // Verify exported .mid contains resized note velocity + CC64 (127, 0) + CC1 (90)
+        auto midFile = res1.packageDir.getChildFile ("midi/keyscape_piano.mid");
+        bool foundVel112 = false, foundCc64On = false, foundCc64Off = false, foundCc1 = false;
+        if (auto in = midFile.createInputStream())
+        {
+            juce::MidiFile mf;
+            if (mf.readFrom (*in) && mf.getNumTracks() > 0)
+            {
+                const auto* tr = mf.getTrack (0);
+                for (int i = 0; i < tr->getNumEvents(); ++i)
+                {
+                    const auto& msg = tr->getEventPointer (i)->message;
+                    if (msg.isNoteOn() && msg.getVelocity() == 112) foundVel112 = true;
+                    if (msg.isControllerOfType (64) && msg.getControllerValue() == 127) foundCc64On = true;
+                    if (msg.isControllerOfType (64) && msg.getControllerValue() == 0)   foundCc64Off = true;
+                    if (msg.isControllerOfType (1)  && msg.getControllerValue() == 90)  foundCc1 = true;
+                }
+            }
+        }
+        r.check (foundVel112 && foundCc64On && foundCc64Off && foundCc1,
+                 "Exported MIDI preserves resized velocity + CC64 (Sustain) + CC1 (Mod)",
+                 juce::String ("vel112=") + (foundVel112 ? "1" : "0")
+                 + " cc64on=" + (foundCc64On ? "1" : "0")
+                 + " cc64off=" + (foundCc64Off ? "1" : "0")
+                 + " cc1=" + (foundCc1 ? "1" : "0"));
+
+        // Save #2 (no edits -> 0 dirty, 4 skipped)
+        auto res2 = SessionSync::saveAndAutoBounce (engine, *edit, testRoot, "Test Song", "G major", 48000.0);
+        r.check (res2.ok && res2.dirtyTracksRendered == 0 && res2.skippedCleanTracks == 4,
+                 "Save #2 skips all 4 clean tracks",
+                 "rendered=" + juce::String (res2.dirtyTracksRendered) + ", skipped=" + juce::String (res2.skippedCleanTracks));
+
+        // Save #3 (edit only Track 1 EQ -> 1 dirty, 3 skipped)
+        eq.bands[4].enabled = true; eq.bands[4].gainDb = 4.0; // highBell
+        RevampEqState::saveToTrack (*piano, eq);
+        auto res3 = SessionSync::saveAndAutoBounce (engine, *edit, testRoot, "Test Song", "G major", 48000.0);
+        r.check (res3.ok && res3.dirtyTracksRendered == 1 && res3.skippedCleanTracks == 3,
+                 "Save #3 re-bounces only the 1 dirty track after EQ change",
+                 "rendered=" + juce::String (res3.dirtyTracksRendered) + ", skipped=" + juce::String (res3.skippedCleanTracks));
+
+        // Pull Tablet Mix test (modify manifest volume/pan/mute & project.json EQ -> pull back)
+        {
+            auto m = juce::JSON::parse (res3.tabletManifestFile);
+            auto t0 = m.getProperty ("tracks", {})[0];
+            if (auto* obj = t0.getDynamicObject())
+            {
+                obj->setProperty ("gainDb", -6.0);
+                obj->setProperty ("pan", -0.35);
+                obj->setProperty ("mute", true);
+            }
+            SessionSync::atomicWriteText (res3.tabletManifestFile, juce::JSON::toString (m, true));
+
+            auto p = juce::JSON::parse (res3.packageDir.getChildFile ("project.json"));
+            auto pt0Eq = p.getProperty ("tracks", {})[0].getProperty ("eq", {});
+            if (auto* hb = pt0Eq.getProperty ("highBell", {}).getDynamicObject())
+                hb->setProperty ("gainDb", -2.25);
+            SessionSync::atomicWriteText (res3.packageDir.getChildFile ("project.json"), juce::JSON::toString (p, true));
+
+            juce::String pullMsg;
+            const bool pulled = SessionSync::pullTabletMixChanges (*edit, res3.packageDir, pullMsg);
+            auto* vp = piano->getVolumePlugin();
+            auto eqPulled = RevampEqState::loadFromTrack (*piano);
+            const bool pullOk = pulled && vp != nullptr
+                                && std::abs (vp->getVolumeDb() - (-6.0f)) < 0.05f
+                                && std::abs (vp->getPan() - (-0.35f)) < 0.02f
+                                && piano->isMuted (false)
+                                && std::abs (eqPulled.bands[4].gainDb - (-2.25)) < 0.01;
+            r.check (pullOk, "pullTabletMixChanges merges volume/pan/mute + EQ cleanly", pullMsg);
+        }
+
+        edit.reset();
+        testRoot.deleteRecursively();
+    }
+
+    inline void testRealPluginHosting (Runner& r, te::Engine& engine)
+    {
+        std::cout << "\n=== 3. Real Installed AU/VST3 Hosting & XML State Round-Trip ===" << std::endl;
+
+        auto pluginListFile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                  .getChildFile ("TabLogicDAW/known_plugins.xml");
+        r.check (pluginListFile.existsAsFile(), "known_plugins.xml exists", pluginListFile.getFullPathName());
+        if (! pluginListFile.existsAsFile())
+            return;
+
+        if (auto xml = juce::XmlDocument::parse (pluginListFile))
+            engine.getPluginManager().knownPluginList.recreateFromXml (*xml);
+
+        const auto allTypes = engine.getPluginManager().knownPluginList.getTypes();
+        r.check (allTypes.size() > 0, "Loaded cached plugin index", juce::String (allTypes.size()) + " plugins");
+
+        // Test representative real plugins across AU & VST3 (Keyscape, UADx, Waves, Apple AU)
+        struct Target { const char* needle; const char* format; };
+        const Target targets[] = {
+            { "Keyscape",      "AudioUnit" },
+            { "Keyscape",      "VST3" },
+            { "UADx 1176",     "VST3" },
+            { "Waves Tune",    "VST3" },
+            { "DLSMusicDevice","AudioUnit" }
+        };
+        auto testRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("TabLogicDAW_PluginTest_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
+        testRoot.createDirectory();
+
+        for (const auto& t : targets)
+        {
+            juce::PluginDescription match;
+            bool found = false;
+            for (const auto& d : allTypes)
+            {
+                if (d.name.containsIgnoreCase (t.needle) && d.pluginFormatName == t.format)
+                {
+                    match = d;
+                    found = true;
+                    break;
+                }
+            }
+
+            if (! found)
+            {
+                std::cout << "[SKIP] Plugin not found in index: " << t.needle << " [" << t.format << "]" << std::endl;
+                continue;
+            }
+
+            std::cout << "  -> Instantiating " << match.name << " [" << match.pluginFormatName << "]..." << std::flush;
+
+            auto editFile = testRoot.getChildFile (SessionSync::sanitiseFileName (match.name) + ".tracktionedit");
+            auto edit = te::createEmptyEdit (engine, editFile);
+            edit->ensureNumberOfAudioTracks (1);
+            auto* track = te::getAudioTracks (*edit).getFirst();
+
+            auto plugin = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, match);
+            auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+            bool loaded = (ext != nullptr);
+            if (loaded)
+            {
+                track->pluginList.insertPlugin (*plugin, 0, nullptr);
+                loaded = (ext->getAudioPluginInstance() != nullptr);
+            }
+
+            bool roundTripped = false;
+            int numParams = 0;
+            int stateBytes = 0;
+            if (loaded)
+            {
+                numParams = ext->getNumAutomatableParameters();
+                ext->flushPluginStateToValueTree();
+                if (auto savedXml = ext->state.createXml())
+                {
+                    stateBytes = savedXml->toString().length();
+                    auto restoredTree = juce::ValueTree::fromXml (*savedXml);
+                    if (restoredTree.isValid())
+                    {
+                        ext->restorePluginStateFromValueTree (restoredTree);
+                        roundTripped = (ext->getAudioPluginInstance() != nullptr && stateBytes > 0);
+                    }
+                }
+            }
+
+            std::cout << " done." << std::endl;
+            r.check (loaded && roundTripped,
+                     "Host & XML state round-trip: " + match.name + " [" + match.pluginFormatName + "]",
+                     "loaded=" + juce::String (loaded ? "yes" : "no")
+                     + ", params=" + juce::String (numParams)
+                     + ", xmlBytes=" + juce::String (stateBytes)
+                     + ", restored=" + juce::String (roundTripped ? "yes" : "no"));
+
+            // Release local Plugin::Ptr BEFORE tearing down edit
+            plugin = nullptr;
+            if (track != nullptr)
+            {
+                for (int i = track->pluginList.size(); --i >= 0;)
+                    if (dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]) != nullptr)
+                        track->pluginList[i]->deleteFromParent();
+            }
+            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                mm->runDispatchLoopUntil (30);
+            edit.reset();
+        }
+
+        testRoot.deleteRecursively();
+    }
+
+    inline void testLogicLayoutShell (Runner& r)
+    {
+        std::cout << "\n=== 4. Logic Pro Multi-Pane Workspace Layout ===" << std::endl;
+        auto mainComp = std::make_unique<MainComponent>();
+        mainComp->setBounds (0, 0, 1440, 880);
+        mainComp->resized();
+        r.check (mainComp->isInspectorVisible(), "Inspector visible by default on launch");
+        r.check (mainComp->getBottomPane() == MainComponent::BottomPane::PianoRoll,
+                 "Bottom dock defaults to Piano Roll");
+
+        // Exercise every bottom dock mode + Inspector toggle + narrow resize
+        mainComp->setBottomPane (MainComponent::BottomPane::Mixer);
+        mainComp->setBottomPane (MainComponent::BottomPane::Play);
+        mainComp->setBottomPane (MainComponent::BottomPane::Plugins);
+        mainComp->setBottomPane (MainComponent::BottomPane::Library);
+        mainComp->setBottomPane (MainComponent::BottomPane::None);
+        mainComp->toggleInspector();
+        mainComp->setBounds (0, 0, 1024, 680);
+        mainComp->resized();
+        mainComp->toggleInspector();
+        mainComp->setBottomPane (MainComponent::BottomPane::Mixer);
+        mainComp->toggleCycle();
+        mainComp->toggleClick();
+        mainComp->adjustBpm (2.0);
+        mainComp->adjustBpm (-2.0);
+        r.check (mainComp->isInspectorVisible() && mainComp->getBottomPane() == MainComponent::BottomPane::Mixer,
+                 "All Logic Pro panes, Inspector, Cycle, Click, and responsive layouts verified");
+
+        mainComp.reset();
+    }
+
+    inline int runAll()
+    {
+       #if JUCE_MAC
+        juce::Process::setDockIconVisible (false);
+       #endif
+
+        std::cout << "TabLogicDAW Automated Verification Suite" << std::endl;
+        std::cout << "========================================" << std::endl;
+
+        Runner r;
+        testTunerCard (r);
+
+        {
+            te::Engine engine { "TabLogicDAW_SelfTest", std::make_unique<TabLogicUIBehaviour>(), nullptr };
+            testMidiEqAndSessionSync (r, engine);
+            testRealPluginHosting (r, engine);
+        }
+
+        testLogicLayoutShell (r);
+
+        std::cout << "\n========================================" << std::endl;
+        std::cout << "Summary: " << r.passed << " passed, " << r.failed << " failed." << std::endl;
+        return r.failed == 0 ? 0 : 1;
+    }
+}

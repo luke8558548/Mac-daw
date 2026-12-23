@@ -4,6 +4,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -17,8 +18,13 @@ public:
     PluginHostView (te::Engine& engineToUse, te::Edit& editToUse);
     ~PluginHostView() override;
 
+    void setSelectedTrackIndex (int idx);
+    void openAudioSettings();
+
     void paint (juce::Graphics& g) override;
     void resized() override;
+
+    std::function<void ()> onPluginChanged;
 
 private:
     struct ScanJob
@@ -58,7 +64,6 @@ private:
     void openActivePluginGUI();
     void saveEditState();
     void loadEditState();
-    void openAudioSettings();
     void toggleTransport();
     void setStatus (const juce::String& text);
     te::AudioTrack* getTestTrack();
@@ -66,6 +71,7 @@ private:
 
     te::Engine& engine;
     te::Edit& edit;
+    int selectedTrackIdx = 0;
 
     juce::File deadMansPedalFile;
     juce::File pluginListFile;

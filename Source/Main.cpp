@@ -1,5 +1,6 @@
 #include <JuceHeader.h>
 #include "MainComponent.h"
+#include "SelfTest.h"
 
 #include <cstdlib>
 
@@ -66,6 +67,12 @@ public:
     void initialise (const juce::String&) override
     {
         auto args = getCommandLineParameterArray();
+        if (args.size() >= 1 && args[0] == "--self-test")
+        {
+            const int rc = TabLogicSelfTest::runAll();
+            std::_Exit (rc);
+        }
+
         if (args.size() >= 4 && args[0] == "--scan-plugin")
         {
             const int rc = runOutOfProcessPluginScan (args[1], args[2], args[3]);

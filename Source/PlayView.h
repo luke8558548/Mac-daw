@@ -16,6 +16,7 @@ public:
     explicit PlayView (te::Edit& editToUse);
     ~PlayView() override;
 
+    void setTrackIndex (int idx);
     void paint (juce::Graphics& g) override;
     void resized() override;
 
@@ -23,6 +24,7 @@ private:
     void triggerChordPad (int padIndex);
 
     te::Edit& edit;
+    int selectedTrackIdx = 0;
     juce::OwnedArray<juce::TextButton> pads;
     juce::Label titleLabel;
     juce::Label hintLabel;

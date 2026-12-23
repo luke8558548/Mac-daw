@@ -33,6 +33,10 @@ target_sources(TabLogicDAW PRIVATE
     Source/PluginHostView.cpp
     Source/TimelineView.h
     Source/TimelineView.cpp
+    Source/InspectorView.h
+    Source/InspectorView.cpp
+    Source/LevelMeterBar.h
+    Source/TrackSends.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h
@@ -47,6 +51,8 @@ target_sources(TabLogicDAW PRIVATE
     Source/SessionSync.h
     Source/SessionSync.cpp
     Source/SampleProject.h
+    Source/TabLogicUIBehaviour.h
+    Source/SelfTest.h
 )
 
 target_compile_features(TabLogicDAW PRIVATE cxx_std_20)

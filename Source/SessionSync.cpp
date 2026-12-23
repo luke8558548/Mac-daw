@@ -1,36 +1,12 @@
 #include "SessionSync.h"
 #include "TabLogicLookAndFeel.h"
+#include "EqWindow.h"
+#include "TrackSends.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 
 namespace
 {
-    juce::var buildDefaultEqJson()
-    {
-        auto* eq = new juce::DynamicObject();
-        eq->setProperty ("enabled", false);
-
-        auto makeBand = [] (bool enabled, double freq, double gainDb, double q = -1.0, int order = -1)
-        {
-            auto* b = new juce::DynamicObject();
-            b->setProperty ("enabled", enabled);
-            b->setProperty ("frequencyHz", freq);
-            if (order >= 0) b->setProperty ("order", order);
-            else            b->setProperty ("gainDb", gainDb);
-            if (q > 0.0)    b->setProperty ("q", q);
-            return juce::var (b);
-        };
-
-        eq->setProperty ("highPass",  makeBand (false, 40.0,    0.0, 0.707, 1));
-        eq->setProperty ("lowShelf",  makeBand (false, 80.0,    0.0));
-        eq->setProperty ("lowBell",   makeBand (false, 120.0,   0.0, 1.0));
-        eq->setProperty ("midBell",   makeBand (false, 640.0,   0.0, 1.0));
-        eq->setProperty ("highBell",  makeBand (false, 3600.0,  0.0, 1.0));
-        eq->setProperty ("highShelf", makeBand (false, 10000.0, 0.0));
-        eq->setProperty ("lowPass",   makeBand (false, 15000.0, 0.0, 0.707, 1));
-        return juce::var (eq);
-    }
-
     juce::var buildDefaultCompressorJson()
     {
         auto* c = new juce::DynamicObject();
@@ -94,6 +70,7 @@ juce::String SessionSync::computeTrackInputHash (te::AudioTrack& track,
     sig << "bpm:" << juce::String (bpm, 4) << "|";
     sig << "name:" << track.getName() << "|";
     sig << "plugins:" << pluginStateHashes.joinIntoString (",") << "|";
+    sig << "eq:" << juce::JSON::toString (RevampEqState::loadFromTrack (track).toJson(), true) << "|";
 
     for (auto* clip : track.getClips())
     {
@@ -107,6 +84,10 @@ juce::String SessionSync::computeTrackInputHash (te::AudioTrack& track,
                     << "@" << juce::String (n->getStartBeat().inBeats(), 3)
                     << ":" << juce::String (n->getLengthBeats().inBeats(), 3)
                     << "v" << n->getVelocity();
+            for (auto* ev : mc->getSequence().getControllerEvents())
+                sig << ":cc" << ev->getType()
+                    << "@" << juce::String (ev->getBeatPosition().inBeats(), 3)
+                    << "=" << ev->getControllerValue();
         }
         sig << "|";
     }
@@ -140,18 +121,31 @@ bool SessionSync::bounceTrackStem32Float (te::Engine& engine,
     }
 
     auto tmpWav = outWav.getSiblingFile (outWav.getFileName() + ".tmp.wav");
+    tmpWav.deleteFile();
+
     te::Renderer::Parameters params (edit);
     params.destFile = tmpWav;
     params.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
     params.bitDepth = 32;
     params.sampleRateForAudio = sampleRate;
+    params.blockSizeForAudio = 512;
     params.time = range;
     params.tracksToDo = tracksToRender;
     params.usePlugins = true;
     params.useMasterPlugins = false;
     params.shouldNormalise = false;
+    params.checkNodesForAudio = false;
 
-    const auto rendered = te::Renderer::renderToFile ("Auto-bounce stem: " + track.getName(), params);
+    bool renderOk = false;
+    {
+        const te::Edit::ScopedRenderStatus srs (edit, true);
+        te::TransportControl::stopAllTransports (engine, false, true);
+
+        te::Renderer::RenderTask task ("Auto-bounce stem: " + track.getName(), params, nullptr, nullptr);
+        while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+        {}
+        renderOk = task.errorMessage.isEmpty() && tmpWav.existsAsFile();
+    }
 
     if (vp != nullptr)
     {
@@ -159,8 +153,9 @@ bool SessionSync::bounceTrackStem32Float (te::Engine& engine,
         vp->setPan (savedPan);
     }
 
-    if (rendered.existsAsFile())
-        return rendered.moveFileTo (outWav);
+    if (renderOk)
+        return tmpWav.moveFileTo (outWav);
+    tmpWav.deleteFile();
     return false;
 }
 
@@ -169,7 +164,7 @@ bool SessionSync::exportTrackMidi (te::AudioTrack& track,
                                    double bpm)
 {
     juce::MidiMessageSequence merged;
-    bool hasNotes = false;
+    bool hasMidiData = false;
     const int usPerQuarter = juce::roundToInt (60000000.0 / juce::jmax (20.0, bpm));
     merged.addEvent (juce::MidiMessage::tempoMetaEvent (usPerQuarter), 0.0);
     const double tpq = 960.0;
@@ -186,12 +181,22 @@ bool SessionSync::exportTrackMidi (te::AudioTrack& track,
                 const auto vel = static_cast<juce::uint8> (juce::jlimit (1, 127, n->getVelocity()));
                 merged.addEvent (juce::MidiMessage::noteOn (1, n->getNoteNumber(), vel), onTick);
                 merged.addEvent (juce::MidiMessage::noteOff (1, n->getNoteNumber()), offTick);
-                hasNotes = true;
+                hasMidiData = true;
+            }
+            for (auto* ev : mc->getSequence().getControllerEvents())
+            {
+                if (juce::isPositiveAndBelow (ev->getType(), 128))
+                {
+                    const double tick = (startBeats + ev->getBeatPosition().inBeats()) * tpq;
+                    const int val7 = juce::jlimit (0, 127, ev->getControllerValue() >> 7);
+                    merged.addEvent (juce::MidiMessage::controllerEvent (1, ev->getType(), val7), tick);
+                    hasMidiData = true;
+                }
             }
         }
     }
 
-    if (! hasNotes)
+    if (! hasMidiData)
         return false;
 
     merged.sort();
@@ -283,6 +288,9 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
     // Acquire .lock while writing package so sync clients don't race mid-save
     atomicWriteText (lockFile, "saving:" + juce::Time::getCurrentTime().toISO8601 (true));
 
+    // Persist the Tracktion Edit XML (including per-track REVAMP_EQ ValueTree state)
+    te::EditFileOperations (edit).save (true, true, false);
+
     auto tracks = te::getAudioTracks (edit);
     const double bpm = edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm();
     const double beatsPerBar = 4.0;
@@ -354,7 +362,7 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
                 isDirty = true;
         }
 
-        // 3. Export MIDI
+        // 3. Export MIDI (notes + CC64/CC1 controller curves)
         auto midFile = midiDir.getChildFile (trackId + ".mid");
         const bool wroteMidi = exportTrackMidi (*track, midFile, bpm);
         if (wroteMidi) ++result.midiFilesWritten;
@@ -401,6 +409,7 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
         }
 
         const juce::String kind = (hasMidiClip || ! instrumentVal.isVoid()) ? "midi" : "audio";
+        const auto liveEqJson = RevampEqState::loadFromTrack (*track).toJson();
 
         // Canonical lukedaw/1 track object
         auto* pTrack = new juce::DynamicObject();
@@ -418,9 +427,9 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
         pTrack->setProperty ("midi", wroteMidi ? juce::var ("midi/" + trackId + ".mid") : juce::var());
         pTrack->setProperty ("stem", stemWav.existsAsFile() ? juce::var ("stems/" + trackId + ".wav") : juce::var());
         pTrack->setProperty ("plugins", pluginRefs);
-        pTrack->setProperty ("eq", buildDefaultEqJson());
+        pTrack->setProperty ("eq", liveEqJson);
         pTrack->setProperty ("compressor", buildDefaultCompressorJson());
-        pTrack->setProperty ("sends", juce::Array<juce::var>());
+        pTrack->setProperty ("sends", TrackSendsState::loadFromTrack (*track).toJson());
         projectTracksArr.add (juce::var (pTrack));
 
         // Canonical tabletdaw-import/2 manifest track object
@@ -505,25 +514,37 @@ bool SessionSync::pullTabletMixChanges (te::Edit& edit,
                                         const juce::File& packageDir,
                                         juce::String& statusOut)
 {
+    auto projectFile  = packageDir.getChildFile ("project.json");
     auto manifestFile = packageDir.getChildFile ("tablet").getChildFile ("manifest.json");
-    if (! manifestFile.existsAsFile())
+    auto sourceFile   = manifestFile.existsAsFile() ? manifestFile : projectFile;
+
+    if (! sourceFile.existsAsFile())
     {
-        statusOut = "No tablet/manifest.json found.";
+        statusOut = "No tablet/manifest.json or project.json found.";
         return false;
     }
 
-    auto parsed = juce::JSON::parse (manifestFile);
+    auto parsed = juce::JSON::parse (sourceFile);
     if (! parsed.isObject())
     {
-        statusOut = "Invalid tablet/manifest.json.";
+        statusOut = "Invalid sync JSON in " + sourceFile.getFileName();
         return false;
     }
 
     auto tracksArr = parsed.getProperty ("tracks", juce::var());
     if (! tracksArr.isArray())
     {
-        statusOut = "tablet/manifest.json missing tracks array.";
+        statusOut = sourceFile.getFileName() + " missing tracks array.";
         return false;
+    }
+
+    // Also inspect project.json for track EQ if manifest doesn't carry full EQ blocks
+    juce::var projTracksArr;
+    if (projectFile.existsAsFile())
+    {
+        auto projParsed = juce::JSON::parse (projectFile);
+        if (projParsed.isObject())
+            projTracksArr = projParsed.getProperty ("tracks", juce::var());
     }
 
     auto tracks = te::getAudioTracks (edit);
@@ -545,9 +566,24 @@ bool SessionSync::pullTabletMixChanges (te::Edit& edit,
         }
         if (item.hasProperty ("mute")) track->setMute (static_cast<bool> (item.getProperty ("mute", false)));
         if (item.hasProperty ("solo")) track->setSolo (static_cast<bool> (item.getProperty ("solo", false)));
+
+        // Apply Revamp EQ if present in manifest item or project.json track entry
+        if (item.hasProperty ("eq") && item.getProperty ("eq", juce::var()).isObject())
+        {
+            RevampEqState::saveToTrack (*track, RevampEqState::fromJson (item.getProperty ("eq", juce::var())));
+        }
+        else if (projTracksArr.isArray() && i < projTracksArr.size() && projTracksArr[i].isObject())
+        {
+            auto eqVar = projTracksArr[i].getProperty ("eq", juce::var());
+            if (eqVar.isObject())
+                RevampEqState::saveToTrack (*track, RevampEqState::fromJson (eqVar));
+            auto sendsVar = projTracksArr[i].getProperty ("sends", juce::var());
+            if (sendsVar.isArray())
+                TrackSendsState::saveToTrack (*track, TrackSendsState::fromJson (sendsVar));
+        }
         ++updated;
     }
 
-    statusOut = "Merged tablet mix for " + juce::String (updated) + " tracks (Mac plugin state untouched).";
+    statusOut = "Merged tablet mix & EQ for " + juce::String (updated) + " tracks (Mac plugin state untouched).";
     return true;
 }
