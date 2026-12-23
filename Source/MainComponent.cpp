@@ -1495,6 +1495,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'x') { toggleBottomPane (BottomPane::Mixer); return true; }
     if (c == 'y') { toggleBottomPane (BottomPane::Library); return true; }
     if (c == 'l') { return timelineView->toggleSelectedClipLoop(); }
+    if (c == 't')
+    {
+        if (activeBottomPane == BottomPane::PianoRoll
+            && pianoRollView->getScreenBounds().contains (juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().toInt()))
+            return pianoRollView->keyPressed (key);
+        return timelineView->keyPressed (key);
+    }
     if (c == 'q' && activeBottomPane == BottomPane::PianoRoll) { pianoRollView->applyTimeQuantize(); return true; }
     return false;
 }

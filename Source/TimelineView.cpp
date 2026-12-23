@@ -43,13 +43,33 @@ TimelineView::TimelineView (te::Edit& editToUse)
     };
     addAndMakeVisible (autoModeBtn);
 
-    leftToolBtn.tool = leftTool;
-    leftToolBtn.onClick = [this] { showToolPickerMenu (false, &leftToolBtn); };
-    addAndMakeVisible (leftToolBtn);
-
-    rightToolBtn.tool = rightTool;
-    rightToolBtn.onClick = [this] { showToolPickerMenu (true, &rightToolBtn); };
-    addAndMakeVisible (rightToolBtn);
+    // Authentic Logic Pro Joined Dual-Slot Tool Selector (Primary | Cmd/Right-Click)
+    toolSelector.setOptions ({
+        { 1, TabLogicTools::ToolIcon::Pointer,     "Pointer Tool",  "T", false },
+        { 2, TabLogicTools::ToolIcon::Pencil,      "Pencil Tool",   "P", false },
+        { 3, TabLogicTools::ToolIcon::Scissors,    "Scissors Tool", "I", false },
+        { 4, TabLogicTools::ToolIcon::Fade,        "Fade Tool",     "A", false },
+        { 5, TabLogicTools::ToolIcon::Eraser,      "Eraser Tool",   "E", false },
+        { 6, TabLogicTools::ToolIcon::Loop,        "Loop Tool",     "L", false },
+        { 7, TabLogicTools::ToolIcon::ContextMenu, "Context Menu",  "",  true  }
+    });
+    auto gridToolFromId = [] (int id) -> GridTool
+    {
+        switch (id)
+        {
+            case 2: return GridTool::Pencil;
+            case 3: return GridTool::Scissors;
+            case 4: return GridTool::Fade;
+            case 5: return GridTool::Eraser;
+            case 6: return GridTool::Loop;
+            case 7: return GridTool::ContextMenu;
+            default: return GridTool::Pointer;
+        }
+    };
+    toolSelector.setTools (1, 3); // Logic Pro default: [ Pointer | Scissors ]
+    toolSelector.onLeftToolChanged  = [this, gridToolFromId] (int id) { leftTool  = gridToolFromId (id); };
+    toolSelector.onRightToolChanged = [this, gridToolFromId] (int id) { rightTool = gridToolFromId (id); };
+    addAndMakeVisible (toolSelector);
 
     auto styleSmall = [] (juce::Label& l)
     {
@@ -150,55 +170,34 @@ void TimelineView::addMarkerAtPlayhead()
     repaint();
 }
 
+namespace
+{
+    int gridToolToId (TimelineView::GridTool t)
+    {
+        switch (t)
+        {
+            case TimelineView::GridTool::Pointer:     return 1;
+            case TimelineView::GridTool::Pencil:      return 2;
+            case TimelineView::GridTool::Scissors:    return 3;
+            case TimelineView::GridTool::Fade:        return 4;
+            case TimelineView::GridTool::Eraser:      return 5;
+            case TimelineView::GridTool::Loop:        return 6;
+            case TimelineView::GridTool::ContextMenu: return 7;
+        }
+        return 1;
+    }
+}
+
 void TimelineView::setLeftTool (GridTool t)
 {
     leftTool = t;
-    leftToolBtn.tool = t;
-    leftToolBtn.repaint();
+    toolSelector.setTools (gridToolToId (leftTool), gridToolToId (rightTool));
 }
 
 void TimelineView::setRightTool (GridTool t)
 {
     rightTool = t;
-    rightToolBtn.tool = t;
-    rightToolBtn.repaint();
-}
-
-void TimelineView::showToolPickerMenu (bool forRightClick, juce::Component* anchor)
-{
-    const auto cur = forRightClick ? rightTool : leftTool;
-    juce::PopupMenu m;
-    m.addSectionHeader (forRightClick ? "RIGHT-CLICK TOOL (SECONDARY)" : "LEFT-CLICK TOOL (PRIMARY)");
-    if (forRightClick)
-        m.addItem (7, "Context Menu (Default)", true, cur == GridTool::ContextMenu);
-    m.addItem (1, "Pointer Tool",  true, cur == GridTool::Pointer);
-    m.addItem (2, "Pencil Tool (Draw Region)",   true, cur == GridTool::Pencil);
-    m.addItem (3, "Scissors Tool (Split Clip)",  true, cur == GridTool::Scissors);
-    m.addItem (4, "Fade Tool (Audio Fades)",     true, cur == GridTool::Fade);
-    m.addItem (5, "Eraser Tool (Delete Clip)",   true, cur == GridTool::Eraser);
-    m.addItem (6, "Loop Tool (Toggle Loop)",     true, cur == GridTool::Loop);
-
-    auto opts = anchor != nullptr ? juce::PopupMenu::Options().withTargetComponent (anchor)
-                                  : juce::PopupMenu::Options();
-    juce::Component::SafePointer<TimelineView> safeThis (this);
-    m.showMenuAsync (opts, [safeThis, forRightClick] (int id)
-    {
-        if (safeThis == nullptr || id == 0) return;
-        GridTool picked = GridTool::Pointer;
-        switch (id)
-        {
-            case 1: picked = GridTool::Pointer;     break;
-            case 2: picked = GridTool::Pencil;      break;
-            case 3: picked = GridTool::Scissors;    break;
-            case 4: picked = GridTool::Fade;        break;
-            case 5: picked = GridTool::Eraser;      break;
-            case 6: picked = GridTool::Loop;        break;
-            case 7: picked = GridTool::ContextMenu; break;
-            default: break;
-        }
-        if (forRightClick) safeThis->setRightTool (picked);
-        else               safeThis->setLeftTool (picked);
-    });
+    toolSelector.setTools (gridToolToId (leftTool), gridToolToId (rightTool));
 }
 
 bool TimelineView::applyGridToolAt (GridTool tool, const juce::MouseEvent& e, float gridX, float gridW, float tracksY)
@@ -1377,11 +1376,10 @@ void TimelineView::resized()
         bar.removeFromLeft (6);
     }
 
-    // Logic Pro Left-Click & Right-Click Tool Selectors!
-    bar.removeFromLeft (6);
-    leftToolBtn.setBounds (bar.removeFromLeft (90));
-    bar.removeFromLeft (4);
-    rightToolBtn.setBounds (bar.removeFromLeft (86));
+    // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
+    const int toolW = 84;
+    const int toolX = juce::jmax (bar.getX() + 8, (getWidth() - toolW) / 2);
+    toolSelector.setBounds (toolX, bar.getY(), toolW, bar.getHeight());
 
     vZoomSlider.setBounds (bar.removeFromRight (70));
     vZoomLabel.setBounds (bar.removeFromRight (16));
@@ -1407,6 +1405,19 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     {
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
         return;
+    }
+
+    const float tracksY = kToolBarH + kCycleH + kRulerH;
+    if (e.position.x >= gridX && e.position.y >= tracksY)
+    {
+        const GridTool previewTool = e.mods.isCommandDown()
+                                         ? (rightTool == GridTool::ContextMenu ? GridTool::Scissors : rightTool)
+                                         : leftTool;
+        if (previewTool != GridTool::Pointer && previewTool != GridTool::ContextMenu)
+        {
+            setMouseCursor (TabLogicTools::cursorForTool (toolSelector.getIconForId (gridToolToId (previewTool))));
+            return;
+        }
     }
 
     int ti = -1;
@@ -1603,10 +1614,15 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         }
     }
 
-    // 4. Logic Pro Left-Click / Right-Click Tool dispatch on Arrangement Grid!
+    // 4. Logic Pro Primary (Left-Click) & Secondary (Cmd-Click / Right-Click) Tool dispatch!
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
-        const GridTool activeTool = e.mods.isPopupMenu() ? rightTool : leftTool;
+        GridTool activeTool = leftTool;
+        if (e.mods.isCommandDown())
+            activeTool = (rightTool == GridTool::ContextMenu) ? GridTool::Scissors : rightTool;
+        else if (e.mods.isPopupMenu())
+            activeTool = rightTool;
+
         if (applyGridToolAt (activeTool, e, gridX, gridW, tracksY))
             return;
     }
@@ -2049,7 +2065,7 @@ bool TimelineView::keyPressed (const juce::KeyPress& key)
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
     if (c == 't' && ! key.getModifiers().isCommandDown())
     {
-        showToolPickerMenu (false, &leftToolBtn);
+        toolSelector.showToolMenu (false, true);
         return true;
     }
     if (c == 'l' && selectedClip != nullptr)

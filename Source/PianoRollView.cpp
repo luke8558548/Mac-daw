@@ -84,50 +84,33 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     };
     addAndMakeVisible (laneModeBox);
 
-    // Logic Pro Left-Click & Right-Click Piano Roll Tools!
-    leftToolBox.setTooltip ("Left-Click Editor Tool");
-    leftToolBox.addItem ("L: Pointer",  1);
-    leftToolBox.addItem ("L: Pencil",   2);
-    leftToolBox.addItem ("L: Brush",    3);
-    leftToolBox.addItem ("L: Scissors", 4);
-    leftToolBox.addItem ("L: Velocity", 5);
-    leftToolBox.addItem ("L: Eraser",   6);
-    leftToolBox.setSelectedId (1, juce::dontSendNotification);
-    leftToolBox.onChange = [this]
+    // Authentic Logic Pro Joined Dual-Slot Tool Selector (Primary | Cmd/Right-Click)
+    toolSelector.setOptions ({
+        { 1, TabLogicTools::ToolIcon::Pointer,     "Pointer Tool",  "T", false },
+        { 2, TabLogicTools::ToolIcon::Pencil,      "Pencil Tool",   "P", false },
+        { 3, TabLogicTools::ToolIcon::Brush,       "Brush Tool",    "B", false },
+        { 4, TabLogicTools::ToolIcon::Scissors,    "Scissors Tool", "I", false },
+        { 5, TabLogicTools::ToolIcon::Velocity,    "Velocity Tool", "V", false },
+        { 6, TabLogicTools::ToolIcon::Eraser,      "Eraser Tool",   "E", false },
+        { 7, TabLogicTools::ToolIcon::ContextMenu, "Context Menu",  "",  true  }
+    });
+    auto editorToolFromId = [] (int id) -> EditorTool
     {
-        switch (leftToolBox.getSelectedId())
+        switch (id)
         {
-            case 2: leftTool = EditorTool::Pencil;   break;
-            case 3: leftTool = EditorTool::Brush;    break;
-            case 4: leftTool = EditorTool::Scissors; break;
-            case 5: leftTool = EditorTool::Velocity; break;
-            case 6: leftTool = EditorTool::Eraser;   break;
-            default: leftTool = EditorTool::Pointer; break;
+            case 2: return EditorTool::Pencil;
+            case 3: return EditorTool::Brush;
+            case 4: return EditorTool::Scissors;
+            case 5: return EditorTool::Velocity;
+            case 6: return EditorTool::Eraser;
+            case 7: return EditorTool::ContextMenu;
+            default: return EditorTool::Pointer;
         }
     };
-    addAndMakeVisible (leftToolBox);
-
-    rightToolBox.setTooltip ("Right-Click Editor Tool");
-    rightToolBox.addItem ("R: Menu",     1);
-    rightToolBox.addItem ("R: Eraser",   2);
-    rightToolBox.addItem ("R: Scissors", 3);
-    rightToolBox.addItem ("R: Velocity", 4);
-    rightToolBox.addItem ("R: Pencil",   5);
-    rightToolBox.addItem ("R: Brush",    6);
-    rightToolBox.setSelectedId (1, juce::dontSendNotification);
-    rightToolBox.onChange = [this]
-    {
-        switch (rightToolBox.getSelectedId())
-        {
-            case 2: rightTool = EditorTool::Eraser;      break;
-            case 3: rightTool = EditorTool::Scissors;    break;
-            case 4: rightTool = EditorTool::Velocity;    break;
-            case 5: rightTool = EditorTool::Pencil;      break;
-            case 6: rightTool = EditorTool::Brush;       break;
-            default: rightTool = EditorTool::ContextMenu; break;
-        }
-    };
-    addAndMakeVisible (rightToolBox);
+    toolSelector.setTools (1, 2); // Logic Pro default: [ Pointer | Pencil ]
+    toolSelector.onLeftToolChanged  = [this, editorToolFromId] (int id) { leftTool  = editorToolFromId (id); };
+    toolSelector.onRightToolChanged = [this, editorToolFromId] (int id) { rightTool = editorToolFromId (id); };
+    addAndMakeVisible (toolSelector);
 
     ghostBtn.setClickingTogglesState (true);
     ghostBtn.setToggleState (true, juce::dontSendNotification);
@@ -303,38 +286,34 @@ void PianoRollView::setControllerLaneVisible (bool show)
     repaint();
 }
 
+namespace
+{
+    int editorToolToId (PianoRollView::EditorTool t)
+    {
+        switch (t)
+        {
+            case PianoRollView::EditorTool::Pointer:     return 1;
+            case PianoRollView::EditorTool::Pencil:      return 2;
+            case PianoRollView::EditorTool::Brush:       return 3;
+            case PianoRollView::EditorTool::Scissors:    return 4;
+            case PianoRollView::EditorTool::Velocity:    return 5;
+            case PianoRollView::EditorTool::Eraser:      return 6;
+            case PianoRollView::EditorTool::ContextMenu: return 7;
+        }
+        return 1;
+    }
+}
+
 void PianoRollView::setLeftTool (EditorTool t)
 {
     leftTool = t;
-    int id = 1;
-    switch (t)
-    {
-        case EditorTool::Pointer:     id = 1; break;
-        case EditorTool::Pencil:      id = 2; break;
-        case EditorTool::Brush:       id = 3; break;
-        case EditorTool::Scissors:    id = 4; break;
-        case EditorTool::Velocity:    id = 5; break;
-        case EditorTool::Eraser:      id = 6; break;
-        case EditorTool::ContextMenu: id = 1; break;
-    }
-    leftToolBox.setSelectedId (id, juce::dontSendNotification);
+    toolSelector.setTools (editorToolToId (leftTool), editorToolToId (rightTool));
 }
 
 void PianoRollView::setRightTool (EditorTool t)
 {
     rightTool = t;
-    int id = 1;
-    switch (t)
-    {
-        case EditorTool::ContextMenu: id = 1; break;
-        case EditorTool::Eraser:      id = 2; break;
-        case EditorTool::Scissors:    id = 3; break;
-        case EditorTool::Velocity:    id = 4; break;
-        case EditorTool::Pencil:      id = 5; break;
-        case EditorTool::Brush:       id = 6; break;
-        case EditorTool::Pointer:     id = 1; break;
-    }
-    rightToolBox.setSelectedId (id, juce::dontSendNotification);
+    toolSelector.setTools (editorToolToId (leftTool), editorToolToId (rightTool));
 }
 
 void PianoRollView::updateSelectedNoteReadout()
@@ -1262,11 +1241,12 @@ void PianoRollView::resized()
         laneModeBox.setBounds (bar.removeFromLeft (106));
         bar.removeFromLeft (6);
     }
-    leftToolBox.setBounds (bar.removeFromLeft (92));
-    bar.removeFromLeft (4);
-    rightToolBox.setBounds (bar.removeFromLeft (90));
-    bar.removeFromLeft (6);
     ghostBtn.setBounds (bar.removeFromLeft (48));
+
+    // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
+    const int toolW = 84;
+    const int toolX = juce::jmax (bar.getX() + 10, (getWidth() - toolW) / 2);
+    toolSelector.setBounds (toolX, bar.getY(), toolW, bar.getHeight());
 
     // Top-right Logic Pro H & V Zoom sliders
     vZoomSlider.setBounds (bar.removeFromRight (72));
@@ -1334,6 +1314,18 @@ void PianoRollView::mouseMove (const juce::MouseEvent& e)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         return;
+    }
+
+    if (getGridRect().contains (e.position))
+    {
+        const EditorTool previewTool = e.mods.isCommandDown()
+                                           ? (rightTool == EditorTool::ContextMenu ? EditorTool::Pencil : rightTool)
+                                           : leftTool;
+        if (previewTool != EditorTool::Pointer && previewTool != EditorTool::ContextMenu)
+        {
+            setMouseCursor (TabLogicTools::cursorForTool (toolSelector.getIconForId (editorToolToId (previewTool))));
+            return;
+        }
     }
 
     auto* mc = getOrCreateMidiClip();
@@ -1420,8 +1412,12 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     if (mc == nullptr)
         return;
 
-    // 2.5. Dispatch active Logic Pro Left-Click or Right-Click Editor Tool!
-    const EditorTool activeTool = e.mods.isPopupMenu() ? rightTool : leftTool;
+    // 2.5. Dispatch active Logic Pro Primary (Left-Click) or Secondary (Cmd-Click / Right-Click) Tool!
+    EditorTool activeTool = leftTool;
+    if (e.mods.isCommandDown())
+        activeTool = (rightTool == EditorTool::ContextMenu) ? EditorTool::Pencil : rightTool;
+    else if (e.mods.isPopupMenu())
+        activeTool = rightTool;
     bool onRightEdge = false;
     auto* hit = findNoteAt (*mc, e.position, onRightEdge);
 
@@ -1841,6 +1837,11 @@ bool PianoRollView::keyPressed (const juce::KeyPress& key)
     }
 
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (c == 't' && ! key.getModifiers().isCommandDown())
+    {
+        toolSelector.showToolMenu (false, true);
+        return true;
+    }
     if (c == 'q')
     {
         applyTimeQuantize();

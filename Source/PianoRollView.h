@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
+#include "LogicToolSelector.h"
 
 #include <set>
 
@@ -104,7 +105,7 @@ private:
     bool catchPlayhead = true;
     LaneMode laneMode = LaneMode::Velocity;
     EditorTool leftTool  = EditorTool::Pointer;
-    EditorTool rightTool = EditorTool::ContextMenu;
+    EditorTool rightTool = EditorTool::Pencil;
 
     // Chunkier Logic Pro default note size on first open! (full 7-octave range C1..C7)
     static constexpr int    kMinNote   = 24;   // C1
@@ -142,14 +143,13 @@ private:
     static constexpr float kKeyColW      = 50.0f;
     static constexpr float kLaneH        = 82.0f;
 
-    // Logic Pro local toolbar: Insp | Catch | Vel/CC hide toggle | Lane box | L/R Tool selectors | Ghost
-    juce::TextButton localInspBtn  { "Insp" };
-    juce::TextButton catchBtn      { "Catch" };
-    juce::TextButton laneToggleBtn { "Vel/CC" };
-    juce::ComboBox   laneModeBox;
-    juce::ComboBox   leftToolBox;
-    juce::ComboBox   rightToolBox;
-    juce::TextButton ghostBtn      { "Ghost" };
+    // Logic Pro local toolbar: Insp | Catch | Vel/CC hide toggle | Lane box | Ghost | Centered Dual-Tool Capsule
+    juce::TextButton  localInspBtn  { "Insp" };
+    juce::TextButton  catchBtn      { "Catch" };
+    juce::TextButton  laneToggleBtn { "Vel/CC" };
+    juce::ComboBox    laneModeBox;
+    LogicToolSelector toolSelector;
+    juce::TextButton  ghostBtn      { "Ghost" };
 
     // Dedicated Horizontal & Vertical Zoom controls (Logic Pro top-right)
     juce::Label  hZoomLabel { {}, "H" };
