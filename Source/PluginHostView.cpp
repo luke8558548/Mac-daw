@@ -5,10 +5,36 @@ namespace
     const juce::Colour kPanelBg     { 0xff19231e };
     const juce::Colour kPanelBorder { 0xff2d3d35 };
     const juce::Colour kAmber       { 0xffc88a36 };
+    const juce::Colour kRecordRed   { 0xffb83c3c };
     const juce::Colour kPurplePlay  { 0xff6e4fa3 };
     const juce::Colour kCream       { 0xfff2ebd9 };
     const juce::Colour kMuted       { 0xff9d9788 };
     const juce::Colour kRowSelected { 0xff2b3e34 };
+
+    juce::String friendlyScanName (const juce::String& formatName, const juce::String& fileOrId)
+    {
+        if (formatName == "VST3")
+        {
+            juce::File f (fileOrId);
+            auto n = f.getFileNameWithoutExtension();
+            return n.isNotEmpty() ? n : fileOrId;
+        }
+        auto slash = fileOrId.lastIndexOfChar ('/');
+        return slash >= 0 ? fileOrId.substring (slash + 1) : fileOrId;
+    }
+
+    int timeoutForPlugin (const juce::String& displayName)
+    {
+        const auto lower = displayName.toLowerCase();
+        if (lower.contains ("waveshell") || lower.contains ("uad")
+            || lower.contains ("kontakt") || lower.contains ("komplete")
+            || lower.contains ("keyscape") || lower.contains ("omnisphere")
+            || lower.contains ("analog lab") || lower.contains ("trilian"))
+        {
+            return 45000; // Shell / large sampler bundles can take longer to enumerate
+        }
+        return 15000;
+    }
 }
 
 PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
@@ -22,6 +48,11 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     deadMansPedalFile = appDir.getChildFile ("scan_deadmanspedal.txt");
     pluginListFile    = appDir.getChildFile ("known_plugins.xml");
     stateSnapshotFile = appDir.getChildFile ("track1_state_snapshot.xml");
+    scanTempDir       = appDir.getChildFile ("scan_tmp");
+    scanTempDir.createDirectory();
+
+    // Clean up any stale in-process dead-man's-pedal file from older builds
+    deadMansPedalFile.deleteFile();
 
     // Load previously scanned plugins if present
     if (pluginListFile.existsAsFile())
@@ -37,6 +68,7 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     };
 
     styleButton (scanButton, kAmber.darker (0.15f));
+    styleButton (clearBlacklistButton, kPanelBorder);
     styleButton (audioSetButton, kPanelBorder);
     styleButton (playButton, kPurplePlay);
     styleButton (loadButton, kAmber.darker (0.2f));
@@ -44,15 +76,17 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     styleButton (saveStateButton, kPanelBorder);
     styleButton (loadStateButton, kPanelBorder);
 
-    scanButton.onClick      = [this] { scanPlugins(); };
-    audioSetButton.onClick  = [this] { openAudioSettings(); };
-    playButton.onClick      = [this] { toggleTransport(); };
-    loadButton.onClick      = [this] { loadSelectedPlugin(); };
-    guiButton.onClick       = [this] { openActivePluginGUI(); };
-    saveStateButton.onClick = [this] { saveEditState(); };
-    loadStateButton.onClick = [this] { loadEditState(); };
+    scanButton.onClick           = [this] { toggleScanPlugins(); };
+    clearBlacklistButton.onClick = [this] { clearBlacklist(); };
+    audioSetButton.onClick       = [this] { openAudioSettings(); };
+    playButton.onClick           = [this] { toggleTransport(); };
+    loadButton.onClick           = [this] { loadSelectedPlugin(); };
+    guiButton.onClick            = [this] { openActivePluginGUI(); };
+    saveStateButton.onClick      = [this] { saveEditState(); };
+    loadStateButton.onClick      = [this] { loadEditState(); };
 
     addAndMakeVisible (scanButton);
+    addAndMakeVisible (clearBlacklistButton);
     addAndMakeVisible (audioSetButton);
     addAndMakeVisible (playButton);
     addAndMakeVisible (loadButton);
@@ -82,10 +116,17 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     addAndMakeVisible (statusLabel);
 
     refreshFilteredList();
-    setStatus ("Ready. Click 'Scan AU + VST3' to index installed plugins (Waves, UAD, Keyscape, etc.).");
+    const int numKnown = engine.getPluginManager().knownPluginList.getNumTypes();
+    if (numKnown > 0)
+        setStatus ("Loaded " + juce::String (numKnown) + " indexed AU/VST3 plugins. Click 'Scan AU + VST3' to check for new ones.");
+    else
+        setStatus ("Ready. Click 'Scan AU + VST3' to scan installed plugins in the background (crash/hang protected).");
 }
 
-PluginHostView::~PluginHostView() = default;
+PluginHostView::~PluginHostView()
+{
+    stopAsyncScan();
+}
 
 void PluginHostView::paint (juce::Graphics& g)
 {
@@ -101,6 +142,8 @@ void PluginHostView::resized()
 
     auto topRow = area.removeFromTop (36);
     scanButton.setBounds (topRow.removeFromLeft (150));
+    topRow.removeFromLeft (10);
+    clearBlacklistButton.setBounds (topRow.removeFromLeft (120));
     topRow.removeFromLeft (10);
     audioSetButton.setBounds (topRow.removeFromLeft (130));
     topRow.removeFromLeft (10);
@@ -168,46 +211,273 @@ void PluginHostView::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
     }
 }
 
-void PluginHostView::scanPlugins()
+void PluginHostView::toggleScanPlugins()
+{
+    if (scanState != nullptr && scanState->running.load())
+        stopAsyncScan();
+    else
+        startAsyncScan();
+}
+
+void PluginHostView::saveKnownPluginList()
 {
     auto& knownList = engine.getPluginManager().knownPluginList;
-    auto& formatManager = engine.getPluginManager().pluginFormatManager;
-
-    int addedCount = 0;
-    juce::StringArray failedPlugins;
-
-    for (auto* format : formatManager.getFormats())
+    if (auto xml = knownList.createXml())
     {
-        const auto name = format->getName();
-        if (name != "AudioUnit" && name != "VST3")
-            continue;
+        auto tmp = pluginListFile.getSiblingFile (pluginListFile.getFileName() + ".tmp");
+        if (xml->writeTo (tmp))
+            tmp.moveFileTo (pluginListFile);
+    }
+    unsavedScanUpdates = 0;
+}
 
-        juce::FileSearchPath searchPaths = format->getDefaultLocationsToSearch();
-        juce::PluginDirectoryScanner scanner (knownList,
-                                              *format,
-                                              searchPaths,
-                                              true,
-                                              deadMansPedalFile,
-                                              false);
-
-        juce::String pluginBeingScanned;
-        while (scanner.scanNextFile (true, pluginBeingScanned))
-        {
-            ++addedCount;
-        }
-
-        failedPlugins.addArray (scanner.getFailedFiles());
+void PluginHostView::clearBlacklist()
+{
+    if (scanState != nullptr && scanState->running.load())
+    {
+        setStatus ("Stop the active scan before clearing skipped plugins.");
+        return;
     }
 
-    if (auto xml = knownList.createXml())
-        xml->writeTo (pluginListFile);
+    auto& knownList = engine.getPluginManager().knownPluginList;
+    const int count = knownList.getBlacklistedFiles().size();
+    knownList.clearBlacklistedFiles();
+    saveKnownPluginList();
+    setStatus ("Cleared " + juce::String (count) + " skipped/blacklisted plugin(s). Click 'Scan AU + VST3' to retry them.");
+}
 
+void PluginHostView::stopAsyncScan()
+{
+    if (scanState == nullptr)
+        return;
+
+    scanState->cancel.store (true);
+    if (scanState->coordinatorThread.joinable())
+        scanState->coordinatorThread.join();
+
+    scanState.reset();
+    saveKnownPluginList();
+
+    scanButton.setButtonText ("Scan AU + VST3");
+    scanButton.setColour (juce::TextButton::buttonColourId, kAmber.darker (0.15f));
     refreshFilteredList();
+    setStatus ("Scan stopped. " + juce::String (engine.getPluginManager().knownPluginList.getNumTypes())
+               + " plugins saved (resume anytime).");
+}
 
-    juce::String msg = "Scan complete: " + juce::String (knownList.getNumTypes()) + " AU/VST3 plugins indexed.";
-    if (! failedPlugins.isEmpty())
-        msg += " (" + juce::String (failedPlugins.size()) + " skipped/failed).";
-    setStatus (msg);
+void PluginHostView::startAsyncScan()
+{
+    stopAsyncScan();
+
+    auto& knownList     = engine.getPluginManager().knownPluginList;
+    auto& formatManager = engine.getPluginManager().pluginFormatManager;
+
+    std::vector<ScanJob> jobs;
+    const auto blacklisted = knownList.getBlacklistedFiles();
+
+    // Enumerate candidates quickly on startup (does not instantiate any plugins)
+    for (auto* format : formatManager.getFormats())
+    {
+        const auto formatName = format->getName();
+        if (formatName != "AudioUnit" && formatName != "VST3")
+            continue;
+
+        const auto searchPaths = format->getDefaultLocationsToSearch();
+        const auto candidates  = format->searchPathsForPlugins (searchPaths, true, false);
+
+        for (const auto& fileOrId : candidates)
+        {
+            if (blacklisted.contains (fileOrId))
+                continue;
+            if (knownList.isListingUpToDate (fileOrId, *format))
+                continue;
+
+            ScanJob job;
+            job.formatName  = formatName;
+            job.fileOrId    = fileOrId;
+            job.displayName = friendlyScanName (formatName, fileOrId);
+            job.timeoutMs   = timeoutForPlugin (job.displayName);
+            jobs.push_back (std::move (job));
+        }
+    }
+
+    if (jobs.empty())
+    {
+        refreshFilteredList();
+        setStatus ("All plugins already up to date (" + juce::String (knownList.getNumTypes())
+                   + " indexed, " + juce::String (blacklisted.size()) + " skipped).");
+        return;
+    }
+
+    scanState = std::make_unique<ScanState>();
+    scanState->jobs = std::move (jobs);
+    scanState->running.store (true);
+
+    scanButton.setButtonText ("Stop Scan");
+    scanButton.setColour (juce::TextButton::buttonColourId, kRecordRed);
+
+    const int totalJobs = static_cast<int> (scanState->jobs.size());
+    setStatus ("Scanning 0/" + juce::String (totalJobs) + " plugins out-of-process...");
+
+    auto exePath   = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
+    auto tempDir   = scanTempDir;
+    auto* statePtr = scanState.get();
+    juce::Component::SafePointer<PluginHostView> safeThis (this);
+
+    statePtr->coordinatorThread = std::thread ([safeThis, statePtr, exePath, tempDir, totalJobs]
+    {
+        const int numWorkers = juce::jlimit (1, 4, totalJobs);
+        std::vector<std::thread> workers;
+        workers.reserve (static_cast<size_t> (numWorkers));
+
+        auto workerFn = [safeThis, statePtr, exePath, tempDir, totalJobs] (int workerIdx)
+        {
+            while (! statePtr->cancel.load())
+            {
+                const int idx = statePtr->nextIndex.fetch_add (1);
+                if (idx >= totalJobs)
+                    break;
+
+                const auto& job = statePtr->jobs[static_cast<size_t> (idx)];
+                auto outXmlFile = tempDir.getChildFile ("scan_" + juce::String (workerIdx)
+                                                        + "_" + juce::String (idx) + ".xml");
+                outXmlFile.deleteFile();
+
+                juce::StringArray args;
+                args.add (exePath);
+                args.add ("--scan-plugin");
+                args.add (job.formatName);
+                args.add (juce::Base64::toBase64 (job.fileOrId));
+                args.add (outXmlFile.getFullPathName());
+
+                juce::ChildProcess child;
+                bool ok = false;
+                bool timedOut = false;
+
+                if (child.start (args, 0))
+                {
+                    const double deadline = juce::Time::getMillisecondCounterHiRes() + static_cast<double> (job.timeoutMs);
+                    while (child.isRunning())
+                    {
+                        if (statePtr->cancel.load())
+                        {
+                            child.kill();
+                            outXmlFile.deleteFile();
+                            return;
+                        }
+                        if (juce::Time::getMillisecondCounterHiRes() > deadline)
+                        {
+                            timedOut = true;
+                            child.kill();
+                            break;
+                        }
+                        juce::Thread::sleep (25);
+                    }
+
+                    if (! timedOut && child.getExitCode() == 0 && outXmlFile.existsAsFile())
+                        ok = true;
+                }
+
+                juce::Array<juce::PluginDescription> discovered;
+                if (ok)
+                {
+                    if (auto xml = juce::XmlDocument::parse (outXmlFile))
+                    {
+                        for (auto* childEl : xml->getChildIterator())
+                        {
+                            juce::PluginDescription desc;
+                            if (desc.loadFromXml (*childEl))
+                                discovered.add (desc);
+                        }
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+                outXmlFile.deleteFile();
+
+                const int done = statePtr->completedCount.fetch_add (1) + 1;
+                if (ok)
+                    statePtr->foundCount.fetch_add (discovered.size());
+                else
+                    statePtr->failedCount.fetch_add (1);
+
+                const int failedSoFar = statePtr->failedCount.load();
+                const auto fileOrId   = job.fileOrId;
+                const auto fmtName    = job.formatName;
+                const auto dispName   = job.displayName;
+
+                juce::MessageManager::callAsync ([safeThis, ok, timedOut, discovered, fileOrId,
+                                                  fmtName, dispName, done, totalJobs, failedSoFar]
+                {
+                    if (safeThis == nullptr)
+                        return;
+
+                    auto& list = safeThis->engine.getPluginManager().knownPluginList;
+                    if (ok)
+                    {
+                        for (const auto& d : discovered)
+                            list.addType (d);
+                    }
+                    else
+                    {
+                        list.addToBlacklist (fileOrId);
+                    }
+
+                    ++safeThis->unsavedScanUpdates;
+                    if (safeThis->unsavedScanUpdates >= 15)
+                        safeThis->saveKnownPluginList();
+
+                    if (done % 4 == 0 || done == totalJobs || ! discovered.isEmpty())
+                        safeThis->refreshFilteredList();
+
+                    juce::String status = "Scanning [" + juce::String (done) + "/" + juce::String (totalJobs)
+                                        + "] " + fmtName + ": " + dispName
+                                        + "  (" + juce::String (list.getNumTypes()) + " total";
+                    if (failedSoFar > 0)
+                        status += ", " + juce::String (failedSoFar) + (timedOut ? " timed out/skipped" : " skipped");
+                    status += ")";
+                    safeThis->setStatus (status);
+                });
+            }
+        };
+
+        for (int w = 0; w < numWorkers; ++w)
+            workers.emplace_back (workerFn, w);
+
+        for (auto& t : workers)
+            if (t.joinable())
+                t.join();
+
+        const bool wasCancelled = statePtr->cancel.load();
+        const int failedTotal   = statePtr->failedCount.load();
+        statePtr->running.store (false);
+
+        if (! wasCancelled)
+        {
+            juce::MessageManager::callAsync ([safeThis, failedTotal]
+            {
+                if (safeThis == nullptr)
+                    return;
+
+                if (safeThis->scanState != nullptr && safeThis->scanState->coordinatorThread.joinable())
+                    safeThis->scanState->coordinatorThread.join();
+                safeThis->scanState.reset();
+
+                safeThis->saveKnownPluginList();
+                safeThis->refreshFilteredList();
+                safeThis->scanButton.setButtonText ("Scan AU + VST3");
+                safeThis->scanButton.setColour (juce::TextButton::buttonColourId, kAmber.darker (0.15f));
+
+                const int totalIndexed = safeThis->engine.getPluginManager().knownPluginList.getNumTypes();
+                juce::String msg = "Scan complete: " + juce::String (totalIndexed) + " AU/VST3 plugins indexed.";
+                if (failedTotal > 0)
+                    msg += " (" + juce::String (failedTotal) + " crashed/timed out & skipped).";
+                safeThis->setStatus (msg);
+            });
+        }
+    });
 }
 
 void PluginHostView::refreshFilteredList()

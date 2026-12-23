@@ -3,6 +3,11 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <atomic>
+#include <memory>
+#include <thread>
+#include <vector>
+
 namespace te = tracktion;
 
 class PluginHostView : public juce::Component,
@@ -16,6 +21,26 @@ public:
     void resized() override;
 
 private:
+    struct ScanJob
+    {
+        juce::String formatName;
+        juce::String fileOrId;
+        juce::String displayName;
+        int timeoutMs = 15000;
+    };
+
+    struct ScanState
+    {
+        std::atomic<bool> cancel { false };
+        std::atomic<bool> running { false };
+        std::atomic<int> nextIndex { 0 };
+        std::atomic<int> completedCount { 0 };
+        std::atomic<int> foundCount { 0 };
+        std::atomic<int> failedCount { 0 };
+        std::vector<ScanJob> jobs;
+        std::thread coordinatorThread;
+    };
+
     // ListBoxModel
     int getNumRows() override;
     void paintListBoxItem (int rowNumber, juce::Graphics& g,
@@ -23,7 +48,11 @@ private:
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
 
     // Actions
-    void scanPlugins();
+    void toggleScanPlugins();
+    void startAsyncScan();
+    void stopAsyncScan();
+    void clearBlacklist();
+    void saveKnownPluginList();
     void refreshFilteredList();
     void loadSelectedPlugin();
     void openActivePluginGUI();
@@ -41,17 +70,22 @@ private:
     juce::File deadMansPedalFile;
     juce::File pluginListFile;
     juce::File stateSnapshotFile;
+    juce::File scanTempDir;
 
-    juce::TextButton scanButton       { "Scan AU + VST3" };
-    juce::TextButton audioSetButton   { "Audio Device..." };
-    juce::TextButton playButton       { "Play / Stop" };
+    std::unique_ptr<ScanState> scanState;
+    int unsavedScanUpdates = 0;
+
+    juce::TextButton scanButton           { "Scan AU + VST3" };
+    juce::TextButton clearBlacklistButton { "Clear Skipped" };
+    juce::TextButton audioSetButton       { "Audio Device..." };
+    juce::TextButton playButton           { "Play / Stop" };
     juce::TextEditor searchBox;
-    juce::ListBox pluginListBox       { "Plugins", this };
+    juce::ListBox pluginListBox           { "Plugins", this };
 
-    juce::TextButton loadButton       { "Load on Track 1" };
-    juce::TextButton guiButton        { "Open Plugin GUI" };
-    juce::TextButton saveStateButton  { "Save State (.xml)" };
-    juce::TextButton loadStateButton  { "Load State (.xml)" };
+    juce::TextButton loadButton           { "Load on Track 1" };
+    juce::TextButton guiButton            { "Open Plugin GUI" };
+    juce::TextButton saveStateButton      { "Save State (.xml)" };
+    juce::TextButton loadStateButton      { "Load State (.xml)" };
 
     juce::Label activePluginLabel;
     juce::Label statusLabel;

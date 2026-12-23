@@ -1,6 +1,59 @@
 #include <JuceHeader.h>
 #include "MainComponent.h"
 
+#include <cstdlib>
+
+namespace
+{
+    int runOutOfProcessPluginScan (const juce::String& formatName,
+                                   const juce::String& b64FileOrId,
+                                   const juce::String& outputXmlPath)
+    {
+       #if JUCE_MAC
+        juce::Process::setDockIconVisible (false);
+       #endif
+
+        juce::MemoryOutputStream decoded;
+        if (! juce::Base64::convertFromBase64 (decoded, b64FileOrId))
+            return 2;
+
+        const juce::String fileOrId = decoded.toString();
+
+        std::unique_ptr<juce::AudioPluginFormat> format;
+       #if JUCE_PLUGINHOST_AU
+        if (formatName == "AudioUnit")
+            format = std::make_unique<juce::AudioUnitPluginFormat>();
+       #endif
+       #if JUCE_PLUGINHOST_VST3
+        if (formatName == "VST3")
+            format = std::make_unique<juce::VST3PluginFormat>();
+       #endif
+
+        if (format == nullptr)
+            return 3;
+
+        juce::OwnedArray<juce::PluginDescription> found;
+        format->findAllTypesForFile (found, fileOrId);
+
+        auto root = std::make_unique<juce::XmlElement> ("SCAN_RESULT");
+        root->setAttribute ("format", formatName);
+        root->setAttribute ("fileOrId", fileOrId);
+        for (auto* desc : found)
+        {
+            if (auto xml = desc->createXml())
+                root->addChildElement (xml.release());
+        }
+
+        juce::File outFile (outputXmlPath);
+        outFile.getParentDirectory().createDirectory();
+        auto tmpFile = outFile.getSiblingFile (outFile.getFileName() + ".tmp");
+        if (! root->writeTo (tmpFile) || ! tmpFile.moveFileTo (outFile))
+            return 4;
+
+        return 0;
+    }
+}
+
 class TabLogicDAWApplication : public juce::JUCEApplication
 {
 public:
@@ -8,10 +61,18 @@ public:
 
     const juce::String getApplicationName() override       { return ProjectInfo::projectName; }
     const juce::String getApplicationVersion() override    { return ProjectInfo::versionString; }
-    bool moreThanOneInstanceAllowed() override             { return false; }
+    bool moreThanOneInstanceAllowed() override             { return true; }
 
     void initialise (const juce::String&) override
     {
+        auto args = getCommandLineParameterArray();
+        if (args.size() >= 4 && args[0] == "--scan-plugin")
+        {
+            const int rc = runOutOfProcessPluginScan (args[1], args[2], args[3]);
+            // Exit immediately after writing XML so buggy plugin static destructors cannot crash teardown.
+            std::_Exit (rc);
+        }
+
         mainWindow.reset (new MainWindow (getApplicationName()));
     }
 
