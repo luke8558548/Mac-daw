@@ -37,6 +37,10 @@ public:
     void   applyTimeQuantize();
     void   applyScaleQuantize();
     void   transposeSelection (int semitones);
+    void   splitAtPlayhead();
+    void   glueTrackClips();
+    void   auditionNoteOn (int midiNote, int velocity = 100);
+    void   auditionNoteOff (int midiNote);
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -49,15 +53,13 @@ public:
 
 private:
     enum class LaneMode { Velocity, Sustain, Mod };
-    enum class DragMode { None, ScrubPlayhead, MoveNote, ResizeNote, EditVelocity, EditCC };
+    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, EditVelocity, EditCC };
 
     void timerCallback() override;
     void updateToolbarColours();
     void updateSelectedNoteReadout();
     te::AudioTrack* getSelectedTrack() const;
     te::MidiClip* getOrCreateMidiClip() const;
-    void splitAtPlayhead();
-    void glueTrackClips();
     bool isNoteInSelectedScale (int midiNote) const;
     int  snapNoteToSelectedScale (int midiNote) const;
 
@@ -100,6 +102,9 @@ private:
     double dragClickOffsetBeats = 0.0;
     int dragOriginNote = 60;
     int hoveredKeyNote = -1;
+    int auditioningNote = -1;
+    bool midiOutAudition = true;
+    te::MPESourceID liveMidiSourceId = te::createUniqueMPESourceID();
     juce::Point<float> dragStartPos;
     bool dragHasMoved = false;
     bool createdNoteOnDown = false;

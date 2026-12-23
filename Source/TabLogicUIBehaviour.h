@@ -6,7 +6,32 @@
 namespace te = tracktion;
 
 /**
- * Hosts native AU / VST3 editor components inside a Tracktion-managed DocumentWindow.
+ * Fallback wrapper for VST3/AU plugins that don't supply a custom editor.
+ */
+struct GenericPluginEditorWrapper : public te::Plugin::EditorComponent
+{
+    explicit GenericPluginEditorWrapper (juce::AudioPluginInstance& inst)
+    {
+        genericEditor = std::make_unique<juce::GenericAudioProcessorEditor> (inst);
+        addAndMakeVisible (*genericEditor);
+        setSize (juce::jmax (360, genericEditor->getWidth()),
+                 juce::jmax (240, genericEditor->getHeight()));
+    }
+
+    bool allowWindowResizing() override { return true; }
+    juce::ComponentBoundsConstrainer* getBoundsConstrainer() override { return nullptr; }
+
+    void resized() override
+    {
+        if (genericEditor != nullptr)
+            genericEditor->setBounds (getLocalBounds());
+    }
+
+    std::unique_ptr<juce::GenericAudioProcessorEditor> genericEditor;
+};
+
+/**
+ * Hosts native AU / VST3 editor components inside a Logic Pro–style floating DocumentWindow.
  */
 class TabLogicPluginWindow : public juce::DocumentWindow
 {
@@ -19,12 +44,18 @@ public:
           plugin (plug)
     {
         setUsingNativeTitleBar (true);
-        getConstrainer()->setMinimumOnscreenAmounts (0x10000, 50, 30, 50);
-        setResizeLimits (120, 80, 4000, 4000);
+        setAlwaysOnTop (true); // Float above Main Window like Logic Pro plugin windows
+        getConstrainer()->setMinimumOnscreenAmounts (0x10000, 60, 40, 60);
+        setResizeLimits (160, 100, 4000, 4000);
 
         recreateEditor();
 
-        setBoundsConstrained (getLocalBounds() + plugin.windowState->choosePositionForPluginWindow());
+        const auto stored = plugin.windowState->lastWindowBounds;
+        if (stored.has_value() && ! stored->isEmpty())
+            setBoundsConstrained (*stored);
+        else
+            centreWithSize (juce::jmax (300, getWidth()), juce::jmax (200, getHeight()));
+
         updateStoredBounds = true;
     }
 
@@ -46,8 +77,7 @@ public:
             return {};
 
         w->setVisible (true);
-        w->toFront (false);
-        w->setBoundsConstrained (w->getBounds());
+        w->toFront (true);
         return w;
     }
 
@@ -76,7 +106,14 @@ public:
     void recreateEditor()
     {
         setEditor (nullptr);
-        setEditor (plugin.createEditor());
+        auto ed = plugin.createEditor();
+        if (ed == nullptr)
+        {
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (&plugin))
+                if (auto* inst = ext->getAudioPluginInstance())
+                    ed = std::make_unique<GenericPluginEditorWrapper> (*inst);
+        }
+        setEditor (std::move (ed));
     }
 
     void recreateEditorAsync()
@@ -109,7 +146,7 @@ private:
 
 /**
  * Custom Tracktion UIBehaviour enabling:
- *  1) Native AU/VST3 plugin GUI windows (createPluginWindow / recreatePluginWindowContentAsync)
+ *  1) Floating native AU/VST3 plugin GUI windows (with generic fallback)
  *  2) Actual execution of offline render / freeze tasks (runTaskWithProgressBar)
  */
 class TabLogicUIBehaviour : public te::UIBehaviour

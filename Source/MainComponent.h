@@ -14,10 +14,12 @@
 #include "TabLogicUIBehaviour.h"
 
 #include <atomic>
+#include <set>
 
 namespace te = tracktion;
 
 class MainComponent : public juce::Component,
+                      public juce::MenuBarModel,
                       private juce::AudioIODeviceCallback,
                       private juce::Timer
 {
@@ -29,9 +31,16 @@ public:
 
     void paint (juce::Graphics& g) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    bool keyStateChanged (bool isKeyDown) override;
 
-    // Public helpers (also used by SelfTest)
+    // Native macOS MenuBarModel (File | Edit | Track | View | Transport | Plugins)
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu   getMenuForIndex (int topLevelMenuIndex, const juce::String& menuName) override;
+    void              menuItemSelected (int menuItemID, int topLevelMenuIndex) override;
+
+    // Public helpers (also verified by SelfTest)
     void selectTrack (int trackIdx);
     void addNewTrack();
     void toggleInspector();
@@ -39,13 +48,14 @@ public:
     void toggleBottomPane (BottomPane pane);
     void toggleCycle();
     void toggleClick();
+    void toggleMusicalTyping();
     void adjustBpm (double delta);
     int  getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
     bool isInspectorVisible() const noexcept    { return showInspector; }
+    bool isMusicalTypingEnabled() const noexcept{ return musicalTypingEnabled; }
     BottomPane getBottomPane() const noexcept   { return activeBottomPane; }
 
 private:
-    // Draggable horizontal splitter between Tracks area and Bottom Dock
     struct DockSplitter : public juce::Component
     {
         std::function<void (int deltaY)> onDragDelta;
@@ -65,10 +75,7 @@ private:
             g.fillRoundedRectangle (b.getCentreX() - 24.0f, b.getCentreY() - 1.5f, 48.0f, 3.0f, 1.5f);
         }
 
-        void mouseDown (const juce::MouseEvent& e) override
-        {
-            startScreenY = e.getScreenY();
-        }
+        void mouseDown (const juce::MouseEvent& e) override { startScreenY = e.getScreenY(); }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
@@ -90,6 +97,8 @@ private:
     void audioDeviceStopped() override;
 
     void timerCallback() override;
+    void routeMidiInputsToSelectedTrack();
+    void releaseAllMusicalTypingNotes();
     void updateToolbarStates();
     void onRewindToStart();
     void onPlayToggle();
@@ -103,7 +112,7 @@ private:
     std::unique_ptr<te::Edit> edit;
     std::atomic<double> audioSampleRate { 48000.0 };
 
-    // Left Control Bar pane toggles (Logic Pro style)
+    // Clean, decluttered Logic Pro Control Bar (secondary commands live in native macOS Menu Bar!)
     juce::TextButton inspToggleBtn    { "Insp" };
     juce::TextButton editToggleBtn    { "Edit" };
     juce::TextButton mixToggleBtn     { "Mix" };
@@ -111,24 +120,19 @@ private:
     juce::TextButton pluginsToggleBtn { "Plugins" };
     juce::TextButton libraryToggleBtn { "Library" };
 
-    // Center Transport + BPM controls (recessed LCD painted between transport & right utilities)
+    // Center Transport + wide recessed Logic Pro LCD
     juce::TextButton rewindBtn   { "|<" };
     juce::TextButton playBtn     { "Play" };
     juce::TextButton recBtn      { "Rec" };
     juce::TextButton cycleBtn    { "Cycle" };
     juce::TextButton clickBtn    { "Click" };
-    juce::TextButton bpmDownBtn  { "-" };
-    juce::TextButton bpmUpBtn    { "+" };
     juce::Rectangle<int> lcdBounds;
 
-    // Right Control Bar utilities
+    // Right utilities (clean & breathable!)
     TunerCard tunerCard;
-    juce::TextButton eqBtn        { "EQ" };
-    juce::TextButton saveSyncBtn  { "Save & Sync" };
-    juce::TextButton pullMixBtn   { "Pull Mix" };
-    juce::TextButton audioSetBtn  { "Audio" };
+    juce::TextButton saveSyncBtn { "Save & Sync" };
 
-    // Bottom Dock header controls
+    // Bottom Dock header
     juce::Rectangle<int> dockHeaderBounds;
     juce::Label dockTitleLabel;
     juce::TextButton dockHideBtn { "Hide" };
@@ -146,6 +150,12 @@ private:
     std::unique_ptr<PlayView>       playView;
     std::unique_ptr<PluginHostView> pluginHostView;
     std::unique_ptr<LibraryView>    libraryView;
+
+    // Musical Typing state (Logic Pro Cmd+K)
+    bool musicalTypingEnabled = false;
+    int  musicalTypingOctave = 4; // C4 = MIDI 60
+    std::set<int> heldTypingNotes;
+    te::MPESourceID typingMidiSourceId = te::createUniqueMPESourceID();
 
     int selectedTrackIdx = 0;
     bool showInspector = true;

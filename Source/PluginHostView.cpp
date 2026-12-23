@@ -500,6 +500,24 @@ void PluginHostView::refreshFilteredList()
     pluginListBox.repaint();
 }
 
+void PluginHostView::triggerScan()
+{
+    toggleScanPlugins();
+}
+
+void PluginHostView::clearTrackExternalPlugins()
+{
+    auto* track = getTestTrack();
+    if (track == nullptr) return;
+    for (int i = track->pluginList.size(); --i >= 0;)
+        if (dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]) != nullptr)
+            track->pluginList[i]->deleteFromParent();
+    setSelectedTrackIndex (selectedTrackIdx);
+    setStatus ("Cleared external plugins on " + track->getName() + ".");
+    if (onPluginChanged)
+        onPluginChanged();
+}
+
 void PluginHostView::loadSelectedPlugin()
 {
     const auto row = pluginListBox.getSelectedRow();
@@ -512,31 +530,52 @@ void PluginHostView::loadSelectedPlugin()
     auto* track = getTestTrack();
     if (track == nullptr)
     {
-        setStatus ("Could not find Track 1.");
+        setStatus ("Could not find selected track.");
         return;
     }
 
     const auto& desc = filteredPlugins.getReference (row);
 
-    // Replace any previous external test plugin on Track 1
-    for (int i = track->pluginList.size(); --i >= 0;)
+    // Logic Pro slot semantics:
+    //  - Instruments occupy slot 0 (replacing only an existing Instrument, preserving FX inserts!)
+    //  - Audio FX append after existing Instrument/FX slots (before Tracktion Volume/Meter)
+    int insertIndex = 0;
+    if (desc.isInstrument)
     {
-        if (dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]) != nullptr)
-            track->pluginList[i]->deleteFromParent();
+        for (int i = track->pluginList.size(); --i >= 0;)
+        {
+            if (auto* existing = dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]))
+                if (existing->desc.isInstrument)
+                    existing->deleteFromParent();
+        }
+        insertIndex = 0;
+    }
+    else
+    {
+        for (int i = 0; i < track->pluginList.size(); ++i)
+        {
+            if (dynamic_cast<te::ExternalPlugin*> (track->pluginList[i]) != nullptr)
+                insertIndex = i + 1;
+        }
     }
 
     auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
-    if (plugin == nullptr)
+    auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+    if (ext == nullptr || ext->getAudioPluginInstance() == nullptr)
     {
-        setStatus ("Failed to instantiate: " + desc.name);
+        setStatus ("Failed to instantiate " + desc.name + " [" + desc.pluginFormatName + "]. Check plugin license / format.");
         return;
     }
 
-    track->pluginList.insertPlugin (*plugin, 0, nullptr);
-    activePluginLabel.setText ("Track " + juce::String (selectedTrackIdx + 1) + " (" + track->getName() + "): "
-                               + desc.name + " [" + desc.pluginFormatName + "]",
-                               juce::dontSendNotification);
-    setStatus ("Loaded " + desc.name + " on " + track->getName() + ". Click 'Open Plugin GUI' to verify editor rendering.");
+    track->pluginList.insertPlugin (*plugin, insertIndex, nullptr);
+    edit.getTransport().ensureContextAllocated();
+
+    // Immediately open the floating GUI window so you can use the VST3/AU right away!
+    ext->showWindowExplicitly();
+
+    setSelectedTrackIndex (selectedTrackIdx);
+    setStatus ("Loaded " + desc.name + " [" + desc.pluginFormatName + "] on " + track->getName()
+               + " (floating GUI opened — press Cmd+K for Musical Typing or click Piano Roll keys to play).");
     if (onPluginChanged)
         onPluginChanged();
 }
@@ -546,12 +585,14 @@ void PluginHostView::openActivePluginGUI()
     auto ext = getActiveExternalPlugin();
     if (ext == nullptr)
     {
-        setStatus ("No external plugin loaded on Track 1 yet.");
+        setStatus ("No external plugin loaded on this track yet.");
         return;
     }
 
     ext->showWindowExplicitly();
-    setStatus ("Opened GUI for " + ext->getName());
+    if (ext->windowState != nullptr && ext->windowState->pluginWindow != nullptr)
+        ext->windowState->pluginWindow->toFront (true);
+    setStatus ("Opened floating GUI for " + ext->getName());
 }
 
 void PluginHostView::saveEditState()

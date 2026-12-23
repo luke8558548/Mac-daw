@@ -73,12 +73,33 @@ void PlayView::triggerChordPad (int padIndex)
         const double bpm = edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm();
         const double playBeat = std::floor (edit.getTransport().getPosition().inSeconds() * (bpm / 60.0));
         auto idx = juce::jlimit (0, 7, padIndex);
+        const auto liveId = te::createUniqueMPESourceID();
         for (int n = 0; n < 3; ++n)
-            mc->getSequence().addNote (chords[idx][n],
+        {
+            const int noteNum = chords[idx][n];
+            mc->getSequence().addNote (noteNum,
                                        te::BeatPosition::fromBeats (playBeat),
                                        te::BeatDuration::fromBeats (3.75),
                                        98, 0, nullptr);
-        hintLabel.setText ("Stamped " + pads[idx]->getButtonText() + " at beat " + juce::String (playBeat + 1, 0),
+            // Audition live through any loaded VST3/AU instrument on this track
+            track->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, noteNum, static_cast<juce::uint8> (98)), liveId);
+        }
+
+        juce::Component::SafePointer<PlayView> safeThis (this);
+        te::AudioTrack::Ptr safeTrack (track);
+        const int n0 = chords[idx][0], n1 = chords[idx][1], n2 = chords[idx][2];
+        juce::Timer::callAfterDelay (650, [safeThis, safeTrack, liveId, n0, n1, n2]
+        {
+            if (safeThis != nullptr && safeTrack != nullptr)
+            {
+                safeTrack->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, n0), liveId);
+                safeTrack->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, n1), liveId);
+                safeTrack->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, n2), liveId);
+            }
+        });
+
+        hintLabel.setText ("Played & stamped " + pads[idx]->getButtonText() + " on " + track->getName()
+                           + " at beat " + juce::String (playBeat + 1, 0),
                            juce::dontSendNotification);
     }
 }

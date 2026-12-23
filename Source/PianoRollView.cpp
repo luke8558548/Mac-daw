@@ -1039,6 +1039,30 @@ void PianoRollView::mouseMove (const juce::MouseEvent& e)
     setMouseCursor (juce::MouseCursor::NormalCursor);
 }
 
+void PianoRollView::auditionNoteOn (int midiNote, int velocity)
+{
+    if (! midiOutAudition)
+        return;
+    if (auto* track = getSelectedTrack())
+    {
+        if (auditioningNote >= 0 && auditioningNote != midiNote)
+            track->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, auditioningNote), liveMidiSourceId);
+        auditioningNote = juce::jlimit (0, 127, midiNote);
+        const auto vel = static_cast<juce::uint8> (juce::jlimit (1, 127, velocity));
+        track->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, auditioningNote, vel), liveMidiSourceId);
+    }
+}
+
+void PianoRollView::auditionNoteOff (int midiNote)
+{
+    if (midiNote < 0)
+        return;
+    if (auto* track = getSelectedTrack())
+        track->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, midiNote), liveMidiSourceId);
+    if (auditioningNote == midiNote)
+        auditioningNote = -1;
+}
+
 void PianoRollView::mouseDown (const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
@@ -1047,6 +1071,17 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     dragHasMoved = false;
     createdNoteOnDown = false;
     dragStartPos = e.position;
+
+    // 0. Left Piano Keyboard column -> live VST3/AU auditioning!
+    if (getKeyboardRect().contains (e.position))
+    {
+        dragMode = DragMode::PlayKey;
+        const int note = yToNoteNumber (e.position.y);
+        hoveredKeyNote = note;
+        auditionNoteOn (note, 104);
+        repaint (getKeyboardRect().toNearestInt());
+        return;
+    }
 
     // 1. Piano Roll Ruler -> scrub dedicated playhead!
     if (getRulerRect().contains (e.position))
@@ -1094,6 +1129,7 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         dragOriginNote = hit->getNoteNumber();
         dragClickOffsetBeats = xToBeat (e.position.x) - dragOriginBeat;
         dragMode = onRightEdge ? DragMode::ResizeNote : DragMode::MoveNote;
+        auditionNoteOn (hit->getNoteNumber(), hit->getVelocity());
         updateSelectedNoteReadout();
         repaint();
         return;
@@ -1115,6 +1151,7 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         dragOriginNote = clickedNote;
         createdNoteOnDown = true;
         dragMode = DragMode::ResizeNote;
+        auditionNoteOn (clickedNote, 96);
         updateSelectedNoteReadout();
     }
     repaint();
@@ -1122,6 +1159,18 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
 
 void PianoRollView::mouseDrag (const juce::MouseEvent& e)
 {
+    if (dragMode == DragMode::PlayKey)
+    {
+        const int note = yToNoteNumber (e.position.y);
+        if (note != auditioningNote)
+        {
+            hoveredKeyNote = note;
+            auditionNoteOn (note, 104);
+            repaint (getKeyboardRect().toNearestInt());
+        }
+        return;
+    }
+
     if (dragMode == DragMode::ScrubPlayhead)
     {
         const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
@@ -1157,6 +1206,8 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
     else if (dragMode == DragMode::MoveNote && dragHasMoved)
     {
         const int newNote = yToNoteNumber (e.position.y);
+        if (newNote != draggedNote->getNoteNumber())
+            auditionNoteOn (newNote, draggedNote->getVelocity());
         const double rawStart = xToBeat (e.position.x) - dragClickOffsetBeats;
         const double snappedStart = juce::jlimit (0.0, kMaxBeats - dragOriginLength,
                                                   std::round (rawStart * 4.0) * 0.25);
@@ -1171,6 +1222,9 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
 
 void PianoRollView::mouseUp (const juce::MouseEvent&)
 {
+    if (auditioningNote >= 0)
+        auditionNoteOff (auditioningNote);
+
     dragMode = DragMode::None;
     draggedNote = nullptr;
     dragHasMoved = false;

@@ -6,6 +6,7 @@
 #include "EqWindow.h"
 #include "TrackSends.h"
 
+#include <array>
 #include <functional>
 
 namespace te = tracktion;
@@ -14,8 +15,8 @@ namespace te = tracktion;
  * Logic Pro–style Left Track Inspector featuring:
  *  - Track title + Add Track button
  *  - Live clickable 7-band Revamp EQ curve thumbnail
- *  - Instrument slot (click to open GUI or pick plugin)
- *  - Audio FX insert slot summary
+ *  - Dedicated Instrument slot + 3 individual Audio FX insert slots
+ *    (Left-click opens floating plugin GUI or Plugin Browser; Right-click opens Bypass/Remove menu!)
  *  - Aux Sends (Bus 1 Reverb, Bus 2 Delay)
  *  - Dual side-by-side Channel Strips: Selected Track + Stereo Out Master
  *    each with Pan, vertical fader, live stereo LevelMeterBar, dB readout, and M/S/R.
@@ -40,9 +41,26 @@ public:
     std::function<void ()>             onMixChanged;
 
 private:
+    struct PluginSlotButton : public juce::TextButton
+    {
+        std::function<void ()> onRightClick;
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && onRightClick)
+            {
+                onRightClick();
+                return;
+            }
+            juce::TextButton::mouseUp (e);
+        }
+    };
+
     void timerCallback() override;
     te::AudioTrack* getSelectedTrack() const;
     te::ExternalPlugin* getFirstInstrument (te::AudioTrack& track) const;
+    juce::Array<te::ExternalPlugin*> getAudioFxPlugins (te::AudioTrack& track) const;
+    void showSlotContextMenu (te::ExternalPlugin* plugin);
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
@@ -51,12 +69,11 @@ private:
     juce::Label headerTitle;
     juce::TextButton addTrackBtn { "+ Track" };
 
-    // Clickable EQ thumbnail bounds cached during resized()
     juce::Rectangle<int> eqThumbBounds;
 
-    // Plugin slots
-    juce::TextButton instSlotBtn { "+ Instrument..." };
-    juce::TextButton fxSlotBtn   { "+ Audio FX..." };
+    // 1 Instrument slot + 3 Audio FX insert slots (Logic Pro channel strip!)
+    PluginSlotButton instSlotBtn;
+    std::array<PluginSlotButton, 3> fxSlotBtns;
 
     // Sends
     juce::Label send1Label { {}, "Bus 1" };

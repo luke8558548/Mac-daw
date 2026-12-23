@@ -82,6 +82,8 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (addTrackBtn);
 
+    // Instrument Slot (Left-click: open GUI or Plugin Browser; Right-click: Bypass/Remove)
+    instSlotBtn.setButtonText ("+ Instrument...");
     instSlotBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlaySurfaceTop);
     instSlotBtn.onClick = [this]
     {
@@ -90,19 +92,53 @@ InspectorView::InspectorView (te::Edit& editToUse)
             if (auto* inst = getFirstInstrument (*t))
             {
                 inst->showWindowExplicitly();
+                if (inst->windowState != nullptr && inst->windowState->pluginWindow != nullptr)
+                    inst->windowState->pluginWindow->toFront (true);
                 return;
             }
         }
         if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
     };
+    instSlotBtn.onRightClick = [this]
+    {
+        if (auto* t = getSelectedTrack())
+            showSlotContextMenu (getFirstInstrument (*t));
+    };
     addAndMakeVisible (instSlotBtn);
 
-    fxSlotBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-    fxSlotBtn.onClick = [this]
+    // 3 individual Audio FX insert slots (Logic Pro channel strip style!)
+    for (int slot = 0; slot < 3; ++slot)
     {
-        if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
-    };
-    addAndMakeVisible (fxSlotBtn);
+        auto& btn = fxSlotBtns[static_cast<size_t> (slot)];
+        btn.setButtonText ("+ Audio FX " + juce::String (slot + 1) + "...");
+        btn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        btn.onClick = [this, slot]
+        {
+            if (auto* t = getSelectedTrack())
+            {
+                auto fxs = getAudioFxPlugins (*t);
+                if (slot < fxs.size())
+                {
+                    auto* fx = fxs[slot];
+                    fx->showWindowExplicitly();
+                    if (fx->windowState != nullptr && fx->windowState->pluginWindow != nullptr)
+                        fx->windowState->pluginWindow->toFront (true);
+                    return;
+                }
+            }
+            if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
+        };
+        btn.onRightClick = [this, slot]
+        {
+            if (auto* t = getSelectedTrack())
+            {
+                auto fxs = getAudioFxPlugins (*t);
+                if (slot < fxs.size())
+                    showSlotContextMenu (fxs[slot]);
+            }
+        };
+        addAndMakeVisible (btn);
+    }
 
     auto styleSmallLabel = [] (juce::Label& l)
     {
@@ -257,6 +293,63 @@ te::ExternalPlugin* InspectorView::getFirstInstrument (te::AudioTrack& track) co
     return nullptr;
 }
 
+juce::Array<te::ExternalPlugin*> InspectorView::getAudioFxPlugins (te::AudioTrack& track) const
+{
+    juce::Array<te::ExternalPlugin*> fxs;
+    for (auto* p : track.pluginList)
+        if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+            if (! ext->desc.isInstrument)
+                fxs.add (ext);
+    return fxs;
+}
+
+void InspectorView::showSlotContextMenu (te::ExternalPlugin* plugin)
+{
+    if (plugin == nullptr)
+    {
+        if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx);
+        return;
+    }
+
+    juce::PopupMenu menu;
+    menu.addItem (1, "Open Plugin GUI (" + plugin->getName() + ")");
+    menu.addItem (2, plugin->isEnabled() ? "Bypass Plugin" : "Enable Plugin");
+    menu.addSeparator();
+    menu.addItem (3, "Replace / Browse Plugins...");
+    menu.addItem (4, "Remove Plugin");
+
+    te::ExternalPlugin::Ptr safePlugin (plugin);
+    juce::Component::SafePointer<InspectorView> safeThis (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safeThis, safePlugin] (int choice)
+    {
+        if (safeThis == nullptr || safePlugin == nullptr)
+            return;
+
+        if (choice == 1)
+        {
+            safePlugin->showWindowExplicitly();
+            if (safePlugin->windowState != nullptr && safePlugin->windowState->pluginWindow != nullptr)
+                safePlugin->windowState->pluginWindow->toFront (true);
+        }
+        else if (choice == 2)
+        {
+            safePlugin->setEnabled (! safePlugin->isEnabled());
+            safeThis->refreshFromEdit();
+        }
+        else if (choice == 3)
+        {
+            if (safeThis->onOpenPluginBrowser)
+                safeThis->onOpenPluginBrowser (safeThis->selectedTrackIdx);
+        }
+        else if (choice == 4)
+        {
+            safePlugin->deleteFromParent();
+            safeThis->refreshFromEdit();
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+        }
+    });
+}
+
 void InspectorView::setSelectedTrackIndex (int idx)
 {
     selectedTrackIdx = juce::jmax (0, idx);
@@ -265,7 +358,6 @@ void InspectorView::setSelectedTrackIndex (int idx)
 
 void InspectorView::timerCallback()
 {
-    // Keep EQ thumbnail & live mix values synced if changed from Mixer or EqPanel
     if (isVisible())
     {
         if (auto* t = getSelectedTrack())
@@ -305,17 +397,35 @@ void InspectorView::refreshFromEdit()
         trackStripTitle.setText (t->getName(), juce::dontSendNotification);
 
         if (auto* inst = getFirstInstrument (*t))
-            instSlotBtn.setButtonText (inst->getName());
+        {
+            instSlotBtn.setButtonText (inst->getName() + (inst->isEnabled() ? "" : " (Off)"));
+            instSlotBtn.setColour (juce::TextButton::buttonColourId,
+                                   inst->isEnabled() ? TabLogicTheme::kPlaySurfaceBdr.darker (0.2f)
+                                                     : TabLogicTheme::kPanelDark);
+        }
         else
+        {
             instSlotBtn.setButtonText ("+ Instrument...");
+            instSlotBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlaySurfaceTop);
+        }
 
-        juce::StringArray fxNames;
-        for (auto* p : t->pluginList)
-            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
-                if (! ext->desc.isInstrument)
-                    fxNames.add (ext->getName());
-
-        fxSlotBtn.setButtonText (fxNames.isEmpty() ? "+ Audio FX..." : fxNames.joinIntoString (", "));
+        auto fxs = getAudioFxPlugins (*t);
+        for (int s = 0; s < 3; ++s)
+        {
+            auto& btn = fxSlotBtns[static_cast<size_t> (s)];
+            if (s < fxs.size())
+            {
+                auto* fx = fxs[s];
+                btn.setButtonText (fx->getName() + (fx->isEnabled() ? "" : " (Off)"));
+                btn.setColour (juce::TextButton::buttonColourId,
+                               fx->isEnabled() ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark);
+            }
+            else
+            {
+                btn.setButtonText ("+ Audio FX " + juce::String (s + 1) + "...");
+                btn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            }
+        }
 
         auto sends = TrackSendsState::loadFromTrack (*t);
         send1Knob.setValue (sends.slots[0].gainDb, juce::dontSendNotification);
@@ -352,11 +462,9 @@ void InspectorView::paint (juce::Graphics& g)
     g.setColour (TabLogicTheme::kPanelBg);
     g.fillRoundedRectangle (b, 8.0f);
 
-    // Selected track color strip along top edge
     g.setColour (TabLogicTheme::trackColour (selectedTrackIdx));
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 
-    // Live clickable 7-band Revamp EQ thumbnail
     if (! eqThumbBounds.isEmpty())
     {
         auto* t = getSelectedTrack();
@@ -364,7 +472,6 @@ void InspectorView::paint (juce::Graphics& g)
         drawMiniEqCurve (g, eqThumbBounds.toFloat(), eq);
     }
 
-    // Subtle divider between track channel strip & Stereo Out master strip
     const int divX = getWidth() / 2 + 12;
     g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.6f));
     g.drawVerticalLine (divX, static_cast<float> (trackStripTitle.getY()), static_cast<float> (getHeight() - 10));
@@ -383,49 +490,51 @@ void InspectorView::resized()
     topRow.removeFromRight (4);
     headerTitle.setBounds (topRow);
 
-    a.removeFromTop (8);
-    eqThumbBounds = a.removeFromTop (52);
+    a.removeFromTop (6);
+    eqThumbBounds = a.removeFromTop (46);
 
-    a.removeFromTop (8);
-    instSlotBtn.setBounds (a.removeFromTop (24));
-    a.removeFromTop (4);
-    fxSlotBtn.setBounds (a.removeFromTop (24));
+    a.removeFromTop (6);
+    instSlotBtn.setBounds (a.removeFromTop (22));
+    for (int s = 0; s < 3; ++s)
+    {
+        a.removeFromTop (3);
+        fxSlotBtns[static_cast<size_t> (s)].setBounds (a.removeFromTop (20));
+    }
 
-    a.removeFromTop (8);
-    auto sendsRow = a.removeFromTop (50);
+    a.removeFromTop (6);
+    auto sendsRow = a.removeFromTop (44);
     auto s1 = sendsRow.removeFromLeft (sendsRow.getWidth() / 2);
     auto s2 = sendsRow;
-    send1Label.setBounds (s1.removeFromTop (14));
-    send1Knob.setBounds (s1.reduced (16, 0));
-    send2Label.setBounds (s2.removeFromTop (14));
-    send2Knob.setBounds (s2.reduced (16, 0));
+    send1Label.setBounds (s1.removeFromTop (13));
+    send1Knob.setBounds (s1.reduced (18, 0));
+    send2Label.setBounds (s2.removeFromTop (13));
+    send2Knob.setBounds (s2.reduced (18, 0));
 
-    a.removeFromTop (8);
+    a.removeFromTop (6);
 
-    // Dual side-by-side channel strips (Selected Track | Stereo Out)
     auto leftStrip = a.removeFromLeft (a.getWidth() / 2 + 6);
     a.removeFromLeft (8);
     auto rightStrip = a;
 
     trackStripTitle.setBounds (leftStrip.removeFromTop (16));
-    trackPanKnob.setBounds (leftStrip.removeFromTop (40).reduced (22, 0));
-    auto msrRow = leftStrip.removeFromBottom (24);
+    trackPanKnob.setBounds (leftStrip.removeFromTop (36).reduced (22, 0));
+    auto msrRow = leftStrip.removeFromBottom (22);
     const int bw = (msrRow.getWidth() - 6) / 3;
     muteBtn.setBounds (msrRow.removeFromLeft (bw));
     msrRow.removeFromLeft (3);
     soloBtn.setBounds (msrRow.removeFromLeft (bw));
     msrRow.removeFromLeft (3);
     armBtn.setBounds (msrRow);
-    leftStrip.removeFromBottom (4);
-    trackDbLabel.setBounds (leftStrip.removeFromBottom (16));
+    leftStrip.removeFromBottom (3);
+    trackDbLabel.setBounds (leftStrip.removeFromBottom (15));
     leftStrip.removeFromBottom (2);
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 4));
     trackFader.setBounds (leftStrip);
 
     masterStripTitle.setBounds (rightStrip.removeFromTop (16));
-    rightStrip.removeFromTop (40); // align with Pan row
-    rightStrip.removeFromBottom (28); // align with M/S/R row
-    masterDbLabel.setBounds (rightStrip.removeFromBottom (16));
+    rightStrip.removeFromTop (36);
+    rightStrip.removeFromBottom (25);
+    masterDbLabel.setBounds (rightStrip.removeFromBottom (15));
     rightStrip.removeFromBottom (2);
     masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 4));
     masterFader.setBounds (rightStrip);

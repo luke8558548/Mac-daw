@@ -405,6 +405,15 @@ namespace TabLogicSelfTest
         mainComp->setBottomPane (MainComponent::BottomPane::Mixer);
         mainComp->toggleCycle();
         mainComp->toggleClick();
+        mainComp->toggleMusicalTyping();
+        const bool typingOn = mainComp->isMusicalTypingEnabled();
+        mainComp->toggleMusicalTyping();
+        const auto menus = mainComp->getMenuBarNames();
+        r.check (menus.size() == 6 && menus[0] == "File" && menus[1] == "Edit" && menus[3] == "View",
+                 "Native macOS Menu Bar exposes File, Edit, Track, View, Transport, Plugins",
+                 menus.joinIntoString (" | "));
+        r.check (typingOn && ! mainComp->isMusicalTypingEnabled(),
+                 "Logic Pro Musical Typing (Cmd+K) toggles cleanly");
         mainComp->adjustBpm (2.0);
         mainComp->adjustBpm (-2.0);
         r.check (mainComp->isInspectorVisible() && mainComp->getBottomPane() == MainComponent::BottomPane::Mixer,

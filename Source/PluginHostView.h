@@ -20,6 +20,11 @@ public:
 
     void setSelectedTrackIndex (int idx);
     void openAudioSettings();
+    void triggerScan();
+    void openActivePluginGUI();
+    void saveEditState();
+    void loadEditState();
+    void clearTrackExternalPlugins();
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -61,9 +66,6 @@ private:
     void saveKnownPluginList();
     void refreshFilteredList();
     void loadSelectedPlugin();
-    void openActivePluginGUI();
-    void saveEditState();
-    void loadEditState();
     void toggleTransport();
     void setStatus (const juce::String& text);
     te::AudioTrack* getTestTrack();
