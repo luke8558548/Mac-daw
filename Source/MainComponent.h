@@ -15,6 +15,7 @@
 #include "MusicalTypingWindow.h"
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
+#include "AiAssistantView.h"
 
 #include <atomic>
 #include <set>
@@ -27,7 +28,7 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    enum class BottomPane { None, PianoRoll, SmartControls, Mixer, Play, Plugins };
+    enum class BottomPane { None, PianoRoll, SmartControls, Mixer, Play, Plugins, AiStudio };
 
     MainComponent();
     ~MainComponent() override;
@@ -82,7 +83,7 @@ private:
     /** Crisp vector icon button for Logic Pro–grade Control Bar & Transport. */
     struct StudioIconButton : public juce::Button
     {
-        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, MidiDin, Rewind, Play, Record, Cycle, CountIn, Metronome };
+        enum class Icon { Inspector, PianoRoll, SmartControls, Mixer, MidiDin, AiSparkle, Rewind, Play, Record, Cycle, CountIn, Metronome };
 
         Icon icon;
         juce::Colour activeColour = TabLogicTheme::kMenuActive;
@@ -179,6 +180,21 @@ private:
                     static constexpr float py[5] = {  0.5f, -2.2f, -3.2f, -2.2f, 0.5f };
                     for (int i = 0; i < 5; ++i)
                         g.fillEllipse (cx + px[i] - 0.9f, cy + py[i] - 0.9f, 1.8f, 1.8f);
+                    break;
+                }
+                case Icon::AiSparkle:
+                {
+                    // 4-point luminous AI studio star + mini satellite sparkle
+                    juce::Path star;
+                    star.startNewSubPath (cx, cy - 6.2f);
+                    star.quadraticTo (cx, cy, cx + 6.2f, cy);
+                    star.quadraticTo (cx, cy, cx, cy + 6.2f);
+                    star.quadraticTo (cx, cy, cx - 6.2f, cy);
+                    star.quadraticTo (cx, cy, cx, cy - 6.2f);
+                    star.closeSubPath();
+                    g.setColour (active ? TabLogicTheme::kLcdText : juce::Colour (0xff5cd4f2));
+                    g.fillPath (star);
+                    g.fillEllipse (cx + 3.8f, cy - 5.2f, 2.2f, 2.2f);
                     break;
                 }
                 case Icon::CountIn:
@@ -327,6 +343,7 @@ private:
     StudioIconButton smartToggleBtn { "Smart Controls (B)",        StudioIconButton::Icon::SmartControls, TabLogicTheme::kMenuActive };
     StudioIconButton mixToggleBtn   { "Mixer Console (X)",         StudioIconButton::Icon::Mixer,         TabLogicTheme::kMenuActive };
     StudioIconButton playToggleBtn  { "MIDI Keys, Pedals & Learn", StudioIconButton::Icon::MidiDin,       TabLogicTheme::kPlaySurfaceBdr };
+    StudioIconButton aiToggleBtn    { "AI Studio & Ozone 12 Master", StudioIconButton::Icon::AiSparkle,   juce::Colour (0xff275d73) };
 
     // Center Hardware Transport + 3-Zone Studio LCD (Logic Pro exact order: Rew | Play | Rec | Cycle | 1234 Count-In | Click)
     StudioIconButton rewindBtn  { "Return to Bar 1 (Return)",                      StudioIconButton::Icon::Rewind,    TabLogicTheme::kMenuActive };
@@ -342,9 +359,9 @@ private:
     TunerCard tunerCard;
     juce::TextButton saveSyncBtn { "Sync" };
 
-    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | Play | Plugins)
+    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | MIDI | Plugins | AI Studio)
     juce::Rectangle<int> dockHeaderBounds;
-    std::array<juce::Rectangle<int>, 5> dockTabRects;
+    std::array<juce::Rectangle<int>, 6> dockTabRects;
     juce::Label dockTitleLabel;
     juce::TextButton dockHideBtn { "X" };
     DockSplitter dockSplitter;
@@ -361,6 +378,7 @@ private:
     std::unique_ptr<MixerView>          mixerView;
     std::unique_ptr<MidiControllerView> midiControlView;
     std::unique_ptr<PluginHostView>     pluginHostView;
+    std::unique_ptr<AiAssistantView>    aiAssistantView;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;
 

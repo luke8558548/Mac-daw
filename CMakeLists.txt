@@ -50,6 +50,7 @@ target_sources(TabLogicDAW PRIVATE
     Source/LogicProjectImporter.h
     Source/MidiControllerView.h
     Source/ChannelStripPresets.h
+    Source/AiAssistantView.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h
@@ -104,5 +105,74 @@ if (APPLE)
                 "$<TARGET_BUNDLE_DIR:TabLogicDAW>"
                 "nz.activatemusic.tablogicdaw"
         COMMENT "Code-signing TabLogicDAW.app (stable identity if present for persistent macOS Mic permission)"
+    )
+endif()
+
+# ==============================================================================
+# TabLogic Live — Phase 1 Stage Performance App (Keys Rack + Live Tracks + Drone)
+# ==============================================================================
+juce_add_gui_app(TabLogicLive
+    PRODUCT_NAME "TabLogicLive"
+    COMPANY_NAME "Activate Music"
+    BUNDLE_ID "nz.activatemusic.tablogiclive"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "TabLogic Live needs audio input access for live performance."
+)
+
+target_sources(TabLogicLive PRIVATE
+    Source/LiveAppMain.cpp
+    Source/LivePerformanceComponent.h
+    Source/TabLogicLookAndFeel.h
+    Source/ArrangementMarkers.h
+    Source/TrackSends.h
+    Source/PluginSlotMenu.h
+    Source/MidiFxPlugin.h
+    Source/LevelMeterBar.h
+    Source/EqWindow.h
+    Source/EqWindow.cpp
+    Source/SessionSync.h
+    Source/SessionSync.cpp
+    Source/SampleProject.h
+    Source/TabLogicUIBehaviour.h
+)
+
+target_compile_features(TabLogicLive PRIVATE cxx_std_20)
+
+target_compile_definitions(TabLogicLive PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:TabLogicLive,JUCE_PRODUCT_NAME>"
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:TabLogicLive,JUCE_VERSION>"
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_STRICT_REFCOUNTEDPOINTER=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_LADSPA=0
+    JUCE_PLUGINHOST_LV2=0
+    TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1
+    TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
+)
+
+if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
+    target_compile_options(TabLogicLive PRIVATE -fno-aligned-allocation)
+endif()
+
+target_link_libraries(TabLogicLive PRIVATE
+    tracktion::tracktion_core
+    tracktion::tracktion_engine
+    tracktion::tracktion_graph
+    juce::juce_audio_utils
+    juce::juce_cryptography
+    juce::juce_recommended_warning_flags
+)
+
+juce_generate_juce_header(TabLogicLive)
+
+if (APPLE)
+    add_custom_command(TARGET TabLogicLive POST_BUILD
+        COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/sign_app.sh"
+                "$<TARGET_BUNDLE_DIR:TabLogicLive>"
+                "nz.activatemusic.tablogiclive"
+        COMMENT "Code-signing TabLogicLive.app"
     )
 endif()

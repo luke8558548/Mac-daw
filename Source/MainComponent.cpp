@@ -23,6 +23,7 @@ namespace
         kFileImportLogic,
         kFilePullMix,
         kFileBounceWav,
+        kFileSendToLive,
         kFileRevealSync,
         kFileAudioSettings,
         kFileClearRecent,
@@ -60,6 +61,7 @@ namespace
         kViewToggleMixer,
         kViewTogglePlay,
         kViewTogglePlugins,
+        kViewToggleAiStudio,
         kViewToggleAutomation,
         kViewToggleFlex,
         kViewToggleTempoTrack,
@@ -185,8 +187,9 @@ MainComponent::MainComponent()
     smartToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::SmartControls); };
     mixToggleBtn.onClick   = [this] { toggleBottomPane (BottomPane::Mixer); };
     playToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::Play); };
+    aiToggleBtn.onClick    = [this] { toggleBottomPane (BottomPane::AiStudio); };
 
-    for (auto* b : { &inspToggleBtn, &editToggleBtn, &smartToggleBtn, &mixToggleBtn, &playToggleBtn })
+    for (auto* b : { &inspToggleBtn, &editToggleBtn, &smartToggleBtn, &mixToggleBtn, &playToggleBtn, &aiToggleBtn })
         addAndMakeVisible (*b);
 
     // Hardware Vector Transport
@@ -291,6 +294,7 @@ void MainComponent::destroyWorkspaceViews()
     mixerView.reset();
     midiControlView.reset();
     pluginHostView.reset();
+    aiAssistantView.reset();
 }
 
 void MainComponent::buildWorkspaceViews()
@@ -304,6 +308,8 @@ void MainComponent::buildWorkspaceViews()
     mixerView         = std::make_unique<MixerView> (*edit);
     midiControlView   = std::make_unique<MidiControllerView> (*edit);
     pluginHostView    = std::make_unique<PluginHostView> (engine, *edit);
+    aiAssistantView   = std::make_unique<AiAssistantView> (*edit);
+    aiAssistantView->setSongKey (currentMusicalKey);
 
     auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
     {
@@ -351,9 +357,23 @@ void MainComponent::buildWorkspaceViews()
         inspectorView->refreshFromEdit();
         smartControlsView->refreshTargets();
         midiControlView->refreshFromTrack();
+        if (aiAssistantView) aiAssistantView->refreshState();
         mixerView->rebuildStrips();
         timelineView->repaint();
         routeMidiInputsToSelectedTrack();
+    };
+
+    aiAssistantView->onMixChanged = [this]
+    {
+        inspectorView->refreshFromEdit();
+        smartControlsView->refreshTargets();
+        if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+        timelineView->repaint();
+        pianoRollView->repaint();
+    };
+    aiAssistantView->onStatusMessage = [this] (const juce::String& msg)
+    {
+        syncStatusLabel.setText (msg, juce::dontSendNotification);
     };
 
     addAndMakeVisible (*inspectorView);
@@ -363,6 +383,7 @@ void MainComponent::buildWorkspaceViews()
     addChildComponent (*mixerView);
     addChildComponent (*midiControlView);
     addChildComponent (*pluginHostView);
+    addChildComponent (*aiAssistantView);
     inspectorView->setVisible (showInspector);
     dockSplitter.toFront (false);
     dockTitleLabel.toFront (false);
@@ -662,6 +683,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         importMenu.addItem (kFileImportMedia, "Audio / MIDI File...");
         importMenu.addItem (kFilePullMix,     "Tablet Mix Changes (.lukedaw)");
         m.addSubMenu ("Import", importMenu);
+        m.addItem (kFileSendToLive,    "Send Song to TabLogic Live (Stage App)...");
 
         juce::PopupMenu bounceMenu;
         bounceMenu.addItem (kFileBounceWav, "Project or Section to WAV...   Cmd+B");
@@ -772,6 +794,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewToggleMixer,         "Show Mixer Console   X",          true, activeBottomPane == BottomPane::Mixer);
         m.addItem (kViewTogglePlay,          "Show MIDI Keys, Pedals & Learn",  true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",             true, activeBottomPane == BottomPane::Plugins);
+        m.addItem (kViewToggleAiStudio,      "Show AI Studio & Ozone 12",       true, activeBottomPane == BottomPane::AiStudio);
         m.addSeparator();
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A", true, timelineView->isAutomationVisible());
         m.addItem (kViewToggleFlex,          "Show Flex Time & Warp Markers   Cmd+F", true, timelineView->isFlexViewEnabled());
@@ -849,6 +872,24 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileImportMedia:    onImportMediaFile(); break;
         case kFileImportLogic:    onImportLogicProject(); break;
         case kFileBounceWav:      onBounceMixToWav(); break;
+        case kFileSendToLive:
+        {
+            onSaveAndSync();
+            auto appBundle = juce::File::getSpecialLocation (juce::File::currentApplicationFile)
+                                 .getParentDirectory().getChildFile ("TabLogicLive.app");
+            if (! appBundle.exists())
+                appBundle = juce::File ("/Users/lukerodgers/Code/TabLogicDAW/build/TabLogicLive_artefacts/Release/TabLogicLive.app");
+            if (appBundle.exists())
+            {
+                appBundle.startAsProcess();
+                syncStatusLabel.setText ("Saved '" + currentSongName + "' & launched TabLogic Live!", juce::dontSendNotification);
+            }
+            else
+            {
+                syncStatusLabel.setText ("Saved '" + currentSongName + "' to Live Set folder (" + syncRootDir.getFileName() + ")!", juce::dontSendNotification);
+            }
+            break;
+        }
         case kFilePullMix:        onPullTabletMix(); break;
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
@@ -893,6 +934,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewToggleMixer:         toggleBottomPane (BottomPane::Mixer); break;
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
+        case kViewToggleAiStudio:      toggleBottomPane (BottomPane::AiStudio); break;
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
         case kViewToggleFlex:          timelineView->toggleFlexView(); break;
         case kViewToggleTempoTrack:    timelineView->toggleTempoTrack(); menuItemsChanged(); break;
@@ -1262,6 +1304,7 @@ void MainComponent::selectTrack (int trackIdx)
     smartControlsView->setTrackIndex (selectedTrackIdx);
     mixerView->setSelectedTrackIndex (selectedTrackIdx);
     midiControlView->setTrackIndex (selectedTrackIdx);
+    if (aiAssistantView) aiAssistantView->setSelectedTrackIndex (selectedTrackIdx);
     pluginHostView->setSelectedTrackIndex (selectedTrackIdx);
 
     routeMidiInputsToSelectedTrack();
@@ -1329,6 +1372,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     mixerView->setVisible (pane == BottomPane::Mixer);
     midiControlView->setVisible (pane == BottomPane::Play);
     pluginHostView->setVisible (pane == BottomPane::Plugins);
+    if (aiAssistantView) aiAssistantView->setVisible (pane == BottomPane::AiStudio);
 
     const bool hasDock = (pane != BottomPane::None);
     dockSplitter.setVisible (hasDock);
@@ -1338,6 +1382,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     if (pane == BottomPane::SmartControls) smartControlsView->refreshTargets();
     if (pane == BottomPane::Mixer)         mixerView->rebuildStrips();
     if (pane == BottomPane::Play)          midiControlView->refreshFromTrack();
+    if (pane == BottomPane::AiStudio && aiAssistantView) aiAssistantView->refreshState();
 
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     const juce::String trackName = (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size())
@@ -1351,6 +1396,7 @@ void MainComponent::setBottomPane (BottomPane pane)
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
         case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
+        case BottomPane::AiStudio:      dockTitleLabel.setText ("AI STUDIO  //  Ozone 12 Master + Mix Assistant + Sound Design", juce::dontSendNotification); break;
         case BottomPane::None:          break;
     }
 
@@ -1535,6 +1581,7 @@ void MainComponent::updateToolbarStates()
     smartToggleBtn.setToggleState (activeBottomPane == BottomPane::SmartControls, juce::dontSendNotification);
     mixToggleBtn.setToggleState   (activeBottomPane == BottomPane::Mixer, juce::dontSendNotification);
     playToggleBtn.setToggleState  (activeBottomPane == BottomPane::Play, juce::dontSendNotification);
+    aiToggleBtn.setToggleState    (activeBottomPane == BottomPane::AiStudio, juce::dontSendNotification);
 
     auto& transport = edit->getTransport();
     playBtn.isPlayingState = transport.isPlaying();
@@ -1828,11 +1875,11 @@ void MainComponent::mouseDown (const juce::MouseEvent& e)
     // Logic Pro Bottom Dock Tab Strip clicks!
     if (activeBottomPane != BottomPane::None && dockHeaderBounds.contains (e.getPosition()))
     {
-        static const BottomPane kTabPanes[5] = {
+        static const BottomPane kTabPanes[6] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::Plugins
+            BottomPane::Play, BottomPane::Plugins, BottomPane::AiStudio
         };
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             if (dockTabRects[static_cast<size_t> (i)].contains (e.getPosition()))
             {
@@ -2267,13 +2314,13 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[5] = { "Piano Roll", "Smart Controls", "Mixer", "MIDI", "Plugins" };
-        static const BottomPane kTabPanes[5] = {
+        static const char* kTabLabels[6] = { "Piano Roll", "Smart Controls", "Mixer", "MIDI", "Plugins", "AI Studio" };
+        static const BottomPane kTabPanes[6] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::Plugins
+            BottomPane::Play, BottomPane::Plugins, BottomPane::AiStudio
         };
 
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             const auto& r = dockTabRects[static_cast<size_t> (i)];
             const bool isAct = (activeBottomPane == kTabPanes[i]);
@@ -2299,11 +2346,11 @@ void MainComponent::resized()
     const bool compact = getWidth() < 1180;
 
     // 1. Left Segmented Vector View Tray
-    const int iconW = compact ? 32 : 36;
-    const int leftTrayW = 5 * iconW + 4 * 3 + 8;
+    const int iconW = compact ? 30 : 34;
+    const int leftTrayW = 6 * iconW + 5 * 3 + 8;
     leftTrayBounds = header.removeFromLeft (leftTrayW);
     auto lt = leftTrayBounds.reduced (4, 3);
-    for (auto* b : { &inspToggleBtn, &editToggleBtn, &smartToggleBtn, &mixToggleBtn, &playToggleBtn })
+    for (auto* b : { &inspToggleBtn, &editToggleBtn, &smartToggleBtn, &mixToggleBtn, &playToggleBtn, &aiToggleBtn })
     {
         b->setBounds (lt.removeFromLeft (iconW));
         lt.removeFromLeft (3);
@@ -2363,9 +2410,9 @@ void MainComponent::resized()
         dockHideBtn.setBounds (dh.removeFromRight (26));
         dh.removeFromRight (6);
 
-        // Compute 5 sleek clickable tab bounds on left of dock header
-        static const int kTabWidths[5] = { 76, 98, 54, 46, 62 };
-        for (int i = 0; i < 5; ++i)
+        // Compute 6 sleek clickable tab bounds on left of dock header
+        static const int kTabWidths[6] = { 74, 96, 52, 44, 60, 72 };
+        for (int i = 0; i < 6; ++i)
         {
             dockTabRects[static_cast<size_t> (i)] = dh.removeFromLeft (kTabWidths[i]);
             dh.removeFromLeft (3);
@@ -2379,5 +2426,6 @@ void MainComponent::resized()
         mixerView->setBounds (dockArea);
         midiControlView->setBounds (dockArea);
         pluginHostView->setBounds (dockArea);
+        if (aiAssistantView) aiAssistantView->setBounds (dockArea);
     }
 }
