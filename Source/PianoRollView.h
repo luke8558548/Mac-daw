@@ -139,6 +139,10 @@ private:
     double dragClickOffsetBeats = 0.0;
     int dragOriginNote = 60;
     int dragOriginVelocity = 96;
+    std::vector<std::pair<te::MidiNote*, int>> velDragOrigins;
+    int velSliderOriginVal = 96;
+    bool isSyncingVelSlider = false;
+    juce::Rectangle<float> velLegendBounds;
     int lastBrushNote = -1;
     double lastBrushBeat = -1.0;
     int hoveredKeyNote = -1;
@@ -184,6 +188,11 @@ private:
     juce::Label      scaleTitleLabel { {}, "SCALE QUANTIZE" };
     juce::ComboBox   scaleBox;
     juce::TextButton scaleApplyBtn   { "Snap Scale" };
+
+    // Logic Pro Direct Velocity Slider & Live Colour Readout (no need to open Velocity lane!)
+    juce::Label      velTitleLabel   { {}, "VELOCITY" };
+    juce::Label      velValLabel     { {}, "96" };
+    juce::Slider     velSlider;
 
     juce::Label      noteInfoLabel;
 

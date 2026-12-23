@@ -16,15 +16,29 @@ namespace
         return juce::String (names[pc]) + juce::String (oct);
     }
 
-    // Logic Pro–inspired velocity tint blended cleanly with our forest/amber palette
-    juce::Colour velocityTintedColour (juce::Colour baseTrackCol, int velocity)
+    // True Logic Pro Velocity Colour Spectrum (1..127):
+    //   ppp Indigo Violet -> pp Blue -> mp Cyan/Teal -> mf Green -> f Golden Amber -> ff/fff Vivid Red!
+    juce::Colour logicVelocityColour (int velocity)
     {
-        const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> (velocity) / 127.0f);
-        if (norm < 0.45f)
-            return baseTrackCol.interpolatedWith (juce::Colour (0xff4d8966), 0.35f * (1.0f - norm));
-        if (norm > 0.78f)
-            return baseTrackCol.interpolatedWith (juce::Colour (0xffe8824a), (norm - 0.78f) * 2.2f);
-        return baseTrackCol;
+        const float v = juce::jlimit (1.0f, 127.0f, static_cast<float> (velocity));
+        struct Stop { float vel; juce::uint32 col; };
+        static constexpr Stop kStops[6] = {
+            {   1.0f, 0xff6258cc }, // ppp: Deep Indigo Violet
+            {  36.0f, 0xff3588e6 }, // pp-p: Crisp Studio Blue
+            {  64.0f, 0xff2cc4b8 }, // mp: Luminous Cyan / Teal
+            {  88.0f, 0xff5ec654 }, // mf: Studio Green
+            { 108.0f, 0xffebb438 }, // f: Warm Golden Amber
+            { 127.0f, 0xffeb403c }  // ff-fff: Vivid Red
+        };
+        for (int i = 0; i < 5; ++i)
+        {
+            if (v <= kStops[i + 1].vel)
+            {
+                const float t = (v - kStops[i].vel) / (kStops[i + 1].vel - kStops[i].vel);
+                return juce::Colour (kStops[i].col).interpolatedWith (juce::Colour (kStops[i + 1].col), t);
+            }
+        }
+        return juce::Colour (kStops[5].col);
     }
 
     uint16_t makeMask (std::initializer_list<int> pcs)
@@ -251,6 +265,68 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     scaleApplyBtn.onClick = [this] { applyScaleQuantize(); };
     addAndMakeVisible (scaleApplyBtn);
 
+    // Logic Pro Left Inspector Velocity Slider (adjusts selected note(s) directly without opening Vel lane!)
+    velTitleLabel.setFont (TabLogicTheme::uiFont (9.2f, true));
+    velTitleLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
+    addAndMakeVisible (velTitleLabel);
+
+    velValLabel.setFont (TabLogicTheme::lcdFont (10.2f));
+    velValLabel.setColour (juce::Label::textColourId, logicVelocityColour (96));
+    velValLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (velValLabel);
+
+    velSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    velSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    velSlider.setRange (1.0, 127.0, 1.0);
+    velSlider.setDoubleClickReturnValue (true, 96.0);
+    velSlider.setValue (96.0, juce::dontSendNotification);
+    velSlider.setTooltip ("Selected Note(s) Velocity (1-127) - or Ctrl+Cmd+Drag directly on any note!");
+    velSlider.onDragStart = [this]
+    {
+        velDragOrigins.clear();
+        velSliderOriginVal = static_cast<int> (std::round (velSlider.getValue()));
+        if (! selectedNotes.empty())
+            for (auto* n : selectedNotes)
+                velDragOrigins.push_back ({ n, n->getVelocity() });
+        else if (selectedNote != nullptr)
+            velDragOrigins.push_back ({ selectedNote, selectedNote->getVelocity() });
+    };
+    velSlider.onValueChange = [this]
+    {
+        if (isSyncingVelSlider) return;
+        const int targetVal = juce::jlimit (1, 127, static_cast<int> (std::round (velSlider.getValue())));
+        velValLabel.setText (juce::String (targetVal), juce::dontSendNotification);
+        velValLabel.setColour (juce::Label::textColourId, logicVelocityColour (targetVal));
+
+        if (! velDragOrigins.empty())
+        {
+            const int delta = targetVal - velSliderOriginVal;
+            if (velDragOrigins.size() == 1)
+                velDragOrigins[0].first->setVelocity (targetVal, nullptr);
+            else
+                for (const auto& [n, origV] : velDragOrigins)
+                    n->setVelocity (juce::jlimit (1, 127, origV + delta), nullptr);
+        }
+        else if (selectedNote != nullptr)
+        {
+            selectedNote->setVelocity (targetVal, nullptr);
+        }
+        repaint();
+    };
+    velSlider.onDragEnd = [this]
+    {
+        velDragOrigins.clear();
+        if (selectedNote != nullptr)
+        {
+            auditionNoteOn (selectedNote->getNoteNumber(), selectedNote->getVelocity());
+            juce::Component::SafePointer<PianoRollView> safeThis (this);
+            const int nNum = selectedNote->getNoteNumber();
+            juce::Timer::callAfterDelay (180, [safeThis, nNum] { if (safeThis) safeThis->auditionNoteOff (nNum); });
+        }
+        updateSelectedNoteReadout();
+    };
+    addAndMakeVisible (velSlider);
+
     noteInfoLabel.setFont (TabLogicTheme::lcdFont (9.5f));
     noteInfoLabel.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
     noteInfoLabel.setJustificationType (juce::Justification::topLeft);
@@ -443,24 +519,38 @@ void PianoRollView::setRightTool (EditorTool t)
 
 void PianoRollView::updateSelectedNoteReadout()
 {
+    isSyncingVelSlider = true;
     if (selectedNotes.size() > 1)
     {
-        noteInfoLabel.setText (juce::String (selectedNotes.size()) + " notes selected\nQ: Quantize\nShift+Drag: Lasso",
+        int sumV = 0;
+        for (auto* n : selectedNotes) sumV += n->getVelocity();
+        const int avgV = juce::jlimit (1, 127, sumV / static_cast<int> (selectedNotes.size()));
+        velSlider.setValue (avgV, juce::dontSendNotification);
+        velValLabel.setText (juce::String (avgV) + " avg", juce::dontSendNotification);
+        velValLabel.setColour (juce::Label::textColourId, logicVelocityColour (avgV));
+        noteInfoLabel.setText (juce::String (selectedNotes.size()) + " notes selected\nCtrl+Cmd+Drag: Vel",
                                juce::dontSendNotification);
     }
     else if (selectedNote != nullptr)
     {
+        const int v = selectedNote->getVelocity();
+        velSlider.setValue (v, juce::dontSendNotification);
+        velValLabel.setText (juce::String (v), juce::dontSendNotification);
+        velValLabel.setColour (juce::Label::textColourId, logicVelocityColour (v));
         juce::String s;
         s << midiNoteToName (selectedNote->getNoteNumber())
-          << "  Vel " << selectedNote->getVelocity() << "\n"
-          << "Beat " << juce::String (selectedNote->getStartBeat().inBeats() + 1.0, 2) << "\n"
-          << "Len  " << juce::String (selectedNote->getLengthBeats().inBeats(), 2);
+          << "  Vel " << v << "\n"
+          << "Beat " << juce::String (selectedNote->getStartBeat().inBeats() + 1.0, 2)
+          << " | Len " << juce::String (selectedNote->getLengthBeats().inBeats(), 2);
         noteInfoLabel.setText (s, juce::dontSendNotification);
     }
     else
     {
-        noteInfoLabel.setText ("Click note to edit\nShift+Drag: Lasso\nRight-click: Tools", juce::dontSendNotification);
+        velValLabel.setText ("--", juce::dontSendNotification);
+        velValLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
+        noteInfoLabel.setText ("Ctrl+Cmd+Drag: Vel\nShift+Drag: Lasso", juce::dontSendNotification);
     }
+    isSyncingVelSlider = false;
 }
 
 void PianoRollView::selectAllNotes()
@@ -1055,13 +1145,27 @@ void PianoRollView::paint (juce::Graphics& g)
     g.fillRect (0.0f, 0.0f, bounds.getWidth(), kTopBarH);
     TabLogicTheme::drawTapeThread (g, 0.0f, kTopBarH - 2.0f, bounds.getWidth());
 
-    // Optional Left Piano Roll Inspector background
+    // Optional Left Piano Roll Inspector background + Logic Pro Velocity Spectrum Legend
     if (showLocalInspector)
     {
         g.setColour (TabLogicTheme::kPanelDark);
         g.fillRect (0.0f, kTopBarH, kLocalInspW, bounds.getHeight() - kTopBarH);
         g.setColour (TabLogicTheme::kWalnutEdge);
         g.drawVerticalLine (static_cast<int> (kLocalInspW - 1.0f), kTopBarH, bounds.getHeight());
+
+        if (! velLegendBounds.isEmpty())
+        {
+            juce::ColourGradient spec (logicVelocityColour (1), velLegendBounds.getX(), velLegendBounds.getY(),
+                                       logicVelocityColour (127), velLegendBounds.getRight(), velLegendBounds.getY(), false);
+            spec.addColour (0.28, logicVelocityColour (36));
+            spec.addColour (0.50, logicVelocityColour (64));
+            spec.addColour (0.69, logicVelocityColour (88));
+            spec.addColour (0.85, logicVelocityColour (108));
+            g.setGradientFill (spec);
+            g.fillRoundedRectangle (velLegendBounds, 2.5f);
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.drawRoundedRectangle (velLegendBounds, 2.5f, 0.7f);
+        }
     }
 
     auto ruler = getRulerRect();
@@ -1244,8 +1348,7 @@ void PianoRollView::paint (juce::Graphics& g)
 
         if (auto* mc = getOrCreateMidiClip())
         {
-            // Option 1 Botanical Analog warm luminous amber-gold MIDI notes!
-            const auto amberBase = TabLogicTheme::kAmberTape.interpolatedWith (TabLogicTheme::trackColour (selectedTrackIdx), 0.18f);
+            // True Logic Pro Velocity Colour System (Violet -> Blue -> Cyan -> Green -> Amber -> Red)!
             for (auto* n : mc->getSequence().getNotes())
             {
                 const float nx = beatToX (n->getStartBeat().inBeats());
@@ -1256,32 +1359,39 @@ void PianoRollView::paint (juce::Graphics& g)
                 const float nh = juce::jmax (4.0f, rowHeightPx - 2.0f);
                 const bool isHighlighted = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
 
-                auto noteCol = isHighlighted ? TabLogicTheme::kLcdText
-                                             : velocityTintedColour (amberBase, n->getVelocity()).withAlpha (0.96f);
-                juce::ColourGradient nGrad (noteCol.brighter (0.18f), nx, ny,
+                // Keep exact Logic Pro velocity colour even when selected (highlight via crisp cream-white halo border!)
+                auto noteCol = logicVelocityColour (n->getVelocity()).withAlpha (isHighlighted ? 1.0f : 0.94f);
+                if (isHighlighted)
+                    noteCol = noteCol.brighter (0.12f);
+
+                juce::ColourGradient nGrad (noteCol.brighter (0.16f), nx, ny,
                                             noteCol.darker (0.18f),   nx, ny + nh, false);
                 g.setGradientFill (nGrad);
                 g.fillRoundedRectangle (nx, ny, nw, nh, 3.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.28f));
+                g.setColour (juce::Colours::white.withAlpha (isHighlighted ? 0.42f : 0.24f));
                 g.drawHorizontalLine (static_cast<int> (ny + 1.0f), nx + 2.5f, nx + nw - 2.5f);
                 g.setColour (isHighlighted ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg.withAlpha (0.72f));
-                g.drawRoundedRectangle (nx, ny, nw, nh, 3.0f, isHighlighted ? 1.5f : 1.0f);
+                g.drawRoundedRectangle (nx, ny, nw, nh, 3.0f, isHighlighted ? 1.85f : 1.0f);
 
                 // Logic Pro–style inline horizontal velocity bar inside chunky notes!
                 if (nh >= 13.0f && nw >= 14.0f)
                 {
                     const float velFrac = juce::jlimit (0.05f, 1.0f, static_cast<float> (n->getVelocity()) / 127.0f);
                     const float barW = (nw - 8.0f) * velFrac;
-                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.45f));
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.48f));
                     g.fillRoundedRectangle (nx + 4.0f, ny + nh - 4.0f, barW, 2.0f, 1.0f);
                 }
 
-                // Inline pitch label inside note bars when zoomed in (just like Logic Pro!)
+                // Inline pitch label (+ live velocity readout when zoomed wide!)
                 if (nh >= 12.0f && nw >= 24.0f)
                 {
-                    g.setColour (TabLogicTheme::kForestBg.darker (0.4f));
+                    const bool brightCol = (noteCol.getPerceivedBrightness() > 0.52f);
+                    g.setColour (brightCol ? TabLogicTheme::kForestBg.darker (0.55f) : TabLogicTheme::kCreamText);
                     g.setFont (TabLogicTheme::uiFont (juce::jmin (11.5f, nh - 5.0f), true));
-                    g.drawText (midiNoteToName (n->getNoteNumber()),
+                    const juce::String lbl = (nw >= 56.0f)
+                        ? (midiNoteToName (n->getNoteNumber()) + "  " + juce::String (n->getVelocity()))
+                        : midiNoteToName (n->getNoteNumber());
+                    g.drawText (lbl,
                                 static_cast<int> (nx) + 4, static_cast<int> (ny),
                                 static_cast<int> (nw) - 9, static_cast<int> (nh - 2.0f),
                                 juce::Justification::centredLeft, true);
@@ -1290,9 +1400,26 @@ void PianoRollView::paint (juce::Graphics& g)
                 // Right-edge resize handle
                 if (nw >= 10.0f)
                 {
-                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.48f));
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.52f));
                     g.fillRect (nx + nw - 3.0f, ny + 2.0f, 1.5f, juce::jmax (2.0f, nh - 4.0f));
                 }
+            }
+
+            // Live Floating Velocity Pill directly above note during Ctrl+Cmd+Drag or Velocity Tool drag!
+            if (dragMode == DragMode::VelocityDrag && draggedNote != nullptr)
+            {
+                const float nx = beatToX (draggedNote->getStartBeat().inBeats());
+                const float ny = noteToY (draggedNote->getNoteNumber());
+                const int v = draggedNote->getVelocity();
+                const auto vc = logicVelocityColour (v);
+                juce::Rectangle<float> pill (juce::jlimit (grid.getX() + 4.0f, grid.getRight() - 62.0f, nx),
+                                             juce::jmax (grid.getY() + 2.0f, ny - 22.0f), 58.0f, 18.0f);
+                g.setColour (TabLogicTheme::kForestBg.darker (0.35f).withAlpha (0.94f));
+                g.fillRoundedRectangle (pill, 4.5f);
+                g.setColour (vc);
+                g.drawRoundedRectangle (pill, 4.5f, 1.4f);
+                g.setFont (TabLogicTheme::lcdFont (10.0f));
+                g.drawText ("Vel " + juce::String (v), pill.toNearestInt(), juce::Justification::centred);
             }
         }
 
@@ -1341,14 +1468,14 @@ void PianoRollView::paint (juce::Graphics& g)
                 const float barH = (static_cast<float> (n->getVelocity()) / 127.0f) * usableH;
                 const float barY = baseY - barH;
                 const bool hi = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
-                const auto stemCol = hi ? TabLogicTheme::kCreamText : TabLogicTheme::kAmberTape;
+                const auto stemCol = logicVelocityColour (n->getVelocity());
 
-                // Clean studio lollipop velocity stem + luminous dot head!
-                g.setColour (stemCol.withAlpha (0.24f));
+                // Logic Pro velocity-coloured lollipop stem + glowing dot head!
+                g.setColour (stemCol.withAlpha (hi ? 0.36f : 0.22f));
                 g.fillEllipse (nx - 4.0f, barY - 5.5f, 11.0f, 11.0f);
-                g.setColour (stemCol.withAlpha (0.85f));
+                g.setColour (stemCol.withAlpha (0.90f));
                 g.fillRect (nx + 0.5f, barY, 2.0f, barH);
-                g.setColour (hi ? TabLogicTheme::kCreamText : TabLogicTheme::kLcdText);
+                g.setColour (hi ? TabLogicTheme::kCreamText : stemCol.brighter (0.25f));
                 g.fillEllipse (nx - 1.75f, barY - 3.25f, 6.5f, 6.5f);
             }
         }
@@ -1474,44 +1601,55 @@ void PianoRollView::resized()
     for (auto* c : std::initializer_list<juce::Component*> {
              &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthValLabel, &qStrengthSlider,
              &qSwingLabel, &qSwingValLabel, &qSwingSlider, &qApplyBtn,
-             &scaleTitleLabel, &scaleBox, &scaleApplyBtn, &noteInfoLabel })
+             &scaleTitleLabel, &scaleBox, &scaleApplyBtn,
+             &velTitleLabel, &velValLabel, &velSlider, &noteInfoLabel })
     {
         c->setVisible (showLocalInspector);
     }
 
+    velLegendBounds = {};
     if (showLocalInspector)
     {
         auto insp = getLocalBounds().withTrimmedTop (static_cast<int> (kTopBarH))
                                     .removeFromLeft (static_cast<int> (kLocalInspW))
-                                    .reduced (8, 6);
+                                    .reduced (8, 5);
 
-        qTitleLabel.setBounds (insp.removeFromTop (14));
-        insp.removeFromTop (3);
-        qGridBox.setBounds (insp.removeFromTop (22));
-        insp.removeFromTop (6);
+        qTitleLabel.setBounds (insp.removeFromTop (13));
+        insp.removeFromTop (2);
+        qGridBox.setBounds (insp.removeFromTop (21));
+        insp.removeFromTop (4);
 
-        auto strHdr = insp.removeFromTop (14);
+        auto strHdr = insp.removeFromTop (13);
         qStrengthLabel.setBounds (strHdr.removeFromLeft (64));
         qStrengthValLabel.setBounds (strHdr);
-        qStrengthSlider.setBounds (insp.removeFromTop (18));
-        insp.removeFromTop (6);
+        qStrengthSlider.setBounds (insp.removeFromTop (16));
+        insp.removeFromTop (4);
 
-        auto swgHdr = insp.removeFromTop (14);
+        auto swgHdr = insp.removeFromTop (13);
         qSwingLabel.setBounds (swgHdr.removeFromLeft (64));
         qSwingValLabel.setBounds (swgHdr);
-        qSwingSlider.setBounds (insp.removeFromTop (18));
-        insp.removeFromTop (6);
+        qSwingSlider.setBounds (insp.removeFromTop (16));
+        insp.removeFromTop (4);
 
-        qApplyBtn.setBounds (insp.removeFromTop (22));
+        qApplyBtn.setBounds (insp.removeFromTop (20));
 
-        insp.removeFromTop (6);
-        scaleTitleLabel.setBounds (insp.removeFromTop (13));
+        insp.removeFromTop (5);
+        scaleTitleLabel.setBounds (insp.removeFromTop (12));
         insp.removeFromTop (2);
-        scaleBox.setBounds (insp.removeFromTop (21));
+        scaleBox.setBounds (insp.removeFromTop (20));
         insp.removeFromTop (3);
-        scaleApplyBtn.setBounds (insp.removeFromTop (21));
+        scaleApplyBtn.setBounds (insp.removeFromTop (20));
 
-        insp.removeFromTop (8);
+        // Direct Logic Pro Velocity Slider + Colour Spectrum Legend Bar!
+        insp.removeFromTop (6);
+        auto velHdr = insp.removeFromTop (13);
+        velTitleLabel.setBounds (velHdr.removeFromLeft (64));
+        velValLabel.setBounds (velHdr);
+        velSlider.setBounds (insp.removeFromTop (17));
+        insp.removeFromTop (2);
+        velLegendBounds = insp.removeFromTop (5).toFloat();
+
+        insp.removeFromTop (4);
         noteInfoLabel.setBounds (insp);
     }
 }
@@ -1670,11 +1808,21 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (activeTool == EditorTool::Velocity && hit != nullptr)
+    // Direct Velocity Dragging: Logic Pro Ctrl+Cmd+Drag on ANY note OR Velocity Tool (V)!
+    const bool directVelShortcut = (e.mods.isCtrlDown() && e.mods.isCommandDown());
+    if ((activeTool == EditorTool::Velocity || directVelShortcut) && hit != nullptr)
     {
+        if (selectedNotes.count (hit) == 0)
+        {
+            selectedNotes.clear();
+            selectedNotes.insert (hit);
+        }
         selectedNote = hit;
         draggedNote = hit;
         dragOriginVelocity = hit->getVelocity();
+        velDragOrigins.clear();
+        for (auto* sn : selectedNotes)
+            velDragOrigins.push_back ({ sn, sn->getVelocity() });
         dragMode = DragMode::VelocityDrag;
         auditionNoteOn (hit->getNoteNumber(), hit->getVelocity());
         updateSelectedNoteReadout();
@@ -1922,8 +2070,16 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
     if (dragMode == DragMode::VelocityDrag && draggedNote != nullptr)
     {
         const int dy = juce::roundToInt (dragStartPos.y - e.position.y);
-        const int newVel = juce::jlimit (1, 127, dragOriginVelocity + dy);
-        draggedNote->setVelocity (newVel, nullptr);
+        if (! velDragOrigins.empty())
+        {
+            for (const auto& [sn, origV] : velDragOrigins)
+                sn->setVelocity (juce::jlimit (1, 127, origV + dy), nullptr);
+        }
+        else
+        {
+            const int newVel = juce::jlimit (1, 127, dragOriginVelocity + dy);
+            draggedNote->setVelocity (newVel, nullptr);
+        }
         updateSelectedNoteReadout();
         repaint();
         return;
@@ -2035,9 +2191,19 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
 
 void PianoRollView::mouseUp (const juce::MouseEvent&)
 {
-    if (auditioningNote >= 0)
+    if (dragMode == DragMode::VelocityDrag && draggedNote != nullptr)
+    {
+        auditionNoteOn (draggedNote->getNoteNumber(), draggedNote->getVelocity());
+        const int nNum = draggedNote->getNoteNumber();
+        juce::Component::SafePointer<PianoRollView> safeThis (this);
+        juce::Timer::callAfterDelay (180, [safeThis, nNum] { if (safeThis) safeThis->auditionNoteOff (nNum); });
+    }
+    else if (auditioningNote >= 0)
+    {
         auditionNoteOff (auditioningNote);
+    }
 
+    velDragOrigins.clear();
     dragMode = DragMode::None;
     marqueeRect = {};
     draggedNote = nullptr;
