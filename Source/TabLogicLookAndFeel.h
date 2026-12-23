@@ -184,51 +184,117 @@ public:
     {
         if (style == juce::Slider::LinearVertical)
         {
-            const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
+            const bool isDbFader = (slider.getMinimum() <= -55.0 && slider.getMaximum() >= 5.0);
+            const bool showDbNumbers = (isDbFader && width >= 54);
+            const float scaleColW = showDbNumbers ? 24.0f : 0.0f;
+
             const float trackW = 5.0f;
-            const float topY = static_cast<float> (y) + 10.0f;
-            const float botY = static_cast<float> (y + height) - 10.0f;
+            const float capH = 22.0f;
+            const float topY = static_cast<float> (y) + capH * 0.5f;
+            const float botY = static_cast<float> (y + height) - capH * 0.5f;
             const float trackH = juce::jmax (10.0f, botY - topY);
 
-            // Recessed dark console fader well behind the track
-            juce::Rectangle<float> well (static_cast<float> (x) + 2.0f, topY - 4.0f,
-                                         static_cast<float> (width) - 4.0f, trackH + 8.0f);
+            // Recessed dark console fader plate behind scale + track
+            juce::Rectangle<float> well (static_cast<float> (x) + 1.5f, topY - 6.0f,
+                                         static_cast<float> (width) - 3.0f, trackH + 12.0f);
             g.setColour (TabLogicTheme::kForestBg.darker (0.32f));
             g.fillRoundedRectangle (well, 4.0f);
             g.setColour (juce::Colours::black.withAlpha (0.35f));
             g.drawRoundedRectangle (well, 4.0f, 0.8f);
 
-            // Calibrated console dB scale ticks (highlighted 0 dB unity notch!)
-            const double unityProp = slider.valueToProportionOfLength (0.0);
-            const float unityY = botY - static_cast<float> (unityProp) * trackH;
-            static const double kDbTicks[7] = { 6.0, 0.0, -6.0, -12.0, -24.0, -36.0, -48.0 };
-            for (double db : kDbTicks)
+            // Shift fader slot slightly right when dB scale numbers are shown so the cap never covers them
+            const float faderAreaX = static_cast<float> (x) + scaleColW;
+            const float faderAreaW = juce::jmax (24.0f, static_cast<float> (width) - scaleColW);
+            const float cx = faderAreaX + faderAreaW * 0.5f;
+
+            // Calibrated console dB scale ticks + main dB numbers (highlighted 0dB unity!)
+            if (isDbFader)
             {
-                const float prop = static_cast<float> (slider.valueToProportionOfLength (db));
-                const float ty = botY - prop * trackH;
-                const bool isUnity = (std::abs (db) < 0.01);
-                const float tickLen = isUnity ? 9.0f : 5.0f;
-                g.setColour (isUnity ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
-                                     : TabLogicTheme::kCreamText.withAlpha (0.24f));
-                g.drawHorizontalLine (static_cast<int> (ty), cx - trackW - tickLen, cx - trackW - 1.5f);
-                g.drawHorizontalLine (static_cast<int> (ty), cx + trackW + 1.5f, cx + trackW + tickLen);
+                struct DbMark { double db; const char* label; bool priority; };
+                static constexpr DbMark kDbMarks[] = {
+                    {   6.0, "+6",   true  },
+                    {   0.0, "0dB",  true  },
+                    {  -6.0, "-6",   false },
+                    { -12.0, "-12",  true  },
+                    { -24.0, "-24",  false },
+                    { -36.0, "-36",  false },
+                    { -48.0, "-48",  false },
+                    { -60.0, "-inf", true  }
+                };
+
+                // Draw calibrated horizontal tick lines for every main dB point
+                for (const auto& m : kDbMarks)
+                {
+                    if (m.db < slider.getMinimum() - 0.01 || m.db > slider.getMaximum() + 0.01)
+                        continue;
+                    const float prop = static_cast<float> (slider.valueToProportionOfLength (m.db));
+                    const float ty = botY - prop * trackH;
+                    const bool isUnity = (std::abs (m.db) < 0.01);
+                    const float tickLen = isUnity ? 9.5f : (m.priority ? 6.5f : 4.5f);
+                    g.setColour (isUnity ? TabLogicTheme::kAmberTape.withAlpha (0.92f)
+                                         : (m.priority ? TabLogicTheme::kCreamText.withAlpha (0.36f)
+                                                       : TabLogicTheme::kCreamText.withAlpha (0.20f)));
+                    const float leftTickStart = juce::jmax (faderAreaX + 1.0f, cx - trackW - tickLen);
+                    g.drawHorizontalLine (juce::roundToInt (ty), leftTickStart, cx - trackW - 1.5f);
+                    const float rightTickEnd = juce::jmin (well.getRight() - 2.0f, cx + trackW + tickLen);
+                    g.drawHorizontalLine (juce::roundToInt (ty), cx + trackW + 1.5f, rightTickEnd);
+                }
+
+                // Draw crisp calibrated dB numbers in the left console gutter (collision-safe, unity 0dB always prioritized)
+                if (showDbNumbers)
+                {
+                    std::vector<float> drawnYs;
+                    drawnYs.reserve (8);
+                    const auto drawLabelIfFits = [&] (const DbMark& m)
+                    {
+                        if (m.db < slider.getMinimum() - 0.01 || m.db > slider.getMaximum() + 0.01)
+                            return;
+                        const float prop = static_cast<float> (slider.valueToProportionOfLength (m.db));
+                        const float ty = botY - prop * trackH;
+                        for (float usedY : drawnYs)
+                            if (std::abs (ty - usedY) < 10.5f)
+                                return;
+
+                        drawnYs.push_back (ty);
+                        const bool isUnity = (std::abs (m.db) < 0.01);
+                        g.setFont (TabLogicTheme::lcdFont (isUnity ? 7.8f : 7.4f));
+                        g.setColour (isUnity ? TabLogicTheme::kAmberTape
+                                             : (m.priority ? TabLogicTheme::kCreamText.withAlpha (0.76f)
+                                                           : TabLogicTheme::kMutedCream.withAlpha (0.60f)));
+                        juce::Rectangle<float> lblRect (static_cast<float> (x) + 2.0f, ty - 5.5f,
+                                                        scaleColW - 2.5f, 11.0f);
+                        g.drawText (m.label, lblRect.toNearestInt(), juce::Justification::centredRight, false);
+                    };
+
+                    // Pass 1: Unity 0dB first, then +6, -12, -inf
+                    drawLabelIfFits (kDbMarks[1]);
+                    for (const auto& m : kDbMarks)
+                        if (m.priority && std::abs (m.db) >= 0.01)
+                            drawLabelIfFits (m);
+                    // Pass 2: Secondary points (-6, -24, -36, -48) wherever space permits
+                    for (const auto& m : kDbMarks)
+                        if (! m.priority)
+                            drawLabelIfFits (m);
+                }
             }
-            juce::ignoreUnused (unityY);
 
             // Recessed fader slot
             g.setColour (juce::Colour (0xff0a0d0b));
             g.fillRoundedRectangle (cx - trackW * 0.5f, topY, trackW, trackH, 2.0f);
 
+            // Pixel-exact alignment between fader cap hairline and calibrated dB scale marks
+            const float curProp = static_cast<float> (slider.valueToProportionOfLength (slider.getValue()));
+            const float clampedPos = juce::jlimit (topY, botY, botY - curProp * trackH);
+            juce::ignoreUnused (sliderPos);
+
             // Active amber/emerald glow below thumb
-            const float clampedPos = juce::jlimit (topY, botY, sliderPos);
             juce::ColourGradient fillGrad (TabLogicTheme::kAmberTape.withAlpha (0.85f), cx, clampedPos,
                                            TabLogicTheme::kForestAccent.withAlpha (0.55f), cx, botY, false);
             g.setGradientFill (fillGrad);
             g.fillRoundedRectangle (cx - trackW * 0.5f + 0.8f, clampedPos, trackW - 1.6f, botY - clampedPos, 1.5f);
 
             // Sculpted 3D Logic Pro machined fader cap with cast shadow & concave center grip
-            const float capW = juce::jmin (28.0f, static_cast<float> (width) - 6.0f);
-            const float capH = 22.0f;
+            const float capW = juce::jmin (26.0f, faderAreaW - 6.0f);
             juce::Rectangle<float> cap (cx - capW * 0.5f, clampedPos - capH * 0.5f, capW, capH);
 
             // Cast drop shadow on the well
