@@ -1,12 +1,30 @@
 #include "TimelineView.h"
 #include "TabLogicLookAndFeel.h"
 #include "ArrangementMarkers.h"
+#include "TrackSends.h"
 
 #include <cmath>
+
+namespace
+{
+    bool isSupportedAudioExt (const juce::String& extLow)
+    {
+        return extLow == ".wav" || extLow == ".aif" || extLow == ".aiff"
+            || extLow == ".mp3" || extLow == ".flac" || extLow == ".m4a" || extLow == ".ogg";
+    }
+
+    bool isSupportedMidiExt (const juce::String& extLow)
+    {
+        return extLow == ".mid" || extLow == ".midi";
+    }
+}
 
 TimelineView::TimelineView (te::Edit& editToUse)
     : edit (editToUse)
 {
+    setWantsKeyboardFocus (true);
+    waveformFormatMgr.registerBasicFormats();
+
     addTrackBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
     addTrackBtn.setTooltip ("Add Track (Cmd+N)");
     addTrackBtn.onClick = [this]
@@ -39,7 +57,7 @@ TimelineView::TimelineView (te::Edit& editToUse)
     hZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     hZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     hZoomSlider.setRange (4.0, 32.0, 0.5);
-    hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification); // right = zoom in
+    hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification);
     hZoomSlider.setTooltip ("Tracks Horizontal Zoom (Cmd + Scroll)");
     hZoomSlider.onValueChange = [this] { setVisibleBars (36.0 - hZoomSlider.getValue()); };
     addAndMakeVisible (hZoomSlider);
@@ -124,6 +142,282 @@ void TimelineView::addMarkerAtPlayhead()
     repaint();
 }
 
+const std::vector<float>& TimelineView::getWaveformPeaks (const juce::File& file)
+{
+    static const std::vector<float> kEmpty;
+    if (! file.existsAsFile())
+        return kEmpty;
+
+    const auto key = file.getFullPathName();
+    if (auto it = waveformPeaksCache.find (key); it != waveformPeaksCache.end())
+        return it->second;
+
+    std::vector<float> bins;
+    if (auto reader = std::unique_ptr<juce::AudioFormatReader> (waveformFormatMgr.createReaderFor (file)))
+    {
+        const int64_t totalSamples = reader->lengthInSamples;
+        if (totalSamples > 0)
+        {
+            constexpr int kNumBins = 256;
+            bins.resize (static_cast<size_t> (kNumBins), 0.0f);
+            const int64_t samplesPerBin = juce::jmax<int64_t> (1, totalSamples / kNumBins);
+            const int chunkMax = static_cast<int> (juce::jmin<int64_t> (samplesPerBin, 4096));
+            juce::AudioBuffer<float> buf (juce::jmin (2, static_cast<int> (reader->numChannels)), chunkMax);
+
+            for (int b = 0; b < kNumBins; ++b)
+            {
+                const int64_t startSample = b * samplesPerBin;
+                const int toRead = static_cast<int> (juce::jmin<int64_t> (chunkMax, totalSamples - startSample));
+                if (toRead <= 0) break;
+                reader->read (&buf, 0, toRead, startSample, true, buf.getNumChannels() > 1);
+                float pk = 0.0f;
+                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                    pk = juce::jmax (pk, buf.getMagnitude (ch, 0, toRead));
+                bins[static_cast<size_t> (b)] = juce::jlimit (0.0f, 1.0f, pk);
+            }
+        }
+    }
+
+    auto [it, inserted] = waveformPeaksCache.emplace (key, std::move (bins));
+    return it->second;
+}
+
+int TimelineView::getCachedWaveformBinsForFile (const juce::File& file)
+{
+    return static_cast<int> (getWaveformPeaks (file).size());
+}
+
+bool TimelineView::importMediaFile (const juce::File& file, int trackIdx, double startSec)
+{
+    if (! file.existsAsFile())
+        return false;
+
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+    if (tracks.isEmpty())
+        return false;
+
+    auto* track = tracks[juce::jlimit (0, tracks.size() - 1, trackIdx)];
+    const auto ext = file.getFileExtension().toLowerCase();
+    const double clampedStart = juce::jmax (0.0, startSec);
+
+    if (isSupportedAudioExt (ext))
+    {
+        double lenSec = 4.0;
+        if (auto reader = std::unique_ptr<juce::AudioFormatReader> (waveformFormatMgr.createReaderFor (file)))
+            if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
+                lenSec = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
+
+        te::ClipPosition pos {
+            te::TimeRange (te::TimePosition::fromSeconds (clampedStart),
+                           te::TimePosition::fromSeconds (clampedStart + juce::jmax (0.25, lenSec))),
+            {}
+        };
+        auto clip = te::insertWaveClip (*track, file.getFileNameWithoutExtension(), file, pos, te::DeleteExistingClips::no);
+        if (clip != nullptr)
+        {
+            selectedClip = clip.get();
+            getWaveformPeaks (file);
+            repaint();
+            return true;
+        }
+        return false;
+    }
+
+    if (isSupportedMidiExt (ext))
+    {
+        juce::FileInputStream fis (file);
+        juce::MidiFile mf;
+        if (! fis.openedOk() || ! mf.readFrom (fis))
+            return false;
+
+        const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
+        const double bpm = getBpm();
+        double maxBeat = 4.0;
+        juce::MidiMessageSequence merged;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            if (auto* seq = mf.getTrack (t))
+                merged.addSequence (*seq, 0.0);
+        merged.updateMatchedPairs();
+
+        for (int i = 0; i < merged.getNumEvents(); ++i)
+            maxBeat = juce::jmax (maxBeat, merged.getEventTime (i) / tpq + 1.0);
+
+        const double lenSec = std::ceil (maxBeat / 4.0) * 4.0 * (60.0 / bpm);
+        te::TimeRange r (te::TimePosition::fromSeconds (clampedStart),
+                         te::TimePosition::fromSeconds (clampedStart + lenSec));
+        auto mc = track->insertMIDIClip (file.getFileNameWithoutExtension(), r, nullptr);
+        if (mc == nullptr)
+            return false;
+
+        for (int i = 0; i < merged.getNumEvents(); ++i)
+        {
+            const auto* ev = merged.getEventPointer (i);
+            if (ev->message.isNoteOn())
+            {
+                const double onBeat = ev->message.getTimeStamp() / tpq;
+                const double offBeat = (ev->noteOffObject != nullptr)
+                                           ? (ev->noteOffObject->message.getTimeStamp() / tpq)
+                                           : (onBeat + 0.5);
+                mc->getSequence().addNote (ev->message.getNoteNumber(),
+                                           te::BeatPosition::fromBeats (onBeat),
+                                           te::BeatDuration::fromBeats (juce::jmax (0.125, offBeat - onBeat)),
+                                           ev->message.getVelocity(), 0, nullptr);
+            }
+            else if (ev->message.isController())
+            {
+                mc->getSequence().addControllerEvent (
+                    te::BeatPosition::fromBeats (ev->message.getTimeStamp() / tpq),
+                    ev->message.getControllerNumber(),
+                    ev->message.getControllerValue() << 7,
+                    nullptr);
+            }
+        }
+
+        selectedClip = mc.get();
+        repaint();
+        return true;
+    }
+
+    return false;
+}
+
+te::Clip* TimelineView::duplicateClipOntoTrack (te::Clip& src, double newStartSec)
+{
+    auto* track = dynamic_cast<te::AudioTrack*> (src.getTrack());
+    if (track == nullptr)
+        return nullptr;
+
+    const double lenSec = src.getPosition().getLength().inSeconds();
+    const double startSec = juce::jmax (0.0, newStartSec);
+
+    if (auto* mc = dynamic_cast<te::MidiClip*> (&src))
+    {
+        te::TimeRange r (te::TimePosition::fromSeconds (startSec),
+                         te::TimePosition::fromSeconds (startSec + lenSec));
+        auto dup = track->insertMIDIClip (mc->getName() + " Copy", r, nullptr);
+        if (dup == nullptr) return nullptr;
+        for (auto* n : mc->getSequence().getNotes())
+            dup->getSequence().addNote (n->getNoteNumber(), n->getStartBeat(), n->getLengthBeats(),
+                                        n->getVelocity(), n->getColour(), nullptr);
+        for (auto* ev : mc->getSequence().getControllerEvents())
+            dup->getSequence().addControllerEvent (ev->getBeatPosition(), ev->getType(),
+                                                   ev->getControllerValue(), nullptr);
+        selectedClip = dup.get();
+        return dup.get();
+    }
+
+    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (&src))
+    {
+        te::ClipPosition pos {
+            te::TimeRange (te::TimePosition::fromSeconds (startSec),
+                           te::TimePosition::fromSeconds (startSec + lenSec)),
+            wc->getPosition().getOffset()
+        };
+        auto dup = te::insertWaveClip (*track, wc->getName() + " Copy", wc->getCurrentSourceFile(), pos, te::DeleteExistingClips::no);
+        if (dup == nullptr) return nullptr;
+        dup->setFadeIn (wc->getFadeIn());
+        dup->setFadeOut (wc->getFadeOut());
+        selectedClip = dup.get();
+        return dup.get();
+    }
+
+    return nullptr;
+}
+
+bool TimelineView::toggleSelectedClipLoop()
+{
+    if (selectedClip == nullptr)
+        return false;
+
+    if (selectedClip->isLooping())
+    {
+        selectedClip->disableLooping();
+    }
+    else
+    {
+        const double lenSec = juce::jmax (0.25, selectedClip->getPosition().getLength().inSeconds());
+        selectedClip->setLoopRange ({ te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (lenSec) });
+        selectedClip->setLength (te::TimeDuration::fromSeconds (lenSec * 2.0), true);
+    }
+    repaint();
+    return true;
+}
+
+bool TimelineView::duplicateSelectedClip()
+{
+    if (selectedClip == nullptr)
+        return false;
+    auto* dup = duplicateClipOntoTrack (*selectedClip, selectedClip->getPosition().getEnd().inSeconds());
+    repaint();
+    return dup != nullptr;
+}
+
+bool TimelineView::deleteSelectedClip()
+{
+    if (selectedClip == nullptr)
+        return false;
+    auto* victim = selectedClip;
+    selectedClip = nullptr;
+    if (draggedClip == victim) draggedClip = nullptr;
+    victim->removeFromParent();
+    repaint();
+    return true;
+}
+
+//==============================================================================
+// FileDragAndDropTarget
+bool TimelineView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+    {
+        const auto ext = juce::File (f).getFileExtension().toLowerCase();
+        if (isSupportedAudioExt (ext) || isSupportedMidiExt (ext))
+            return true;
+    }
+    return false;
+}
+
+void TimelineView::fileDragMove (const juce::StringArray&, int x, int y)
+{
+    const float tracksY = kToolBarH + kCycleH + kRulerH;
+    const float gridX   = kHeaderW;
+    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+
+    isFileDragActive = true;
+    fileDragTrackIdx = juce::jlimit (0, juce::jmax (0, tracks.size() - 1),
+                                     static_cast<int> ((static_cast<float> (y) - tracksY) / trackHeight));
+    const double secPerBeat = 60.0 / getBpm();
+    fileDragSec = std::round (xToTime (static_cast<float> (x), gridX, gridW) / secPerBeat) * secPerBeat;
+    repaint();
+}
+
+void TimelineView::fileDragExit (const juce::StringArray&)
+{
+    isFileDragActive = false;
+    fileDragTrackIdx = -1;
+    repaint();
+}
+
+void TimelineView::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    fileDragMove (files, x, y);
+    const int targetTrack = juce::jmax (0, fileDragTrackIdx);
+    double dropSec = juce::jmax (0.0, fileDragSec);
+
+    isFileDragActive = false;
+    fileDragTrackIdx = -1;
+
+    for (const auto& path : files)
+    {
+        if (importMediaFile (juce::File (path), targetTrack, dropSec))
+            dropSec += 4.0 * (60.0 / getBpm());
+    }
+    setSelectedTrackIndex (targetTrack);
+    if (onTrackSelected) onTrackSelected (targetTrack);
+    repaint();
+}
+
 te::AutomatableParameter* TimelineView::getAutoParamForTrack (te::AudioTrack& track) const
 {
     if (auto* vp = track.getVolumePlugin())
@@ -133,6 +427,10 @@ te::AutomatableParameter* TimelineView::getAutoParamForTrack (te::AudioTrack& tr
 
 void TimelineView::timerCallback()
 {
+    const bool recNow = edit.getTransport().isRecording();
+    if (recNow && ! wasRecording)
+        recordStartSec = edit.getTransport().getPosition().inSeconds();
+    wasRecording = recNow;
     repaint();
 }
 
@@ -157,10 +455,10 @@ double TimelineView::xToTime (float x, float areaX, float areaW) const
     return juce::jmax (0.0, scrollSec + ratio * getViewLengthSec());
 }
 
-te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, bool& onRightEdge) const
+te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, ClipHitZone& outZone) const
 {
     outTrackIdx = -1;
-    onRightEdge = false;
+    outZone = ClipHitZone::None;
 
     const float topY  = kToolBarH + kCycleH + kRulerH;
     const float gridX = kHeaderW;
@@ -169,7 +467,7 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, bo
     if (pos.x < gridX || pos.y < topY)
         return nullptr;
 
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     const int ti = static_cast<int> ((pos.y - topY) / trackHeight);
     if (ti < 0 || ti >= tracks.size())
         return nullptr;
@@ -182,16 +480,107 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, bo
         auto* clip = track->getClips().getUnchecked (ci);
         const float rx  = timeToX (clip->getPosition().getStart().inSeconds(), gridX, gridW);
         const float rx2 = timeToX (clip->getPosition().getEnd().inSeconds(), gridX, gridW);
-        juce::Rectangle<float> r (rx, y + 6.0f, juce::jmax (12.0f, rx2 - rx), trackHeight - 12.0f);
+        juce::Rectangle<float> r (rx, y + 5.0f, juce::jmax (14.0f, rx2 - rx), trackHeight - 10.0f);
         if (r.expanded (2.0f, 0.0f).contains (pos))
         {
             outTrackIdx = ti;
+
+            // Check top-left / top-right Audio Fade handles (right below 16px title strip)
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+            {
+                const float fadeY = r.getY() + 17.0f;
+                if (pos.y >= fadeY - 4.0f && pos.y <= fadeY + 14.0f)
+                {
+                    const float fiX = timeToX (clip->getPosition().getStart().inSeconds() + wc->getFadeIn().inSeconds(), gridX, gridW);
+                    const float foX = timeToX (clip->getPosition().getEnd().inSeconds() - wc->getFadeOut().inSeconds(), gridX, gridW);
+                    if (std::abs (pos.x - juce::jlimit (r.getX(), r.getCentreX(), fiX)) <= 10.0f)
+                    {
+                        outZone = ClipHitZone::FadeInHandle;
+                        return clip;
+                    }
+                    if (std::abs (pos.x - juce::jlimit (r.getCentreX(), r.getRight(), foX)) <= 10.0f)
+                    {
+                        outZone = ClipHitZone::FadeOutHandle;
+                        return clip;
+                    }
+                }
+            }
+
             const float edgeW = juce::jmin (10.0f, r.getWidth() * 0.3f);
-            onRightEdge = (pos.x >= r.getRight() - edgeW);
+            outZone = (pos.x >= r.getRight() - edgeW) ? ClipHitZone::RightEdge : ClipHitZone::Body;
             return clip;
         }
     }
     return nullptr;
+}
+
+void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
+{
+    selectedClip = &clip;
+    const bool isWave = (dynamic_cast<te::WaveAudioClip*> (&clip) != nullptr);
+
+    juce::PopupMenu m;
+    if (! isWave)
+        m.addItem (1, "Open in Piano Roll");
+    m.addItem (2, clip.isLooping() ? "Disable Region Loop   L" : "Loop Region   L");
+    m.addItem (3, "Duplicate Region   Opt+Drag");
+    m.addItem (4, "Split at Playhead   Cmd+T");
+    if (isWave)
+    {
+        m.addSeparator();
+        m.addItem (5, "Apply Smooth Fade In / Out (0.25s)");
+        m.addItem (6, "Clear Fades");
+    }
+    m.addSeparator();
+    m.addItem (7, "Delete Region   Backspace");
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, trackIdx] (int id)
+    {
+        if (safeThis == nullptr || safeThis->selectedClip == nullptr) return;
+        switch (id)
+        {
+            case 1:
+                if (safeThis->onOpenClipInEditor) safeThis->onOpenClipInEditor (trackIdx);
+                break;
+            case 2:
+                safeThis->toggleSelectedClipLoop();
+                break;
+            case 3:
+                safeThis->duplicateSelectedClip();
+                break;
+            case 4:
+                if (auto* tr = dynamic_cast<te::AudioTrack*> (safeThis->selectedClip->getTrack()))
+                {
+                    const auto pos = safeThis->edit.getTransport().getPosition();
+                    if (safeThis->selectedClip->getPosition().getStart() < pos
+                        && safeThis->selectedClip->getPosition().getEnd() > pos)
+                        tr->splitClip (*safeThis->selectedClip, pos);
+                }
+                safeThis->repaint();
+                break;
+            case 5:
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (safeThis->selectedClip))
+                {
+                    wc->setFadeIn (te::TimeDuration::fromSeconds (0.25));
+                    wc->setFadeOut (te::TimeDuration::fromSeconds (0.25));
+                    safeThis->repaint();
+                }
+                break;
+            case 6:
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (safeThis->selectedClip))
+                {
+                    wc->setFadeIn ({});
+                    wc->setFadeOut ({});
+                    safeThis->repaint();
+                }
+                break;
+            case 7:
+                safeThis->deleteSelectedClip();
+                break;
+            default: break;
+        }
+    });
 }
 
 void TimelineView::paint (juce::Graphics& g)
@@ -212,7 +601,7 @@ void TimelineView::paint (juce::Graphics& g)
     const float gridX = kHeaderW;
     const float gridW = juce::jmax (10.0f, bounds.getWidth() - kHeaderW - 4.0f);
 
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     const double bpm = getBpm();
     const double secPerBeat = 60.0 / bpm;
 
@@ -273,7 +662,7 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
-    // Arrangement Markers strip inside Ruler (Intro, Verse, Chorus, Bridge...)
+    // Arrangement Markers strip inside Ruler
     {
         const double secPerBar = 4.0 * secPerBeat;
         const auto markers = ArrangementMarkers::loadFromEdit (edit);
@@ -292,7 +681,7 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
-    // Track rows & Logic Pro headers + saturated regions with MIDI note previews
+    // Track rows & Logic Pro headers + MIDI/Audio Regions
     for (int i = 0; i < tracks.size(); ++i)
     {
         auto* track = tracks[i];
@@ -300,28 +689,34 @@ void TimelineView::paint (juce::Graphics& g)
         const auto tCol = TabLogicTheme::trackColour (i);
         const bool isSel = (i == selectedTrackIdx);
 
-        // Subtle lane zebra shading
         if (isSel)
         {
             g.setColour (TabLogicTheme::kMenuActive.withAlpha (0.14f));
             g.fillRect (gridX, y, gridW, trackHeight - 1.0f);
         }
 
+        // File drag-drop lane highlight
+        if (isFileDragActive && i == fileDragTrackIdx)
+        {
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.18f));
+            g.fillRect (gridX, y, gridW, trackHeight - 1.0f);
+            const float dx = timeToX (fileDragSec, gridX, gridW);
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.fillRect (dx - 1.0f, y + 2.0f, 2.5f, trackHeight - 4.0f);
+        }
+
         // Track header background
         g.setColour (isSel ? TabLogicTheme::kHeaderBg.brighter (0.08f) : TabLogicTheme::kPanelBg);
         g.fillRect (0.0f, y, kHeaderW - 1.0f, trackHeight - 1.0f);
 
-        // Colour accent bar on left edge
         g.setColour (isSel ? TabLogicTheme::kAmberTape : tCol);
         g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, trackHeight - 1.0f);
 
-        // Track number & Name
         g.setColour (TabLogicTheme::kCreamText);
         g.setFont (TabLogicTheme::uiFont (12.5f, true));
         g.drawText (juce::String (i + 1) + "  " + track->getName(), 10, static_cast<int> (y) + 5,
                     static_cast<int> (kHeaderW) - 18, 18, juce::Justification::centredLeft, true);
 
-        // Visible instrument name beneath track title
         juce::String instLabel = "Audio / MIDI";
         for (auto* p : track->pluginList)
         {
@@ -336,7 +731,7 @@ void TimelineView::paint (juce::Graphics& g)
         g.drawText (instLabel, 10, static_cast<int> (y) + 23,
                     static_cast<int> (kHeaderW) - 18, 14, juce::Justification::centredLeft, true);
 
-        // Mini M / S / R buttons + horizontal volume bar inside Track Header
+        // Mini M / S / R buttons + horizontal volume bar
         const float btnY = y + 41.0f;
         const float btnH = 19.0f;
         const float btnW = 22.0f;
@@ -360,7 +755,6 @@ void TimelineView::paint (juce::Graphics& g)
         drawMiniBtn (35.0f, btnY, btnW, btnH, "S", track->isSolo (false),  TabLogicTheme::kPurplePlay);
         drawMiniBtn (60.0f, btnY, btnW, btnH, "R", isArmed,                TabLogicTheme::kRecordRed);
 
-        // Mini horizontal volume bar (x: 90 .. kHeaderW-10)
         const float volX = 90.0f;
         const float volW = kHeaderW - volX - 10.0f;
         juce::Rectangle<float> volRect (volX, btnY + 4.0f, volW, 11.0f);
@@ -376,36 +770,39 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kCreamText.withAlpha (0.25f));
         g.drawRoundedRectangle (volRect, 3.0f, 0.8f);
 
-        // Horizontal separator
         g.setColour (TabLogicTheme::kGridSub);
         g.drawHorizontalLine (static_cast<int> (y + trackHeight - 1.0f), 0.0f, bounds.getWidth());
 
-        // Regions (clips) with Logic Pro header strip & MIDI note preview (clipped to grid!)
+        // Regions (clips) clipped cleanly to grid area
         juce::Graphics::ScopedSaveState clipSs (g);
         g.reduceClipRegion (static_cast<int> (gridX), static_cast<int> (y),
                             static_cast<int> (gridW + 4.0f), static_cast<int> (trackHeight));
+
         for (auto* clip : track->getClips())
         {
-            const float rx  = timeToX (clip->getPosition().getStart().inSeconds(), gridX, gridW);
-            const float rx2 = timeToX (clip->getPosition().getEnd().inSeconds(), gridX, gridW);
+            const double startS = clip->getPosition().getStart().inSeconds();
+            const double endS   = clip->getPosition().getEnd().inSeconds();
+            const float rx  = timeToX (startS, gridX, gridW);
+            const float rx2 = timeToX (endS, gridX, gridW);
             const float rw  = juce::jmax (14.0f, rx2 - rx);
             juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
-            const bool isDragged = (clip == draggedClip);
+            const bool isClipSel = (clip == draggedClip || clip == selectedClip);
 
-            // Region body
-            g.setColour (tCol.withAlpha (isDragged ? 0.95f : 0.78f));
+            g.setColour (tCol.withAlpha (isClipSel ? 0.94f : 0.78f));
             g.fillRoundedRectangle (r, 5.0f);
 
-            // Darker top title bar inside region
+            // Title bar strip
             auto titleStrip = r.withHeight (16.0f);
-            g.setColour (tCol.darker (0.45f).withAlpha (0.85f));
+            g.setColour (tCol.darker (0.45f).withAlpha (0.88f));
             g.fillRoundedRectangle (titleStrip, 5.0f);
             g.setColour (TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::uiFont (10.5f, true));
-            g.drawText (clip->getName(), titleStrip.toNearestInt().reduced (5, 0),
+            const juce::String clipTitle = clip->getName() + (clip->isLooping() ? "  [Loop]" : "");
+            g.drawText (clipTitle, titleStrip.toNearestInt().reduced (5, 0),
                         juce::Justification::centredLeft, true);
 
-            // MIDI note preview silhouettes inside MIDI regions!
+            auto body = r.withTrimmedTop (17.0f).reduced (2.0f, 2.0f);
+
             if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
             {
                 const auto& notes = mc->getSequence().getNotes();
@@ -419,7 +816,6 @@ void TimelineView::paint (juce::Graphics& g)
                     }
                     const int span = juce::jmax (12, maxNote - minNote + 2);
                     const double clipLenBeats = juce::jmax (0.25, clip->getPosition().getLength().inSeconds() * (bpm / 60.0));
-                    auto body = r.withTrimmedTop (18.0f).reduced (2.0f, 3.0f);
 
                     g.setColour (TabLogicTheme::kForestBg.withAlpha (0.78f));
                     for (auto* n : notes)
@@ -433,12 +829,110 @@ void TimelineView::paint (juce::Graphics& g)
                     }
                 }
             }
+            else if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+            {
+                // Draw cached Audio Waveform peaks!
+                const auto& peaks = getWaveformPeaks (wc->getCurrentSourceFile());
+                const float midY = body.getCentreY();
+                const float halfH = body.getHeight() * 0.46f;
 
-            g.setColour (isDragged ? TabLogicTheme::kCreamText : TabLogicTheme::kCreamText.withAlpha (0.4f));
-            g.drawRoundedRectangle (r, 5.0f, isDragged ? 1.5f : 1.0f);
+                g.setColour (TabLogicTheme::kForestBg.withAlpha (0.28f));
+                g.drawHorizontalLine (static_cast<int> (midY), body.getX(), body.getRight());
+
+                if (! peaks.empty())
+                {
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.82f));
+                    const int numCols = juce::jmax (1, static_cast<int> (body.getWidth()));
+                    for (int col = 0; col < numCols; ++col)
+                    {
+                        const size_t idx = juce::jmin (peaks.size() - 1,
+                                                       static_cast<size_t> ((static_cast<double> (col) / static_cast<double> (numCols))
+                                                                            * static_cast<double> (peaks.size())));
+                        const float amp = juce::jmax (0.04f, peaks[idx]) * halfH;
+                        g.fillRect (body.getX() + static_cast<float> (col), midY - amp, 1.2f, amp * 2.0f);
+                    }
+                }
+
+                // Interactive Logic Pro Fade In / Fade Out curves + corner handles
+                const double fiSec = wc->getFadeIn().inSeconds();
+                const double foSec = wc->getFadeOut().inSeconds();
+                const float fiX = juce::jlimit (r.getX(), r.getCentreX(), timeToX (startS + fiSec, gridX, gridW));
+                const float foX = juce::jlimit (r.getCentreX(), r.getRight(), timeToX (endS - foSec, gridX, gridW));
+
+                if (fiSec > 0.01)
+                {
+                    juce::Path fp;
+                    fp.startNewSubPath (r.getX(), body.getBottom());
+                    fp.lineTo (r.getX(), body.getY());
+                    fp.lineTo (fiX, body.getY());
+                    fp.closeSubPath();
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.45f));
+                    g.fillPath (fp);
+                    g.setColour (TabLogicTheme::kAmberTape);
+                    g.drawLine (r.getX(), body.getBottom(), fiX, body.getY(), 1.6f);
+                }
+
+                if (foSec > 0.01)
+                {
+                    juce::Path fp;
+                    fp.startNewSubPath (r.getRight(), body.getBottom());
+                    fp.lineTo (r.getRight(), body.getY());
+                    fp.lineTo (foX, body.getY());
+                    fp.closeSubPath();
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.45f));
+                    g.fillPath (fp);
+                    g.setColour (TabLogicTheme::kAmberTape);
+                    g.drawLine (foX, body.getY(), r.getRight(), body.getBottom(), 1.6f);
+                }
+
+                // Subtle amber Fade In / Out grab triangles
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.9f));
+                juce::Path triL, triR;
+                triL.addTriangle (fiX, body.getY(), fiX + 7.0f, body.getY(), fiX, body.getY() + 7.0f);
+                triR.addTriangle (foX, body.getY(), foX - 7.0f, body.getY(), foX, body.getY() + 7.0f);
+                g.fillPath (triL);
+                g.fillPath (triR);
+            }
+
+            // Loop repeat seam notches (Logic Pro style!)
+            if (clip->isLooping())
+            {
+                const double loopLen = clip->getLoopLength().inSeconds();
+                if (loopLen > 0.1)
+                {
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.45f));
+                    for (double t = startS + loopLen; t < endS - 0.05; t += loopLen)
+                    {
+                        const float lx = timeToX (t, gridX, gridW);
+                        g.drawDashedLine ({ lx, r.getY() + 16.0f, lx, r.getBottom() },
+                                          std::array<float, 2> { 3.0f, 3.0f }.data(), 2, 1.0f);
+                    }
+                }
+            }
+
+            g.setColour (isClipSel ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.4f));
+            g.drawRoundedRectangle (r, 5.0f, isClipSel ? 1.8f : 1.0f);
         }
 
-        // Logic Pro Track Automation Overlay ('A' shortcut): live Volume / Pan curves!
+        // Live Red Recording Region while transport.isRecording() on armed tracks!
+        if (transport.isRecording() && isArmed)
+        {
+            const double curSec = transport.getPosition().inSeconds();
+            if (curSec > recordStartSec)
+            {
+                const float rx1 = timeToX (recordStartSec, gridX, gridW);
+                const float rx2 = timeToX (curSec, gridX, gridW);
+                juce::Rectangle<float> recRect (rx1, y + 5.0f, juce::jmax (6.0f, rx2 - rx1), trackHeight - 10.0f);
+                g.setColour (TabLogicTheme::kRecordRed.withAlpha (0.68f));
+                g.fillRoundedRectangle (recRect, 5.0f);
+                g.setColour (TabLogicTheme::kCreamText);
+                g.drawRoundedRectangle (recRect, 5.0f, 1.4f);
+                g.setFont (TabLogicTheme::uiFont (10.0f, true));
+                g.drawText ("REC...", recRect.toNearestInt().reduced (6, 3), juce::Justification::topLeft);
+            }
+        }
+
+        // Logic Pro Track Automation Overlay ('A' shortcut)
         if (showAutomation)
         {
             g.setColour (TabLogicTheme::kForestBg.withAlpha (0.38f));
@@ -552,11 +1046,13 @@ void TimelineView::resized()
 void TimelineView::mouseMove (const juce::MouseEvent& e)
 {
     int ti = -1;
-    bool onRightEdge = false;
-    if (findClipAt (e.position, ti, onRightEdge) != nullptr)
+    ClipHitZone zone = ClipHitZone::None;
+    if (findClipAt (e.position, ti, zone) != nullptr)
     {
-        setMouseCursor (onRightEdge ? juce::MouseCursor::LeftRightResizeCursor
-                                    : juce::MouseCursor::DraggingHandCursor);
+        if (zone == ClipHitZone::RightEdge || zone == ClipHitZone::FadeInHandle || zone == ClipHitZone::FadeOutHandle)
+            setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        else
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
         return;
     }
     setMouseCursor (juce::MouseCursor::NormalCursor);
@@ -564,6 +1060,7 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
 
 void TimelineView::mouseDown (const juce::MouseEvent& e)
 {
+    grabKeyboardFocus();
     dragMode = DragMode::None;
     draggedClip = nullptr;
     draggedTrackIdx = -1;
@@ -584,7 +1081,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2. Ruler scrub (or right-click to add Arrangement Marker right here!)
+    // 2. Ruler scrub or right-click Arrangement Marker
     if (e.position.x >= gridX && e.position.y >= rulerY && e.position.y < tracksY)
     {
         const double sec = xToTime (e.position.x, gridX, gridW);
@@ -610,10 +1107,10 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 3. Track Header interaction (Select + M/S/R + mini volume bar)
+    // 3. Track Header interaction
     if (e.position.x < gridX && e.position.y >= tracksY)
     {
-        auto tracks = te::getAudioTracks (edit);
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
         const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
         if (ti >= 0 && ti < tracks.size())
         {
@@ -668,7 +1165,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     // 3.5. Automation Lane Editing when 'A' mode is active
     if (showAutomation && e.position.x >= gridX && e.position.y >= tracksY)
     {
-        auto tracks = te::getAudioTracks (edit);
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
         const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
         if (ti >= 0 && ti < tracks.size())
         {
@@ -682,7 +1179,6 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 const float yTop = tracksY + static_cast<float> (ti) * trackHeight + 6.0f;
                 const float laneH = juce::jmax (12.0f, trackHeight - 12.0f);
 
-                // Hit-test existing node within 10 px
                 int hitIdx = -1;
                 for (int pi = 0; pi < curve.getNumPoints(); ++pi)
                 {
@@ -720,27 +1216,58 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         }
     }
 
-    // 4. Region click / drag-move / drag-resize
+    // 4. Region click / Right-click menu / Fade handles / Option+Drag Duplicate / Move / Resize
     int hitTrack = -1;
-    bool onRightEdge = false;
-    if (auto* clip = findClipAt (e.position, hitTrack, onRightEdge))
+    ClipHitZone zone = ClipHitZone::None;
+    if (auto* clip = findClipAt (e.position, hitTrack, zone))
     {
         setSelectedTrackIndex (hitTrack);
         if (onTrackSelected) onTrackSelected (hitTrack);
+        selectedClip = clip;
+
+        if (e.mods.isPopupMenu())
+        {
+            showClipContextMenu (*clip, hitTrack);
+            repaint();
+            return;
+        }
+
+        if (zone == ClipHitZone::FadeInHandle)
+        {
+            draggedClip = clip;
+            dragMode = DragMode::FadeInClip;
+            repaint();
+            return;
+        }
+        if (zone == ClipHitZone::FadeOutHandle)
+        {
+            draggedClip = clip;
+            dragMode = DragMode::FadeOutClip;
+            repaint();
+            return;
+        }
+
+        // Option+Drag duplicates clip cleanly like Logic Pro!
+        if (zone == ClipHitZone::Body && e.mods.isAltDown())
+        {
+            if (auto* dup = duplicateClipOntoTrack (*clip, clip->getPosition().getStart().inSeconds()))
+                clip = dup;
+        }
 
         draggedClip = clip;
         dragOriginStartSec = clip->getPosition().getStart().inSeconds();
         dragOriginLenSec = clip->getPosition().getLength().inSeconds();
         dragClickOffsetSec = xToTime (e.position.x, gridX, gridW) - dragOriginStartSec;
-        dragMode = onRightEdge ? DragMode::ResizeClip : DragMode::MoveClip;
+        dragMode = (zone == ClipHitZone::RightEdge) ? DragMode::ResizeClip : DragMode::MoveClip;
         repaint();
         return;
     }
 
-    // 5. Empty grid click -> seek playhead & select track row
+    // 5. Empty grid click -> deselect clip, seek playhead & select track row
+    selectedClip = nullptr;
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
-        auto tracks = te::getAudioTracks (edit);
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
         const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
         if (ti >= 0 && ti < tracks.size())
         {
@@ -777,7 +1304,7 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     }
     else if (dragMode == DragMode::HeaderVolume && draggedTrackIdx >= 0)
     {
-        auto tracks = te::getAudioTracks (edit);
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
         if (draggedTrackIdx < tracks.size())
         {
             const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - 90.0f) / (kHeaderW - 100.0f));
@@ -789,7 +1316,7 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     }
     else if (dragMode == DragMode::EditAutomation && draggedTrackIdx >= 0 && draggedAutoPointIdx >= 0)
     {
-        auto tracks = te::getAudioTracks (edit);
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
         if (draggedTrackIdx < tracks.size())
         {
             if (auto* param = getAutoParamForTrack (*tracks[draggedTrackIdx]))
@@ -824,6 +1351,28 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         draggedClip->setLength (te::TimeDuration::fromSeconds (newLen), true);
         repaint();
     }
+    else if (dragMode == DragMode::FadeInClip && draggedClip != nullptr)
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (draggedClip))
+        {
+            const double curT = xToTime (e.position.x, gridX, gridW);
+            const double maxFade = wc->getPosition().getLength().inSeconds() * 0.48;
+            const double fadeLen = juce::jlimit (0.0, maxFade, curT - wc->getPosition().getStart().inSeconds());
+            wc->setFadeIn (te::TimeDuration::fromSeconds (fadeLen));
+            repaint();
+        }
+    }
+    else if (dragMode == DragMode::FadeOutClip && draggedClip != nullptr)
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (draggedClip))
+        {
+            const double curT = xToTime (e.position.x, gridX, gridW);
+            const double maxFade = wc->getPosition().getLength().inSeconds() * 0.48;
+            const double fadeLen = juce::jlimit (0.0, maxFade, wc->getPosition().getEnd().inSeconds() - curT);
+            wc->setFadeOut (te::TimeDuration::fromSeconds (fadeLen));
+            repaint();
+        }
+    }
 }
 
 void TimelineView::mouseUp (const juce::MouseEvent&)
@@ -849,8 +1398,8 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
 void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
 {
     int hitTrack = -1;
-    bool onRightEdge = false;
-    if (findClipAt (e.position, hitTrack, onRightEdge) != nullptr && hitTrack >= 0)
+    ClipHitZone zone = ClipHitZone::None;
+    if (findClipAt (e.position, hitTrack, zone) != nullptr && hitTrack >= 0)
     {
         setSelectedTrackIndex (hitTrack);
         if (onOpenClipInEditor)
@@ -871,4 +1420,16 @@ void TimelineView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
 
     if (std::abs (wheel.deltaX) > 0.001f)
         setScrollSeconds (scrollSec - static_cast<double> (wheel.deltaX) * (getViewLengthSec() * 0.35));
+}
+
+bool TimelineView::keyPressed (const juce::KeyPress& key)
+{
+    const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (c == 'l' && selectedClip != nullptr)
+        return toggleSelectedClipLoop();
+
+    if ((key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) && selectedClip != nullptr)
+        return deleteSelectedClip();
+
+    return false;
 }

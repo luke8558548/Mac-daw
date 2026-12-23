@@ -26,6 +26,87 @@ namespace
         c->setProperty ("autorelease", false);
         return juce::var (c);
     }
+
+    juce::String computeTrackMidiSignature (te::AudioTrack& track)
+    {
+        juce::String sig;
+        for (auto* clip : track.getClips())
+        {
+            if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
+            {
+                for (auto* n : mc->getSequence().getNotes())
+                    sig << n->getNoteNumber() << "@" << juce::String (n->getStartBeat().inBeats(), 3)
+                        << ":" << juce::String (n->getLengthBeats().inBeats(), 3)
+                        << "v" << n->getVelocity() << ";";
+                for (auto* ev : mc->getSequence().getControllerEvents())
+                    sig << "c" << ev->getType() << "@" << juce::String (ev->getBeatPosition().inBeats(), 3)
+                        << "=" << ev->getControllerValue() << ";";
+            }
+        }
+        return SessionSync::computeSha256Hex (sig);
+    }
+
+    bool importMidiFileIntoTrack (te::Edit& edit, te::AudioTrack& track, const juce::File& midFile, bool clearExistingClips)
+    {
+        if (! midFile.existsAsFile())
+            return false;
+
+        juce::FileInputStream fis (midFile);
+        juce::MidiFile mf;
+        if (! fis.openedOk() || ! mf.readFrom (fis))
+            return false;
+
+        const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
+        const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+
+        juce::MidiMessageSequence merged;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            if (auto* seq = mf.getTrack (t))
+                merged.addSequence (*seq, 0.0);
+        merged.updateMatchedPairs();
+
+        double maxBeat = 4.0;
+        for (int i = 0; i < merged.getNumEvents(); ++i)
+            maxBeat = juce::jmax (maxBeat, merged.getEventTime (i) / tpq + 1.0);
+
+        if (clearExistingClips)
+        {
+            for (int ci = track.getClips().size(); --ci >= 0;)
+                if (auto* mc = dynamic_cast<te::MidiClip*> (track.getClips().getUnchecked (ci)))
+                    mc->removeFromParent();
+        }
+
+        const double lenSec = std::ceil (maxBeat / 4.0) * 4.0 * (60.0 / bpm);
+        te::TimeRange r (te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (lenSec));
+        auto mc = track.insertMIDIClip (track.getName() + " (Tablet MIDI)", r, nullptr);
+        if (mc == nullptr)
+            return false;
+
+        for (int i = 0; i < merged.getNumEvents(); ++i)
+        {
+            const auto* ev = merged.getEventPointer (i);
+            if (ev->message.isNoteOn())
+            {
+                const double onBeat = ev->message.getTimeStamp() / tpq;
+                const double offBeat = (ev->noteOffObject != nullptr)
+                                           ? (ev->noteOffObject->message.getTimeStamp() / tpq)
+                                           : (onBeat + 0.5);
+                mc->getSequence().addNote (ev->message.getNoteNumber(),
+                                           te::BeatPosition::fromBeats (onBeat),
+                                           te::BeatDuration::fromBeats (juce::jmax (0.125, offBeat - onBeat)),
+                                           ev->message.getVelocity(), 0, nullptr);
+            }
+            else if (ev->message.isController())
+            {
+                mc->getSequence().addControllerEvent (
+                    te::BeatPosition::fromBeats (ev->message.getTimeStamp() / tpq),
+                    ev->message.getControllerNumber(),
+                    ev->message.getControllerValue() << 7,
+                    nullptr);
+            }
+        }
+        return true;
+    }
 }
 
 juce::String SessionSync::sanitiseFileName (const juce::String& name)
@@ -292,7 +373,7 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
     // Persist the Tracktion Edit XML (including per-track REVAMP_EQ ValueTree state)
     te::EditFileOperations (edit).save (true, true, false);
 
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     const double bpm = edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm();
     const double beatsPerBar = 4.0;
 
@@ -363,10 +444,15 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
                 isDirty = true;
         }
 
-        // 3. Export MIDI (notes + CC64/CC1 controller curves)
+        // 3. Export MIDI (notes + CC64/CC1 controller curves) & snapshot sync hashes for conflict detection
         auto midFile = midiDir.getChildFile (trackId + ".mid");
         const bool wroteMidi = exportTrackMidi (*track, midFile, bpm);
-        if (wroteMidi) ++result.midiFilesWritten;
+        if (wroteMidi)
+        {
+            ++result.midiFilesWritten;
+            track->state.setProperty ("lastSyncedMidiFileSha256", computeFileSha256Hex (midFile), nullptr);
+            track->state.setProperty ("lastSyncedMacMidiSig", computeTrackMidiSignature (*track), nullptr);
+        }
 
         // 4. Bounce dirty track stem (32-bit float, post-insert, pre-fader)
         juce::String stemSha256;
@@ -402,10 +488,27 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
             const double startBar = 1.0 + (clip->getPosition().getStart().inSeconds() * (bpm / 60.0)) / beatsPerBar;
             const double lenBars  = (clip->getPosition().getLength().inSeconds() * (bpm / 60.0)) / beatsPerBar;
 
+            const auto clipId = trackId + "-" + juce::String (cIdx++);
             auto* cObj = new juce::DynamicObject();
-            cObj->setProperty ("id", trackId + "-" + juce::String (cIdx++));
+            cObj->setProperty ("id", clipId);
+            cObj->setProperty ("name", clip->getName());
             cObj->setProperty ("startBar", startBar);
             cObj->setProperty ("lengthBars", lenBars);
+            cObj->setProperty ("looping", clip->isLooping());
+
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+            {
+                cObj->setProperty ("fadeInSec", wc->getFadeIn().inSeconds());
+                cObj->setProperty ("fadeOutSec", wc->getFadeOut().inSeconds());
+                auto srcFile = wc->getCurrentSourceFile();
+                if (srcFile.existsAsFile())
+                {
+                    auto dstAudio = audioDir.getChildFile (clipId + srcFile.getFileExtension().toLowerCase());
+                    if (! dstAudio.existsAsFile() || dstAudio.getSize() != srcFile.getSize())
+                        srcFile.copyFileTo (dstAudio);
+                    cObj->setProperty ("audioFile", "audio/" + dstAudio.getFileName());
+                }
+            }
             clipsArr.add (juce::var (cObj));
         }
 
@@ -543,8 +646,10 @@ bool SessionSync::pullTabletMixChanges (te::Edit& edit,
             projTracksArr = projParsed.getProperty ("tracks", juce::var());
     }
 
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     int updated = 0;
+    int midiPulled = 0;
+    int conflictsPreserved = 0;
     for (int i = 0; i < tracksArr.size() && i < tracks.size(); ++i)
     {
         auto item = tracksArr[i];
@@ -563,7 +668,7 @@ bool SessionSync::pullTabletMixChanges (te::Edit& edit,
         if (item.hasProperty ("mute")) track->setMute (static_cast<bool> (item.getProperty ("mute", false)));
         if (item.hasProperty ("solo")) track->setSolo (static_cast<bool> (item.getProperty ("solo", false)));
 
-        // Apply Revamp EQ if present in manifest item or project.json track entry
+        // Apply Revamp EQ & Aux Sends if present in manifest item or project.json track entry
         if (item.hasProperty ("eq") && item.getProperty ("eq", juce::var()).isObject())
         {
             RevampEqState::saveToTrack (*track, RevampEqState::fromJson (item.getProperty ("eq", juce::var())));
@@ -577,9 +682,56 @@ bool SessionSync::pullTabletMixChanges (te::Edit& edit,
             if (sendsVar.isArray())
                 TrackSendsState::saveToTrack (*track, TrackSendsState::fromJson (sendsVar));
         }
+
+        // Gate 4 + Gate 5: Re-import tablet-edited MIDI while keeping Mac VST3/AU plugin state 100% intact!
+        // If BOTH Mac and tablet edited this track's MIDI since the last sync, keep both on a sibling Conflict track.
+        const auto midiRel = item.getProperty ("midi", "").toString();
+        if (midiRel.isNotEmpty())
+        {
+            auto midFile = packageDir.getChildFile (midiRel);
+            if (midFile.existsAsFile())
+            {
+                const auto diskSha     = computeFileSha256Hex (midFile);
+                const auto lastFileSha = track->state.getProperty ("lastSyncedMidiFileSha256", "").toString();
+                const auto lastMacSig  = track->state.getProperty ("lastSyncedMacMidiSig", "").toString();
+                const auto curMacSig   = computeTrackMidiSignature (*track);
+
+                const bool tabletEditedMidi = (lastFileSha.isNotEmpty() && diskSha != lastFileSha);
+                const bool macEditedMidi    = (lastMacSig.isNotEmpty() && curMacSig != lastMacSig);
+
+                if (tabletEditedMidi)
+                {
+                    if (macEditedMidi)
+                    {
+                        auto curMusical = TrackSendsState::getMusicalTracks (edit);
+                        te::TrackInsertPoint tip (nullptr, curMusical.isEmpty() ? nullptr : curMusical.getLast());
+                        if (auto conflictTrack = edit.insertNewAudioTrack (tip, nullptr))
+                        {
+                            conflictTrack->setName (track->getName() + " (Tablet Conflict)");
+                            importMidiFileIntoTrack (edit, *conflictTrack, midFile, true);
+                            ++conflictsPreserved;
+                        }
+                    }
+                    else
+                    {
+                        if (importMidiFileIntoTrack (edit, *track, midFile, true))
+                        {
+                            track->state.setProperty ("lastSyncedMidiFileSha256", diskSha, nullptr);
+                            track->state.setProperty ("lastSyncedMacMidiSig", computeTrackMidiSignature (*track), nullptr);
+                            ++midiPulled;
+                        }
+                    }
+                }
+            }
+        }
         ++updated;
     }
 
-    statusOut = "Merged tablet mix & EQ for " + juce::String (updated) + " tracks (Mac plugin state untouched).";
+    statusOut = "Merged tablet mix & EQ for " + juce::String (updated) + " tracks (Mac plugin state untouched)";
+    if (midiPulled > 0)
+        statusOut += ", imported " + juce::String (midiPulled) + " tablet MIDI track(s)";
+    if (conflictsPreserved > 0)
+        statusOut += ", preserved " + juce::String (conflictsPreserved) + " simultaneous edit conflict(s)";
+    statusOut += ".";
     return true;
 }

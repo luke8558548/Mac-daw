@@ -285,6 +285,84 @@ namespace TabLogicSelfTest
             r.check (pullOk, "pullTabletMixChanges merges volume/pan/mute + EQ cleanly", pullMsg);
         }
 
+        // Gate 4 + Gate 5: Bidirectional tablet MIDI pull + Simultaneous Mac/Tablet conflict preservation
+        {
+            auto writeTabletMid = [] (const juce::File& f, int midiNote)
+            {
+                juce::MidiMessageSequence seq;
+                seq.addEvent (juce::MidiMessage::tempoMetaEvent (500000), 0.0);
+                seq.addEvent (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (105)), 0.0);
+                seq.addEvent (juce::MidiMessage::noteOff (1, midiNote), 960.0);
+                seq.updateMatchedPairs();
+                juce::MidiFile mf;
+                mf.setTicksPerQuarterNote (960);
+                mf.addTrack (seq);
+                if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                {
+                    os->setPosition (0); os->truncate();
+                    mf.writeTo (*os);
+                }
+            };
+
+            auto pianoMid = res3.packageDir.getChildFile ("midi/keyscape_piano.mid");
+            writeTabletMid (pianoMid, 76); // Tablet replaces piano with E5 (MIDI 76)
+            juce::String pullMidMsg;
+            SessionSync::pullTabletMixChanges (*edit, res3.packageDir, pullMidMsg);
+
+            bool hasE5 = false;
+            for (auto* c : piano->getClips())
+                if (auto* mc2 = dynamic_cast<te::MidiClip*> (c))
+                    for (auto* n : mc2->getSequence().getNotes())
+                        if (n->getNoteNumber() == 76) hasE5 = true;
+            r.check (hasE5 && TrackSendsState::getMusicalTracks (*edit).size() == 4,
+                     "Gate 4: Tablet-edited MIDI re-imports cleanly onto Mac track", pullMidMsg);
+
+            // Now edit BOTH Mac AND Tablet simultaneously -> verify conflict preservation keeps BOTH!
+            for (auto* c : piano->getClips())
+                if (auto* mc3 = dynamic_cast<te::MidiClip*> (c))
+                    mc3->getSequence().addNote (79, te::BeatPosition::fromBeats (2.0), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+            writeTabletMid (pianoMid, 81); // Tablet edits to A5 (MIDI 81) while Mac added G5 (MIDI 79)
+
+            juce::String conflictMsg;
+            SessionSync::pullTabletMixChanges (*edit, res3.packageDir, conflictMsg);
+            auto afterMusical = TrackSendsState::getMusicalTracks (*edit);
+            bool foundConflictTrack = false;
+            for (auto* t : afterMusical)
+                if (t->getName().containsIgnoreCase ("Tablet Conflict"))
+                    foundConflictTrack = true;
+            r.check (foundConflictTrack && afterMusical.size() == 5,
+                     "Gate 5: Simultaneous Mac/Tablet edit creates sibling Tablet Conflict track",
+                     conflictMsg);
+        }
+
+        // Verify REAL Aux Bus Send/Return audio routing (Bus 1 Reverb + Bus 2 Delay)
+        {
+            auto auxSends = TrackSendsState::loadFromTrack (*piano);
+            auxSends.slots[0].gainDb = -8.0; auxSends.slots[0].enabled = true;
+            auxSends.slots[1].gainDb = -12.0; auxSends.slots[1].enabled = true;
+            TrackSendsState::saveToTrack (*piano, auxSends);
+
+            int auxSendCount = 0;
+            for (auto* p : piano->pluginList)
+                if (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
+                    ++auxSendCount;
+
+            auto auxBuses = TrackSendsState::getAuxBusTracks (*edit);
+            bool hasReverbBus = false, hasDelayBus = false;
+            for (auto* b : auxBuses)
+            {
+                if (b->pluginList.findFirstPluginOfType<te::ReverbPlugin>() != nullptr
+                    && b->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr)
+                    hasReverbBus = true;
+                if (b->pluginList.findFirstPluginOfType<te::DelayPlugin>() != nullptr
+                    && b->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr)
+                    hasDelayBus = true;
+            }
+            r.check (auxSendCount == 2 && auxBuses.size() == 2 && hasReverbBus && hasDelayBus,
+                     "Real Aux Bus 1 (Reverb) & Bus 2 (Delay) Send/Return plugins wired cleanly",
+                     "sends=" + juce::String (auxSendCount) + ", auxTracks=" + juce::String (auxBuses.size()));
+        }
+
         edit.reset();
         testRoot.deleteRecursively();
     }
@@ -527,7 +605,9 @@ namespace TabLogicSelfTest
         r.check (mainComp->getBottomPane() == MainComponent::BottomPane::PianoRoll,
                  "Bottom dock defaults to Piano Roll");
 
-        // Exercise every bottom dock mode + Inspector toggle + narrow resize
+        // Exercise every bottom dock mode (including Smart Controls 'B') + Inspector toggle + narrow resize
+        mainComp->setBottomPane (MainComponent::BottomPane::SmartControls);
+        const bool smartOk = (mainComp->getBottomPane() == MainComponent::BottomPane::SmartControls);
         mainComp->setBottomPane (MainComponent::BottomPane::Mixer);
         mainComp->setBottomPane (MainComponent::BottomPane::Play);
         mainComp->setBottomPane (MainComponent::BottomPane::Plugins);
@@ -551,12 +631,12 @@ namespace TabLogicSelfTest
                  "Logic Pro Musical Typing (Cmd+K) toggles cleanly");
         mainComp->adjustBpm (2.0);
         mainComp->adjustBpm (-2.0);
-        r.check (mainComp->isInspectorVisible() && mainComp->getBottomPane() == MainComponent::BottomPane::Mixer,
-                 "All Logic Pro panes, Inspector, Cycle, Click, and responsive layouts verified");
+        r.check (smartOk && mainComp->isInspectorVisible() && mainComp->getBottomPane() == MainComponent::BottomPane::Mixer,
+                 "All Logic Pro panes (incl. Smart Controls B), Inspector, Cycle, Click verified");
 
         mainComp.reset();
 
-        // Dedicated PianoRoll Editor verification: H/V zoom, Catch Playhead, Time Quantize, Scale Quantize, Transpose
+        // Dedicated Timeline (Audio WAV import, Waveforms, Fades, Loop, Duplicate), SmartControls & PianoRoll verification
         auto testRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
                             .getChildFile ("TabLogicDAW_PRTest_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
         testRoot.createDirectory();
@@ -564,6 +644,66 @@ namespace TabLogicSelfTest
             te::Engine eng { "TabLogicDAW_PRTest", std::make_unique<TabLogicUIBehaviour>(), nullptr };
             auto edit = te::createEmptyEdit (eng, testRoot.getChildFile ("pr.tracktionedit"));
             SampleProject::populate (*edit);
+
+            // Generate a 1-second 440Hz WAV file & import via TimelineView
+            auto wavFile = testRoot.getChildFile ("test_vocal.wav");
+            {
+                juce::WavAudioFormat wavFmt;
+                std::unique_ptr<juce::OutputStream> os (wavFile.createOutputStream());
+                if (os != nullptr)
+                {
+                    const auto opts = juce::AudioFormatWriterOptions()
+                                          .withSampleRate (48000.0)
+                                          .withNumChannels (2)
+                                          .withBitsPerSample (16);
+                    if (auto writer = wavFmt.createWriterFor (os, opts))
+                    {
+                        juce::AudioBuffer<float> buf (2, 48000);
+                        for (int i = 0; i < 48000; ++i)
+                        {
+                            const float s = 0.5f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (i) / 48000.0f);
+                            buf.setSample (0, i, s);
+                            buf.setSample (1, i, s);
+                        }
+                        writer->writeFromAudioSampleBuffer (buf, 0, 48000);
+                    }
+                }
+            }
+
+            TimelineView tl (*edit);
+            tl.setBounds (0, 0, 1200, 400);
+            tl.resized();
+            const bool imported = tl.importMediaFile (wavFile, 1, 0.0);
+            const int bins = tl.getCachedWaveformBinsForFile (wavFile);
+            auto* vocalTrack = TrackSendsState::getMusicalTracks (*edit)[1];
+            te::WaveAudioClip* wc = nullptr;
+            for (auto* c : vocalTrack->getClips())
+                if (auto* w = dynamic_cast<te::WaveAudioClip*> (c)) { wc = w; break; }
+
+            bool fadeAndLoopOk = false;
+            if (wc != nullptr)
+            {
+                wc->setFadeIn (te::TimeDuration::fromSeconds (0.25));
+                wc->setFadeOut (te::TimeDuration::fromSeconds (0.30));
+                tl.toggleSelectedClipLoop();
+                const bool dupOk = tl.duplicateSelectedClip();
+                fadeAndLoopOk = (std::abs (wc->getFadeIn().inSeconds() - 0.25) < 0.01
+                                 && std::abs (wc->getFadeOut().inSeconds() - 0.30) < 0.01
+                                 && wc->isLooping() && dupOk);
+            }
+            r.check (imported && bins == 256 && fadeAndLoopOk,
+                     "Timeline Audio WAV import, 256-bin waveform cache, Fades, Loop & Duplicate verified",
+                     "imported=" + juce::String (imported ? "yes" : "no") + ", bins=" + juce::String (bins));
+
+            // SmartControlsView verification (8 Channel Strip macros + live EQ update)
+            SmartControlsView sc (*edit);
+            sc.setBounds (0, 0, 960, 260);
+            sc.resized();
+            sc.setKnobNormalised (4, 0.75); // Low Shelf boost (+9 dB)
+            auto eqAfterSc = RevampEqState::loadFromTrack (*TrackSendsState::getMusicalTracks (*edit).getFirst());
+            r.check (sc.getBoundControlCount() == 8 && eqAfterSc.enabled && eqAfterSc.bands[1].gainDb > 5.0,
+                     "Smart Controls binds 8 console macro knobs and updates live Revamp EQ",
+                     "target=" + sc.getActiveTargetName() + ", lowShelf=" + juce::String (eqAfterSc.bands[1].gainDb, 1) + "dB");
 
             PianoRollView pr (*edit);
             pr.setBounds (0, 0, 1100, 420);
@@ -578,7 +718,7 @@ namespace TabLogicSelfTest
                      && pr.isCatchEnabled(),
                      "PianoRoll H/V zoom sliders and Catch Playhead state verified");
 
-            auto* track = te::getAudioTracks (*edit).getFirst();
+            auto* track = TrackSendsState::getMusicalTracks (*edit).getFirst();
             te::MidiClip* mc = nullptr;
             for (auto* c : track->getClips())
                 if (auto* m = dynamic_cast<te::MidiClip*> (c)) { mc = m; break; }
@@ -604,6 +744,13 @@ namespace TabLogicSelfTest
                 r.check (oddNote->getNoteNumber() == snappedPitch + 12,
                          "PianoRoll Octave Transpose (+12) verified",
                          "got MIDI " + juce::String (oddNote->getNoteNumber()));
+
+                pr.selectAllNotes();
+                const int selCount = pr.getSelectedNoteCount();
+                pr.applyForceLegato();
+                r.check (selCount >= 4 && oddNote->getLengthBeats().inBeats() >= 0.99,
+                         "PianoRoll Select All & Force Legato verified",
+                         "selected=" + juce::String (selCount) + ", len=" + juce::String (oddNote->getLengthBeats().inBeats(), 2));
             }
             edit.reset();
         }

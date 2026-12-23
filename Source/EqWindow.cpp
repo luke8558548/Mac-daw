@@ -1,5 +1,6 @@
 #include "EqWindow.h"
 #include "TabLogicLookAndFeel.h"
+#include "TrackSends.h"
 
 namespace
 {
@@ -148,7 +149,7 @@ EqPanel::EqPanel (te::Edit& editToUse, int initialTrackIndex)
     titleLabel.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
     addAndMakeVisible (titleLabel);
 
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     for (int i = 0; i < tracks.size(); ++i)
         trackSelector.addItem (juce::String (i + 1) + ": " + tracks[i]->getName(), i + 1);
     if (tracks.size() > 0)
@@ -228,7 +229,7 @@ EqPanel::EqPanel (te::Edit& editToUse, int initialTrackIndex)
 
 te::AudioTrack* EqPanel::getSelectedTrack() const
 {
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (tracks.isEmpty())
         return nullptr;
     return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];

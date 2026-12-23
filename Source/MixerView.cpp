@@ -61,12 +61,18 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     : edit (e),
       track (&t),
       trackIndex (index),
-      accent (TabLogicTheme::trackColour (index))
+      accent (TrackSendsState::isAuxBusTrack (t)
+                  ? (TrackSendsState::getAuxBusIndex (t) == 0 ? TabLogicTheme::kAmberTape
+                                                              : TabLogicTheme::kForestAccent.brighter (0.3f))
+                  : TabLogicTheme::trackColour (index))
 {
-    nameLabel.setText (t.getName(), juce::dontSendNotification);
+    const bool isAux = TrackSendsState::isAuxBusTrack (t);
+    nameLabel.setText (isAux ? ("AUX " + juce::String (TrackSendsState::getAuxBusIndex (t) + 1) + " • " + t.getName())
+                             : t.getName(),
+                       juce::dontSendNotification);
     nameLabel.setJustificationType (juce::Justification::centred);
-    nameLabel.setFont (TabLogicTheme::uiFont (11.5f, true));
-    nameLabel.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
+    nameLabel.setFont (TabLogicTheme::uiFont (11.0f, true));
+    nameLabel.setColour (juce::Label::textColourId, isAux ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText);
     nameLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (nameLabel);
 
@@ -151,10 +157,13 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
         s.setTooltip (slotIdx == 0 ? "Bus 1 (Reverb)" : "Bus 2 (Delay)");
         s.onValueChange = [this, &s, slotIdx]
         {
+            const int prevAuxCount = TrackSendsState::getAuxBusTracks (edit).size();
             auto st = TrackSendsState::loadFromTrack (*track);
             st.slots[static_cast<size_t> (slotIdx)].gainDb  = s.getValue();
             st.slots[static_cast<size_t> (slotIdx)].enabled = (s.getValue() > -59.5);
             TrackSendsState::saveToTrack (*track, st);
+            if (TrackSendsState::getAuxBusTracks (edit).size() != prevAuxCount && onChange)
+                juce::MessageManager::callAsync ([cb = onChange] { if (cb) cb(); });
         };
         addAndMakeVisible (s);
     };
@@ -287,9 +296,14 @@ void MixerView::Strip::resized()
         eqThumbBounds = {};
     }
 
-    // Instrument slot + Audio FX slots (always visible on every channel strip!)
-    instSlot.setBounds (a.removeFromTop (19));
-    a.removeFromTop (2);
+    // Instrument slot (hidden on Aux Return strips) + Audio FX slots
+    const bool isAux = (track != nullptr && TrackSendsState::isAuxBusTrack (*track));
+    instSlot.setVisible (! isAux);
+    if (! isAux)
+    {
+        instSlot.setBounds (a.removeFromTop (19));
+        a.removeFromTop (2);
+    }
     const int fxCount = (getHeight() >= 310) ? 3 : ((getHeight() >= 255) ? 2 : 1);
     for (int s = 0; s < 3; ++s)
     {
@@ -302,7 +316,7 @@ void MixerView::Strip::resized()
         }
     }
 
-    const bool showSends = (getHeight() >= 340);
+    const bool showSends = (! isAux && getHeight() >= 340);
     send1Knob.setVisible (showSends);
     send2Knob.setVisible (showSends);
     if (showSends)

@@ -1,5 +1,6 @@
 #include "PluginHostView.h"
 #include "PluginSlotMenu.h"
+#include "TrackSends.h"
 
 namespace
 {
@@ -713,7 +714,7 @@ void PluginHostView::setSelectedTrackIndex (int idx)
 
 te::AudioTrack* PluginHostView::getTestTrack()
 {
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (tracks.isEmpty()) return nullptr;
     return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 }

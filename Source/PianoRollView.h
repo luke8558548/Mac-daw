@@ -3,6 +3,8 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <set>
+
 namespace te = tracktion;
 
 /**
@@ -36,9 +38,13 @@ public:
     void   setCatchEnabled (bool shouldCatch);
     void   applyTimeQuantize();
     void   applyScaleQuantize();
+    void   applyForceLegato();
+    void   applyHumanizeVelocity();
+    void   selectAllNotes();
     void   transposeSelection (int semitones);
     void   splitAtPlayhead();
     void   glueTrackClips();
+    int    getSelectedNoteCount() const noexcept { return static_cast<int> (selectedNotes.size()); }
     void   auditionNoteOn (int midiNote, int velocity = 100);
     void   auditionNoteOff (int midiNote);
 
@@ -53,7 +59,7 @@ public:
 
 private:
     enum class LaneMode { Velocity, Sustain, Mod };
-    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, EditVelocity, EditCC };
+    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, MarqueeSelect, EditVelocity, EditCC };
 
     void timerCallback() override;
     void updateToolbarColours();
@@ -97,6 +103,8 @@ private:
     DragMode dragMode = DragMode::None;
     te::MidiNote* draggedNote = nullptr;
     te::MidiNote* selectedNote = nullptr;
+    std::set<te::MidiNote*> selectedNotes;
+    juce::Rectangle<float> marqueeRect;
     double dragOriginBeat = 0.0;
     double dragOriginLength = 1.0;
     double dragClickOffsetBeats = 0.0;

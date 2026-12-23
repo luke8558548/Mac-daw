@@ -1,5 +1,6 @@
 #include "PlayView.h"
 #include "TabLogicLookAndFeel.h"
+#include "TrackSends.h"
 
 PlayView::PlayView (te::Edit& editToUse)
     : edit (editToUse)
@@ -31,7 +32,7 @@ PlayView::~PlayView() = default;
 void PlayView::setTrackIndex (int idx)
 {
     selectedTrackIdx = juce::jmax (0, idx);
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (! tracks.isEmpty())
     {
         auto* t = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
@@ -53,7 +54,7 @@ void PlayView::triggerChordPad (int padIndex)
         { 55, 59, 65 }  // G7
     };
 
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (tracks.isEmpty()) return;
 
     auto* track = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];

@@ -10,6 +10,7 @@
 #include "MixerView.h"
 #include "PluginHostView.h"
 #include "LibraryView.h"
+#include "SmartControlsView.h"
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 
@@ -24,7 +25,7 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    enum class BottomPane { None, PianoRoll, Mixer, Play, Plugins, Library };
+    enum class BottomPane { None, PianoRoll, SmartControls, Mixer, Play, Plugins, Library };
 
     MainComponent();
     ~MainComponent() override;
@@ -105,6 +106,8 @@ private:
     void onRecordToggle();
     void onSaveAndSync();
     void onPullTabletMix();
+    void onImportMediaFile();
+    void onBounceMixToWav();
     void openEqWindow (int trackIdx);
 
     TabLogicLookAndFeel lookAndFeel;
@@ -141,13 +144,15 @@ private:
     juce::Label shortcutHintLabel;
 
     // Workspace panes
-    std::unique_ptr<InspectorView>  inspectorView;
-    std::unique_ptr<TimelineView>   timelineView;
-    std::unique_ptr<PianoRollView>  pianoRollView;
-    std::unique_ptr<MixerView>      mixerView;
-    std::unique_ptr<PlayView>       playView;
-    std::unique_ptr<PluginHostView> pluginHostView;
-    std::unique_ptr<LibraryView>    libraryView;
+    std::unique_ptr<InspectorView>     inspectorView;
+    std::unique_ptr<TimelineView>      timelineView;
+    std::unique_ptr<PianoRollView>     pianoRollView;
+    std::unique_ptr<SmartControlsView> smartControlsView;
+    std::unique_ptr<MixerView>         mixerView;
+    std::unique_ptr<PlayView>          playView;
+    std::unique_ptr<PluginHostView>    pluginHostView;
+    std::unique_ptr<LibraryView>       libraryView;
+    std::unique_ptr<juce::FileChooser> activeFileChooser;
 
     // Musical Typing state (Logic Pro Cmd+K)
     bool musicalTypingEnabled = false;

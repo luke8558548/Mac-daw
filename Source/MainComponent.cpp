@@ -12,6 +12,8 @@ namespace
     {
         // File
         kFileNewTrack = 100,
+        kFileImportMedia,
+        kFileBounceWav,
         kFileSaveSync,
         kFilePullMix,
         kFileRevealSync,
@@ -19,22 +21,29 @@ namespace
         // Edit
         kEditUndo = 200,
         kEditRedo,
+        kEditSelectAllNotes,
         kEditSplitAtPlayhead,
         kEditGlueClips,
         kEditTimeQuantize,
         kEditScaleQuantize,
+        kEditForceLegato,
+        kEditHumanizeVelocity,
         kEditTransposeUp,
         kEditTransposeDown,
         // Track
         kTrackNew = 300,
         kTrackToggleMute,
         kTrackToggleSolo,
+        kTrackLoopClip,
+        kTrackDuplicateClip,
+        kTrackDeleteClip,
         kTrackOpenEq,
         kTrackOpenPluginGui,
         kTrackClearPlugins,
         // View
         kViewToggleInspector = 400,
         kViewToggleEditor,
+        kViewToggleSmartControls,
         kViewToggleMixer,
         kViewTogglePlay,
         kViewTogglePlugins,
@@ -111,13 +120,14 @@ MainComponent::MainComponent()
     engine.getDeviceManager().deviceManager.addAudioCallback (this);
 
     // Build all Logic Pro workspace panes
-    inspectorView  = std::make_unique<InspectorView> (*edit);
-    timelineView   = std::make_unique<TimelineView> (*edit);
-    pianoRollView  = std::make_unique<PianoRollView> (*edit);
-    mixerView      = std::make_unique<MixerView> (*edit);
-    playView       = std::make_unique<PlayView> (*edit);
-    pluginHostView = std::make_unique<PluginHostView> (engine, *edit);
-    libraryView    = std::make_unique<LibraryView> (syncRootDir);
+    inspectorView     = std::make_unique<InspectorView> (*edit);
+    timelineView      = std::make_unique<TimelineView> (*edit);
+    pianoRollView     = std::make_unique<PianoRollView> (*edit);
+    smartControlsView = std::make_unique<SmartControlsView> (*edit);
+    mixerView         = std::make_unique<MixerView> (*edit);
+    playView          = std::make_unique<PlayView> (*edit);
+    pluginHostView    = std::make_unique<PluginHostView> (engine, *edit);
+    libraryView       = std::make_unique<LibraryView> (syncRootDir);
 
     auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
     {
@@ -131,21 +141,24 @@ MainComponent::MainComponent()
     inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
     inspectorView->onOpenPluginBrowser = openFilteredPlugins;
     inspectorView->onAddTrack          = [this] { addNewTrack(); };
-    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
+    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
     timelineView->onAddTrack           = [this] { addNewTrack(); };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); };
 
+    smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
+
     mixerView->onTrackSelected         = [this] (int idx) { selectTrack (idx); };
     mixerView->onOpenEqForTrack        = [this] (int idx) { openEqWindow (idx); };
     mixerView->onOpenPluginBrowser     = openFilteredPlugins;
-    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
+    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
 
     pluginHostView->onPluginChanged    = [this]
     {
         inspectorView->refreshFromEdit();
+        smartControlsView->refreshTargets();
         mixerView->rebuildStrips();
         timelineView->repaint();
         routeMidiInputsToSelectedTrack();
@@ -154,6 +167,7 @@ MainComponent::MainComponent()
     addAndMakeVisible (*inspectorView);
     addAndMakeVisible (*timelineView);
     addChildComponent (*pianoRollView);
+    addChildComponent (*smartControlsView);
     addChildComponent (*mixerView);
     addChildComponent (*playView);
     addChildComponent (*pluginHostView);
@@ -214,7 +228,7 @@ MainComponent::MainComponent()
     syncStatusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (syncStatusLabel);
 
-    shortcutHintLabel.setText ("Space: Play | A: Automation | C: Cycle | I: Insp | E: Edit | X: Mix | Cmd+K: Keys | Cmd+Z: Undo",
+    shortcutHintLabel.setText ("Space: Play | A: Auto | B: Smart Controls | C: Cycle | I: Insp | E: Edit | X: Mix | L: Loop | Cmd+K: Keys",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
     shortcutHintLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.75f));
@@ -244,6 +258,7 @@ MainComponent::~MainComponent()
     inspectorView.reset();
     timelineView.reset();
     pianoRollView.reset();
+    smartControlsView.reset();
     mixerView.reset();
     playView.reset();
     pluginHostView.reset();
@@ -263,8 +278,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     juce::PopupMenu m;
     if (menuName == "File")
     {
-        m.addItem (kFileNewTrack,      "New Track");
+        m.addItem (kFileNewTrack,      "New Track   Cmd+N");
+        m.addItem (kFileImportMedia,   "Import Audio / MIDI File...");
         m.addSeparator();
+        m.addItem (kFileBounceWav,     "Bounce Project Mix to WAV...   Cmd+B");
         m.addItem (kFileSaveSync,      "Save & Sync (.lukedaw)   Cmd+S");
         m.addItem (kFilePullMix,       "Pull Tablet Mix Changes");
         m.addItem (kFileRevealSync,    "Reveal LukeDAW iCloud Folder in Finder");
@@ -276,11 +293,14 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kEditUndo,            "Undo   Cmd+Z",         edit->getUndoManager().canUndo());
         m.addItem (kEditRedo,            "Redo   Cmd+Shift+Z",   edit->getUndoManager().canRedo());
         m.addSeparator();
+        m.addItem (kEditSelectAllNotes,  "Select All Notes in Editor   Cmd+A");
         m.addItem (kEditSplitAtPlayhead, "Split Clip at Playhead   Cmd+T");
         m.addItem (kEditGlueClips,       "Glue Track MIDI Clips   Cmd+J");
         m.addSeparator();
         m.addItem (kEditTimeQuantize,    "Time Quantize Notes   Q");
         m.addItem (kEditScaleQuantize,   "Scale Quantize Notes");
+        m.addItem (kEditForceLegato,     "Force Legato (Connect Notes)");
+        m.addItem (kEditHumanizeVelocity,"Humanize Note Velocities");
         m.addSeparator();
         m.addItem (kEditTransposeUp,     "Transpose Up +1 Octave (+12)");
         m.addItem (kEditTransposeDown,   "Transpose Down -1 Octave (-12)");
@@ -292,15 +312,20 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackToggleMute,    "Toggle Track Mute");
         m.addItem (kTrackToggleSolo,    "Toggle Track Solo");
         m.addSeparator();
+        m.addItem (kTrackLoopClip,      "Loop Selected Region   L");
+        m.addItem (kTrackDuplicateClip, "Duplicate Selected Region");
+        m.addItem (kTrackDeleteClip,    "Delete Selected Region   Backspace");
+        m.addSeparator();
         m.addItem (kTrackOpenEq,        "Open 7-Band Revamp EQ...");
         m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
         m.addItem (kTrackClearPlugins,  "Remove External Plugins on Track");
     }
     else if (menuName == "View")
     {
-        m.addItem (kViewToggleInspector,     "Show Inspector   I",       true, showInspector);
-        m.addItem (kViewToggleEditor,        "Show Piano Roll   E",      true, activeBottomPane == BottomPane::PianoRoll);
-        m.addItem (kViewToggleMixer,         "Show Mixer Console   X",   true, activeBottomPane == BottomPane::Mixer);
+        m.addItem (kViewToggleInspector,     "Show Inspector   I",        true, showInspector);
+        m.addItem (kViewToggleEditor,        "Show Piano Roll   E",       true, activeBottomPane == BottomPane::PianoRoll);
+        m.addItem (kViewToggleSmartControls, "Show Smart Controls   B",   true, activeBottomPane == BottomPane::SmartControls);
+        m.addItem (kViewToggleMixer,         "Show Mixer Console   X",    true, activeBottomPane == BottomPane::Mixer);
         m.addItem (kViewTogglePlay,          "Show Chord Pads",          true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",      true, activeBottomPane == BottomPane::Plugins);
         m.addItem (kViewToggleLibrary,       "Show Library   Y",         true, activeBottomPane == BottomPane::Library);
@@ -342,35 +367,44 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
 
 void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
 {
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
     te::AudioTrack* curTrack = tracks.isEmpty() ? nullptr : tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 
     switch (id)
     {
         case kFileNewTrack:       addNewTrack(); break;
+        case kFileImportMedia:    onImportMediaFile(); break;
+        case kFileBounceWav:      onBounceMixToWav(); break;
         case kFileSaveSync:       onSaveAndSync(); break;
         case kFilePullMix:        onPullTabletMix(); break;
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
 
-        case kEditUndo:            edit->getUndoManager().undo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
-        case kEditRedo:            edit->getUndoManager().redo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
-        case kEditSplitAtPlayhead: pianoRollView->splitAtPlayhead(); timelineView->repaint(); break;
-        case kEditGlueClips:       pianoRollView->glueTrackClips();  timelineView->repaint(); break;
-        case kEditTimeQuantize:    pianoRollView->applyTimeQuantize(); break;
-        case kEditScaleQuantize:   pianoRollView->applyScaleQuantize(); break;
-        case kEditTransposeUp:     pianoRollView->transposeSelection (12); break;
-        case kEditTransposeDown:   pianoRollView->transposeSelection (-12); break;
+        case kEditUndo:             edit->getUndoManager().undo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
+        case kEditRedo:             edit->getUndoManager().redo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
+        case kEditSelectAllNotes:   pianoRollView->selectAllNotes(); break;
+        case kEditSplitAtPlayhead:  pianoRollView->splitAtPlayhead(); timelineView->repaint(); break;
+        case kEditGlueClips:        pianoRollView->glueTrackClips();  timelineView->repaint(); break;
+        case kEditTimeQuantize:     pianoRollView->applyTimeQuantize(); break;
+        case kEditScaleQuantize:    pianoRollView->applyScaleQuantize(); break;
+        case kEditForceLegato:      pianoRollView->applyForceLegato(); break;
+        case kEditHumanizeVelocity: pianoRollView->applyHumanizeVelocity(); break;
+        case kEditTransposeUp:      pianoRollView->transposeSelection (12); break;
+        case kEditTransposeDown:    pianoRollView->transposeSelection (-12); break;
 
         case kTrackNew:           addNewTrack(); break;
         case kTrackToggleMute:    if (curTrack) { curTrack->setMute (! curTrack->isMuted (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackToggleSolo:    if (curTrack) { curTrack->setSolo (! curTrack->isSolo (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
+        case kTrackLoopClip:      timelineView->toggleSelectedClipLoop(); break;
+        case kTrackDuplicateClip: timelineView->duplicateSelectedClip(); break;
+        case kTrackDeleteClip:    timelineView->deleteSelectedClip(); break;
         case kTrackOpenEq:        openEqWindow (selectedTrackIdx); break;
         case kTrackOpenPluginGui: pluginHostView->openActivePluginGUI(); break;
         case kTrackClearPlugins:  pluginHostView->clearTrackExternalPlugins(); break;
 
         case kViewToggleInspector:     toggleInspector(); break;
         case kViewToggleEditor:        toggleBottomPane (BottomPane::PianoRoll); break;
+        case kViewToggleSmartControls: toggleBottomPane (BottomPane::SmartControls); break;
         case kViewToggleMixer:         toggleBottomPane (BottomPane::Mixer); break;
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
@@ -497,7 +531,7 @@ void MainComponent::timerCallback()
 
 void MainComponent::routeMidiInputsToSelectedTrack()
 {
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
     if (tracks.isEmpty())
         return;
 
@@ -524,7 +558,7 @@ void MainComponent::releaseAllMusicalTypingNotes()
     if (heldTypingNotes.empty())
         return;
 
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
     if (! tracks.isEmpty())
     {
         auto* track = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
@@ -558,7 +592,7 @@ void MainComponent::toggleMusicalTyping()
 void MainComponent::selectTrack (int trackIdx)
 {
     releaseAllMusicalTypingNotes();
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
     if (tracks.isEmpty())
         return;
 
@@ -566,6 +600,7 @@ void MainComponent::selectTrack (int trackIdx)
     inspectorView->setSelectedTrackIndex (selectedTrackIdx);
     timelineView->setSelectedTrackIndex (selectedTrackIdx);
     pianoRollView->setTrackIndex (selectedTrackIdx);
+    smartControlsView->setTrackIndex (selectedTrackIdx);
     mixerView->setSelectedTrackIndex (selectedTrackIdx);
     playView->setTrackIndex (selectedTrackIdx);
     pluginHostView->setSelectedTrackIndex (selectedTrackIdx);
@@ -578,17 +613,16 @@ void MainComponent::selectTrack (int trackIdx)
 
 void MainComponent::addNewTrack()
 {
-    auto existing = te::getAudioTracks (*edit);
-    const int newCount = existing.size() + 1;
-    edit->ensureNumberOfAudioTracks (newCount);
-    auto updated = te::getAudioTracks (*edit);
-    if (updated.size() >= newCount)
-        updated[newCount - 1]->setName ("Track " + juce::String (newCount));
+    auto musical = TrackSendsState::getMusicalTracks (*edit);
+    const int newIdx = musical.size();
+    te::TrackInsertPoint tip (nullptr, musical.isEmpty() ? nullptr : musical.getLast());
+    if (auto created = edit->insertNewAudioTrack (tip, nullptr))
+        created->setName ("Track " + juce::String (newIdx + 1));
 
     mixerView->rebuildStrips();
-    selectTrack (newCount - 1);
+    selectTrack (newIdx);
     timelineView->repaint();
-    syncStatusLabel.setText ("Added Track " + juce::String (newCount) + " (" + juce::String (updated.size()) + " tracks total).",
+    syncStatusLabel.setText ("Added Track " + juce::String (newIdx + 1) + " (" + juce::String (newIdx + 1) + " tracks total).",
                              juce::dontSendNotification);
 }
 
@@ -606,6 +640,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     activeBottomPane = pane;
 
     pianoRollView->setVisible (pane == BottomPane::PianoRoll);
+    smartControlsView->setVisible (pane == BottomPane::SmartControls);
     mixerView->setVisible (pane == BottomPane::Mixer);
     playView->setVisible (pane == BottomPane::Play);
     pluginHostView->setVisible (pane == BottomPane::Plugins);
@@ -616,22 +651,24 @@ void MainComponent::setBottomPane (BottomPane pane)
     dockTitleLabel.setVisible (hasDock);
     dockHideBtn.setVisible (hasDock);
 
-    if (pane == BottomPane::Mixer)   mixerView->rebuildStrips();
-    if (pane == BottomPane::Library) libraryView->refresh();
+    if (pane == BottomPane::SmartControls) smartControlsView->refreshTargets();
+    if (pane == BottomPane::Mixer)         mixerView->rebuildStrips();
+    if (pane == BottomPane::Library)       libraryView->refresh();
 
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
     const juce::String trackName = (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size())
                                        ? ("T" + juce::String (selectedTrackIdx + 1) + ": " + tracks[selectedTrackIdx]->getName())
                                        : "Track 1";
 
     switch (pane)
     {
-        case BottomPane::PianoRoll: dockTitleLabel.setText ("PIANO ROLL  //  " + trackName, juce::dontSendNotification); break;
-        case BottomPane::Mixer:     dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Stereo Out", juce::dontSendNotification); break;
-        case BottomPane::Play:      dockTitleLabel.setText ("PLAY  //  Chord Pads -> " + trackName, juce::dontSendNotification); break;
-        case BottomPane::Plugins:   dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
-        case BottomPane::Library:   dockTitleLabel.setText ("LIBRARY  //  iCloud .lukedaw Packages", juce::dontSendNotification); break;
-        case BottomPane::None:      break;
+        case BottomPane::PianoRoll:     dockTitleLabel.setText ("PIANO ROLL  //  " + trackName, juce::dontSendNotification); break;
+        case BottomPane::SmartControls: dockTitleLabel.setText ("SMART CONTROLS  //  " + trackName + "  (Press B to toggle)", juce::dontSendNotification); break;
+        case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
+        case BottomPane::Play:          dockTitleLabel.setText ("PLAY  //  Chord Pads -> " + trackName, juce::dontSendNotification); break;
+        case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
+        case BottomPane::Library:       dockTitleLabel.setText ("LIBRARY  //  iCloud .lukedaw Packages", juce::dontSendNotification); break;
+        case BottomPane::None:          break;
     }
 
     updateToolbarStates();
@@ -743,9 +780,78 @@ void MainComponent::onPullTabletMix()
     SessionSync::pullTabletMixChanges (*edit, pkgDir, msg);
     syncStatusLabel.setText (msg, juce::dontSendNotification);
     inspectorView->refreshFromEdit();
+    smartControlsView->refreshTargets();
     if (activeBottomPane == BottomPane::Mixer)
         mixerView->rebuildStrips();
     timelineView->repaint();
+}
+
+void MainComponent::onImportMediaFile()
+{
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Import Audio or MIDI File",
+        juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+        "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a;*.mid;*.midi");
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr) return;
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            const double posSec = safeThis->edit->getTransport().getPosition().inSeconds();
+            if (safeThis->timelineView->importMediaFile (f, safeThis->selectedTrackIdx, posSec))
+                safeThis->syncStatusLabel.setText ("Imported " + f.getFileName() + " onto Track " + juce::String (safeThis->selectedTrackIdx + 1),
+                                                   juce::dontSendNotification);
+            else
+                safeThis->syncStatusLabel.setText ("Could not import " + f.getFileName(), juce::dontSendNotification);
+        });
+}
+
+void MainComponent::onBounceMixToWav()
+{
+    auto defaultOut = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                          .getChildFile (SessionSync::sanitiseFileName (currentSongName) + "_Mix.wav");
+    activeFileChooser = std::make_unique<juce::FileChooser> ("Bounce Stereo Mix to WAV", defaultOut, "*.wav");
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr) return;
+            auto dest = fc.getResult();
+            if (dest == juce::File()) return;
+            if (! dest.hasFileExtension (".wav"))
+                dest = dest.withFileExtension (".wav");
+
+            const auto baseLen = safeThis->edit->getLength();
+            const double endSec = (baseLen > te::TimeDuration::fromSeconds (1.0) ? baseLen.inSeconds() : 8.0) + 2.0;
+
+            te::Renderer::Parameters params (*safeThis->edit);
+            params.destFile = dest;
+            params.audioFormat = safeThis->engine.getAudioFileFormatManager().getWavFormat();
+            params.bitDepth = 24;
+            params.sampleRateForAudio = 48000.0;
+            params.blockSizeForAudio = 512;
+            params.time = { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (endSec) };
+            params.usePlugins = true;
+            params.useMasterPlugins = true;
+            params.shouldNormalise = false;
+            params.checkNodesForAudio = false;
+            for (auto* tr : te::getAudioTracks (*safeThis->edit))
+                params.tracksToDo.setBit (tr->getIndexInEditTrackList());
+
+            const te::Edit::ScopedRenderStatus srs (*safeThis->edit, true);
+            te::TransportControl::stopAllTransports (safeThis->engine, false, true);
+            te::Renderer::RenderTask task ("Bounce Stereo Mix", params, nullptr, nullptr);
+            while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain) {}
+
+            if (task.errorMessage.isEmpty() && dest.existsAsFile())
+                safeThis->syncStatusLabel.setText ("Bounced 24-bit WAV mix -> " + dest.getFullPathName(), juce::dontSendNotification);
+            else
+                safeThis->syncStatusLabel.setText ("Bounce failed: " + task.errorMessage, juce::dontSendNotification);
+        });
 }
 
 void MainComponent::mouseDown (const juce::MouseEvent& e)
@@ -783,6 +889,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         }
         if (c == 'k') { toggleMusicalTyping(); return true; }
         if (c == 's') { onSaveAndSync(); return true; }
+        if (c == 'b') { onBounceMixToWav(); return true; }
         if (c == 'n') { addNewTrack(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
         if (c == 'g') { pluginHostView->openActivePluginGUI(); return true; }
@@ -820,7 +927,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
                 const int midiNote = juce::jlimit (12, 108, (musicalTypingOctave + 1) * 12 + def.semitoneOffset);
                 if (heldTypingNotes.insert (midiNote).second)
                 {
-                    auto tracks = te::getAudioTracks (*edit);
+                    auto tracks = TrackSendsState::getMusicalTracks (*edit);
                     if (! tracks.isEmpty())
                         tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
                             ->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (104)), typingMidiSourceId);
@@ -834,12 +941,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
     if (c == 'r') { onRecordToggle(); return true; }
     if (c == 'a') { timelineView->toggleAutomation(); menuItemsChanged(); return true; }
+    if (c == 'b') { toggleBottomPane (BottomPane::SmartControls); return true; }
     if (c == 'c') { toggleCycle(); return true; }
     if (c == 'k') { toggleClick(); return true; }
     if (c == 'i') { toggleInspector(); return true; }
     if (c == 'e' || c == 'p') { toggleBottomPane (BottomPane::PianoRoll); return true; }
     if (c == 'x') { toggleBottomPane (BottomPane::Mixer); return true; }
     if (c == 'y') { toggleBottomPane (BottomPane::Library); return true; }
+    if (c == 'l') { return timelineView->toggleSelectedClipLoop(); }
     if (c == 'q' && activeBottomPane == BottomPane::PianoRoll) { pianoRollView->applyTimeQuantize(); return true; }
     return false;
 }
@@ -849,7 +958,7 @@ bool MainComponent::keyStateChanged (bool /*isKeyDown*/)
     if (! musicalTypingEnabled || heldTypingNotes.empty())
         return false;
 
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
     if (tracks.isEmpty())
         return false;
     auto* track = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
@@ -1000,6 +1109,7 @@ void MainComponent::resized()
 
         dockArea.removeFromTop (4);
         pianoRollView->setBounds (dockArea);
+        smartControlsView->setBounds (dockArea);
         mixerView->setBounds (dockArea);
         playView->setBounds (dockArea);
         pluginHostView->setBounds (dockArea);

@@ -4,18 +4,25 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <functional>
+#include <map>
+#include <vector>
 
 namespace te = tracktion;
 
 /**
  * Logic Pro–style Tracks Area:
- *  - Tracks sub-toolbar (+ Track, Zoom -/+, bar range indicator)
+ *  - Minimal Tracks sub-toolbar (+ Track, Automation toggle, H/V Zoom sliders)
  *  - Interactive Track Headers (selection highlight, M/S/R buttons, instrument name, mini volume bar)
- *  - Dual-strip Ruler: draggable Amber Cycle/Loop Bar + Bar/Beat Ruler with playhead scrub
- *  - Saturated Regions with live MIDI note preview silhouettes, drag-to-move, right-edge drag-to-resize,
- *    and double-click to open in Piano Roll.
+ *  - Dual-strip Ruler: draggable Amber Cycle/Loop Bar + Bar/Beat Ruler with Arrangement Markers
+ *  - Saturated Regions with:
+ *      - Live MIDI note preview silhouettes
+ *      - Cached Audio Waveform peaks + interactive Fade In / Fade Out corner handles & curves
+ *      - Drag-to-move, Option+Drag duplicate, right-edge resize, Loop Region (L), Delete, Right-click menu
+ *      - Live crimson Recording preview region while transport.isRecording()
+ *      - FileDragAndDropTarget for .wav/.aif/.mp3/.flac/.m4a/.mid import right onto tracks!
  */
 class TimelineView : public juce::Component,
+                     public juce::FileDragAndDropTarget,
                      private juce::Timer
 {
 public:
@@ -34,6 +41,19 @@ public:
     void setAutomationParam (AutomationParam p);
     void addMarkerAtPlayhead();
 
+    // Media import & clip helpers (also used by native File menu & SelfTest)
+    bool importMediaFile (const juce::File& file, int trackIdx, double startSec);
+    bool toggleSelectedClipLoop();
+    bool duplicateSelectedClip();
+    bool deleteSelectedClip();
+    int  getCachedWaveformBinsForFile (const juce::File& file);
+
+    // FileDragAndDropTarget
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragMove (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
     void paint (juce::Graphics& g) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -42,6 +62,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    bool keyPressed (const juce::KeyPress& key) override;
 
     std::function<void (int trackIdx)> onTrackSelected;
     std::function<void (int trackIdx)> onOpenClipInEditor;
@@ -49,15 +70,19 @@ public:
     std::function<void ()>             onMixChanged;
 
 private:
-    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveClip, ResizeClip, HeaderVolume, EditAutomation };
+    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
+    enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle };
 
     void timerCallback() override;
     double getBpm() const;
     double getViewLengthSec() const;
     float timeToX (double seconds, float areaX, float areaW) const;
     double xToTime (float x, float areaX, float areaW) const;
-    te::Clip* findClipAt (juce::Point<float> pos, int& outTrackIdx, bool& onRightEdge) const;
+    te::Clip* findClipAt (juce::Point<float> pos, int& outTrackIdx, ClipHitZone& outZone) const;
     te::AutomatableParameter* getAutoParamForTrack (te::AudioTrack& track) const;
+    const std::vector<float>& getWaveformPeaks (const juce::File& file);
+    te::Clip* duplicateClipOntoTrack (te::Clip& src, double newStartSec);
+    void showClipContextMenu (te::Clip& clip, int trackIdx);
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
@@ -83,6 +108,7 @@ private:
 
     DragMode dragMode = DragMode::None;
     te::Clip* draggedClip = nullptr;
+    te::Clip* selectedClip = nullptr;
     int draggedTrackIdx = -1;
     int draggedAutoPointIdx = -1;
     double dragOriginStartSec = 0.0;
@@ -90,6 +116,19 @@ private:
     double dragClickOffsetSec = 0.0;
     double cycleAnchorSec = 0.0;
     bool cycleHasDragged = false;
+
+    // Live recording preview tracking
+    bool wasRecording = false;
+    double recordStartSec = 0.0;
+
+    // Drag-and-drop highlight state
+    bool isFileDragActive = false;
+    int fileDragTrackIdx = -1;
+    double fileDragSec = 0.0;
+
+    // Fast cached peak bins per audio file (256 bins per file)
+    juce::AudioFormatManager waveformFormatMgr;
+    std::map<juce::String, std::vector<float>> waveformPeaksCache;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

@@ -181,10 +181,13 @@ InspectorView::InspectorView (te::Edit& editToUse)
             if (isSyncingControls) return;
             if (auto* t = getSelectedTrack())
             {
+                const int prevAuxCount = TrackSendsState::getAuxBusTracks (edit).size();
                 auto sends = TrackSendsState::loadFromTrack (*t);
                 sends.slots[static_cast<size_t> (slotIndex)].gainDb  = s.getValue();
                 sends.slots[static_cast<size_t> (slotIndex)].enabled = (s.getValue() > -59.5);
                 TrackSendsState::saveToTrack (*t, sends);
+                if (TrackSendsState::getAuxBusTracks (edit).size() != prevAuxCount && onMixChanged)
+                    onMixChanged();
             }
         };
         addAndMakeVisible (s);
@@ -283,7 +286,7 @@ InspectorView::~InspectorView()
 
 te::AudioTrack* InspectorView::getSelectedTrack() const
 {
-    auto tracks = te::getAudioTracks (edit);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (tracks.isEmpty()) return nullptr;
     return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 }
