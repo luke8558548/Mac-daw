@@ -5,6 +5,17 @@
 
 namespace te = tracktion;
 
+/**
+ * Logic Pro–style Piano Roll Editor:
+ *  - Dedicated Bar/Beat Ruler with Cycle highlight & draggable Amber Playhead
+ *  - Independent Horizontal & Vertical Zoom sliders + Cmd+Wheel / Cmd+Arrows + smooth scrolling
+ *  - Catch Playhead auto-scroll toggle
+ *  - Collapsible Left Editor Inspector: Time Quantize (1/4, 1/8, 1/16, 1/8T + Strength),
+ *    Scale Quantize (Chromatic / G Major / C Major / E Minor / A Minor / D Major / G Pentatonic),
+ *    Octave Transpose (-12/+12), and Selected Note readout
+ *  - Velocity-tinted note bars with inline pitch labels, right-edge drag resizing, drag moving,
+ *    Ghost Notes, Split/Glue, and Velocity / Sustain (CC64) / Mod (CC1) editing lanes.
+ */
 class PianoRollView : public juce::Component,
                       private juce::Timer
 {
@@ -13,63 +24,123 @@ public:
     ~PianoRollView() override;
 
     void setTrackIndex (int idx);
+
+    // Zoom & View API (also verified by SelfTest)
+    void setHorizontalZoom (double pixelsPerBeat);
+    void setVerticalZoom (float rowHeightPx);
+    void setScrollBeats (double beat);
+    void setScrollTopNote (double topNoteFloat);
+    double getPixelsPerBeat() const noexcept { return pixelsPerBeat; }
+    float  getRowHeight() const noexcept     { return rowHeightPx; }
+    bool   isCatchEnabled() const noexcept   { return catchPlayhead; }
+    void   setCatchEnabled (bool shouldCatch);
+    void   applyTimeQuantize();
+    void   applyScaleQuantize();
+    void   transposeSelection (int semitones);
+
     void paint (juce::Graphics& g) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    bool keyPressed (const juce::KeyPress& key) override;
 
 private:
     enum class LaneMode { Velocity, Sustain, Mod };
-    enum class DragMode { None, MoveNote, ResizeNote, EditVelocity, EditCC };
+    enum class DragMode { None, ScrubPlayhead, MoveNote, ResizeNote, EditVelocity, EditCC };
 
     void timerCallback() override;
-    void updateLaneButtonColours();
+    void updateToolbarColours();
+    void updateSelectedNoteReadout();
     te::AudioTrack* getSelectedTrack() const;
     te::MidiClip* getOrCreateMidiClip() const;
     void splitAtPlayhead();
     void glueTrackClips();
+    bool isNoteInSelectedScale (int midiNote) const;
+    int  snapNoteToSelectedScale (int midiNote) const;
 
-    // Geometry + hit-testing helpers
+    // Geometry + coordinate conversion
+    float getLeftOriginX() const;
+    juce::Rectangle<float> getRulerRect() const;
+    juce::Rectangle<float> getKeyboardRect() const;
     juce::Rectangle<float> getGridRect() const;
     juce::Rectangle<float> getLaneRect() const;
     double xToBeat (float x) const;
-    float beatToX (double beat) const;
-    int yToNoteNumber (float y) const;
-    int activeControllerNumber() const;
+    float  beatToX (double beat) const;
+    int    yToNoteNumber (float y) const;
+    float  noteToY (int noteNum) const;
+    int    activeControllerNumber() const;
     te::MidiNote* findNoteAt (te::MidiClip& mc, juce::Point<float> pos, bool& onRightEdge) const;
-    void applyLaneEditAt (juce::Point<float> pos, bool eraseMode);
+    void   applyLaneEditAt (juce::Point<float> pos, bool eraseMode);
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
     bool showGhostNotes = true;
+    bool showLocalInspector = true;
+    bool catchPlayhead = true;
     LaneMode laneMode = LaneMode::Velocity;
 
-    // Active drag state
+    // Zoom & Scroll state (full 7-octave range C1..C7)
+    static constexpr int    kMinNote   = 24;   // C1
+    static constexpr int    kMaxNote   = 108;  // C7
+    static constexpr double kMaxBeats  = 128.0; // 32 bars
+    double pixelsPerBeat = 58.0; // 20 .. 220 px/beat
+    float  rowHeightPx   = 14.0f; // 8 .. 28 px/row
+    double scrollBeats   = 0.0;
+    double scrollTopNote = 79.0; // G5 at top by default (C3..G5 visible!)
+
+    // Active drag / selection state
     DragMode dragMode = DragMode::None;
     te::MidiNote* draggedNote = nullptr;
+    te::MidiNote* selectedNote = nullptr;
     double dragOriginBeat = 0.0;
     double dragOriginLength = 1.0;
     double dragClickOffsetBeats = 0.0;
     int dragOriginNote = 60;
+    int hoveredKeyNote = -1;
     juce::Point<float> dragStartPos;
     bool dragHasMoved = false;
     bool createdNoteOnDown = false;
 
-    const int lowestNote = 36;  // C2
-    const int highestNote = 84; // C6
-    const float keyColW = 54.0f;
-    const float topBarH = 40.0f;
-    const float laneH = 96.0f;
-    const double viewBeats = 16.0;
+    static constexpr float kTopBarH      = 36.0f;
+    static constexpr float kRulerH       = 24.0f;
+    static constexpr float kLocalInspW   = 142.0f;
+    static constexpr float kKeyColW      = 50.0f;
+    static constexpr float kLaneH        = 82.0f;
 
-    juce::TextButton velBtn   { "Velocity" };
-    juce::TextButton susBtn   { "Sustain" };
-    juce::TextButton modBtn   { "Mod" };
-    juce::TextButton ghostBtn { "Ghost Notes" };
-    juce::TextButton splitBtn { "Split" };
-    juce::TextButton glueBtn  { "Glue" };
+    // Top local toolbar controls
+    juce::TextButton localInspBtn { "Insp" };
+    juce::TextButton catchBtn     { "Catch" };
+    juce::TextButton velBtn       { "Velocity" };
+    juce::TextButton susBtn       { "Sustain" };
+    juce::TextButton modBtn       { "Mod" };
+    juce::TextButton ghostBtn     { "Ghost" };
+    juce::TextButton splitBtn     { "Split" };
+    juce::TextButton glueBtn      { "Glue" };
+
+    // Dedicated Horizontal & Vertical Zoom controls (Logic Pro top-right)
+    juce::Label  hZoomLabel { {}, "H" };
+    juce::Slider hZoomSlider;
+    juce::Label  vZoomLabel { {}, "V" };
+    juce::Slider vZoomSlider;
+
+    // Left Piano Roll Inspector controls (Time Quantize, Scale Quantize, Transpose, Readout)
+    juce::Label      qTitleLabel     { {}, "TIME QUANTIZE" };
+    juce::ComboBox   qGridBox;
+    juce::Label      qStrengthLabel  { {}, "Strength" };
+    juce::Slider     qStrengthSlider;
+    juce::TextButton qApplyBtn       { "Quantize (Q)" };
+
+    juce::Label      scaleTitleLabel { {}, "SCALE QUANTIZE" };
+    juce::ComboBox   scaleBox;
+    juce::TextButton scaleApplyBtn   { "Snap Scale" };
+
+    juce::Label      transTitleLabel { {}, "TRANSPOSE" };
+    juce::TextButton octDownBtn      { "-12" };
+    juce::TextButton octUpBtn        { "+12" };
+    juce::Label      noteInfoLabel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRollView)
 };

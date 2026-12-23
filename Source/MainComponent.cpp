@@ -155,7 +155,7 @@ MainComponent::MainComponent()
     syncStatusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (syncStatusLabel);
 
-    shortcutHintLabel.setText ("Space: Play  |  R: Rec  |  C: Cycle  |  K: Click  |  I: Inspector  |  E: Editor  |  X: Mixer",
+    shortcutHintLabel.setText ("Space: Play | R: Rec | C: Cycle | K: Click | I: Insp | E: Edit | X: Mix | Q: Quantize | Cmd+Arrows: Zoom",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
     shortcutHintLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.75f));
@@ -449,6 +449,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
         return false;
 
+    if (key.getModifiers().isCommandDown())
+    {
+        if (activeBottomPane == BottomPane::PianoRoll)
+            return pianoRollView->keyPressed (key);
+        if (key == juce::KeyPress::rightKey) { timelineView->setVisibleBars (8.0);  return true; }
+        if (key == juce::KeyPress::leftKey)  { timelineView->setVisibleBars (16.0); return true; }
+    }
+
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
     if (key == juce::KeyPress::spaceKey)  { onPlayToggle(); return true; }
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
@@ -459,6 +467,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'e' || c == 'p') { toggleBottomPane (BottomPane::PianoRoll); return true; }
     if (c == 'x') { toggleBottomPane (BottomPane::Mixer); return true; }
     if (c == 'y') { toggleBottomPane (BottomPane::Library); return true; }
+    if (c == 'q' && activeBottomPane == BottomPane::PianoRoll) { pianoRollView->applyTimeQuantize(); return true; }
     return false;
 }
 

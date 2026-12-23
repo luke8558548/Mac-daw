@@ -25,6 +25,8 @@ public:
     void setSelectedTrackIndex (int idx);
     int getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
     void setVisibleBars (double bars);
+    void setTrackHeight (float h);
+    void setScrollSeconds (double sec);
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -33,6 +35,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
     std::function<void (int trackIdx)> onTrackSelected;
     std::function<void (int trackIdx)> onOpenClipInEditor;
@@ -52,17 +55,20 @@ private:
     te::Edit& edit;
     int selectedTrackIdx = 0;
     double visibleBars = 12.0;
+    double scrollSec = 0.0;
+    float trackHeight = 68.0f;
 
     static constexpr float kToolBarH    = 30.0f;
     static constexpr float kCycleH      = 14.0f;
     static constexpr float kRulerH      = 24.0f;
     static constexpr float kHeaderW     = 226.0f;
-    static constexpr float kTrackH      = 68.0f;
 
     juce::TextButton addTrackBtn { "+ Track" };
-    juce::TextButton zoomOutBtn  { "-" };
-    juce::TextButton zoomInBtn   { "+" };
-    juce::Label zoomLabel;
+    juce::Label  hZoomLabel { {}, "H" };
+    juce::Slider hZoomSlider;
+    juce::Label  vZoomLabel { {}, "V" };
+    juce::Slider vZoomSlider;
+    juce::Label  zoomLabel;
 
     DragMode dragMode = DragMode::None;
     te::Clip* draggedClip = nullptr;

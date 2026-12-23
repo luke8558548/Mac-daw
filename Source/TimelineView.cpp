@@ -13,10 +13,32 @@ TimelineView::TimelineView (te::Edit& editToUse)
     };
     addAndMakeVisible (addTrackBtn);
 
-    zoomOutBtn.onClick = [this] { setVisibleBars (visibleBars + 4.0); };
-    zoomInBtn.onClick  = [this] { setVisibleBars (visibleBars - 4.0); };
-    addAndMakeVisible (zoomOutBtn);
-    addAndMakeVisible (zoomInBtn);
+    auto styleSmall = [] (juce::Label& l)
+    {
+        l.setFont (TabLogicTheme::lcdFont (10.0f));
+        l.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
+        l.setJustificationType (juce::Justification::centredRight);
+    };
+    styleSmall (hZoomLabel);
+    styleSmall (vZoomLabel);
+    addAndMakeVisible (hZoomLabel);
+    addAndMakeVisible (vZoomLabel);
+
+    hZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    hZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    hZoomSlider.setRange (4.0, 32.0, 0.5);
+    hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification); // right = zoom in
+    hZoomSlider.setTooltip ("Tracks Horizontal Zoom (Cmd + Scroll)");
+    hZoomSlider.onValueChange = [this] { setVisibleBars (36.0 - hZoomSlider.getValue()); };
+    addAndMakeVisible (hZoomSlider);
+
+    vZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    vZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    vZoomSlider.setRange (54.0, 108.0, 1.0);
+    vZoomSlider.setValue (trackHeight, juce::dontSendNotification);
+    vZoomSlider.setTooltip ("Track Row Height Zoom");
+    vZoomSlider.onValueChange = [this] { setTrackHeight (static_cast<float> (vZoomSlider.getValue())); };
+    addAndMakeVisible (vZoomSlider);
 
     zoomLabel.setFont (TabLogicTheme::lcdFont (10.5f));
     zoomLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
@@ -41,7 +63,24 @@ void TimelineView::setSelectedTrackIndex (int idx)
 void TimelineView::setVisibleBars (double bars)
 {
     visibleBars = juce::jlimit (4.0, 32.0, bars);
-    zoomLabel.setText (juce::String (static_cast<int> (visibleBars)) + " Bars", juce::dontSendNotification);
+    hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification);
+    zoomLabel.setText (juce::String (static_cast<int> (std::round (visibleBars))) + " Bars", juce::dontSendNotification);
+    setScrollSeconds (scrollSec);
+    repaint();
+}
+
+void TimelineView::setTrackHeight (float h)
+{
+    trackHeight = juce::jlimit (54.0f, 108.0f, h);
+    vZoomSlider.setValue (trackHeight, juce::dontSendNotification);
+    repaint();
+}
+
+void TimelineView::setScrollSeconds (double sec)
+{
+    const double maxSongSec = 32.0 * 4.0 * (60.0 / getBpm());
+    const double maxScroll  = juce::jmax (0.0, maxSongSec - getViewLengthSec());
+    scrollSec = juce::jlimit (0.0, maxScroll, sec);
     repaint();
 }
 
@@ -62,13 +101,13 @@ double TimelineView::getViewLengthSec() const
 
 float TimelineView::timeToX (double seconds, float areaX, float areaW) const
 {
-    return areaX + static_cast<float> (seconds / juce::jmax (1.0, getViewLengthSec())) * areaW;
+    return areaX + static_cast<float> ((seconds - scrollSec) / juce::jmax (1.0, getViewLengthSec())) * areaW;
 }
 
 double TimelineView::xToTime (float x, float areaX, float areaW) const
 {
-    const double ratio = juce::jlimit (0.0, 1.0, static_cast<double> ((x - areaX) / juce::jmax (10.0f, areaW)));
-    return ratio * getViewLengthSec();
+    const double ratio = static_cast<double> ((x - areaX) / juce::jmax (10.0f, areaW));
+    return juce::jmax (0.0, scrollSec + ratio * getViewLengthSec());
 }
 
 te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, bool& onRightEdge) const
@@ -84,19 +123,19 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, bo
         return nullptr;
 
     auto tracks = te::getAudioTracks (edit);
-    const int ti = static_cast<int> ((pos.y - topY) / kTrackH);
+    const int ti = static_cast<int> ((pos.y - topY) / trackHeight);
     if (ti < 0 || ti >= tracks.size())
         return nullptr;
 
     auto* track = tracks[ti];
-    const float y = topY + static_cast<float> (ti) * kTrackH;
+    const float y = topY + static_cast<float> (ti) * trackHeight;
 
     for (int ci = track->getClips().size(); --ci >= 0;)
     {
         auto* clip = track->getClips().getUnchecked (ci);
         const float rx  = timeToX (clip->getPosition().getStart().inSeconds(), gridX, gridW);
         const float rx2 = timeToX (clip->getPosition().getEnd().inSeconds(), gridX, gridW);
-        juce::Rectangle<float> r (rx, y + 6.0f, juce::jmax (12.0f, rx2 - rx), kTrackH - 12.0f);
+        juce::Rectangle<float> r (rx, y + 6.0f, juce::jmax (12.0f, rx2 - rx), trackHeight - 12.0f);
         if (r.expanded (2.0f, 0.0f).contains (pos))
         {
             outTrackIdx = ti;
@@ -129,7 +168,6 @@ void TimelineView::paint (juce::Graphics& g)
     auto tracks = te::getAudioTracks (edit);
     const double bpm = getBpm();
     const double secPerBeat = 60.0 / bpm;
-    const int totalBeats = static_cast<int> (std::ceil (getViewLengthSec() / secPerBeat));
 
     // Cycle bar + Ruler backgrounds
     g.setColour (TabLogicTheme::kPanelDark);
@@ -164,10 +202,13 @@ void TimelineView::paint (juce::Graphics& g)
     }
 
     // Crisp white grid lines + bar numbers
-    for (int b = 0; b <= totalBeats; ++b)
+    const int firstBeat = juce::jmax (0, static_cast<int> (std::floor (scrollSec / secPerBeat)));
+    const int lastBeat  = static_cast<int> (std::ceil ((scrollSec + getViewLengthSec()) / secPerBeat));
+    for (int b = firstBeat; b <= lastBeat; ++b)
     {
         const double sec = b * secPerBeat;
         const float x = timeToX (sec, gridX, gridW);
+        if (x < gridX - 2.0f || x > bounds.getWidth() + 2.0f) continue;
         const bool isBar = (b % 4 == 0);
 
         g.setColour (isBar ? TabLogicTheme::kGridBar : TabLogicTheme::kGridSub);
@@ -189,7 +230,7 @@ void TimelineView::paint (juce::Graphics& g)
     for (int i = 0; i < tracks.size(); ++i)
     {
         auto* track = tracks[i];
-        const float y = tracksY + static_cast<float> (i) * kTrackH;
+        const float y = tracksY + static_cast<float> (i) * trackHeight;
         const auto tCol = TabLogicTheme::trackColour (i);
         const bool isSel = (i == selectedTrackIdx);
 
@@ -197,16 +238,16 @@ void TimelineView::paint (juce::Graphics& g)
         if (isSel)
         {
             g.setColour (TabLogicTheme::kMenuActive.withAlpha (0.14f));
-            g.fillRect (gridX, y, gridW, kTrackH - 1.0f);
+            g.fillRect (gridX, y, gridW, trackHeight - 1.0f);
         }
 
         // Track header background
         g.setColour (isSel ? TabLogicTheme::kHeaderBg.brighter (0.08f) : TabLogicTheme::kPanelBg);
-        g.fillRect (0.0f, y, kHeaderW - 1.0f, kTrackH - 1.0f);
+        g.fillRect (0.0f, y, kHeaderW - 1.0f, trackHeight - 1.0f);
 
         // Colour accent bar on left edge
         g.setColour (isSel ? TabLogicTheme::kAmberTape : tCol);
-        g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, kTrackH - 1.0f);
+        g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, trackHeight - 1.0f);
 
         // Track number & Name
         g.setColour (TabLogicTheme::kCreamText);
@@ -271,15 +312,18 @@ void TimelineView::paint (juce::Graphics& g)
 
         // Horizontal separator
         g.setColour (TabLogicTheme::kGridSub);
-        g.drawHorizontalLine (static_cast<int> (y + kTrackH - 1.0f), 0.0f, bounds.getWidth());
+        g.drawHorizontalLine (static_cast<int> (y + trackHeight - 1.0f), 0.0f, bounds.getWidth());
 
-        // Regions (clips) with Logic Pro header strip & MIDI note preview
+        // Regions (clips) with Logic Pro header strip & MIDI note preview (clipped to grid!)
+        juce::Graphics::ScopedSaveState clipSs (g);
+        g.reduceClipRegion (static_cast<int> (gridX), static_cast<int> (y),
+                            static_cast<int> (gridW + 4.0f), static_cast<int> (trackHeight));
         for (auto* clip : track->getClips())
         {
             const float rx  = timeToX (clip->getPosition().getStart().inSeconds(), gridX, gridW);
             const float rx2 = timeToX (clip->getPosition().getEnd().inSeconds(), gridX, gridW);
             const float rw  = juce::jmax (14.0f, rx2 - rx);
-            juce::Rectangle<float> r (rx, y + 5.0f, rw, kTrackH - 10.0f);
+            juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
             const bool isDragged = (clip == draggedClip);
 
             // Region body
@@ -353,11 +397,14 @@ void TimelineView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kToolBarH)).reduced (8, 4);
     addTrackBtn.setBounds (bar.removeFromLeft (76));
-    zoomInBtn.setBounds (bar.removeFromRight (26));
-    bar.removeFromRight (3);
-    zoomOutBtn.setBounds (bar.removeFromRight (26));
+
+    vZoomSlider.setBounds (bar.removeFromRight (72));
+    vZoomLabel.setBounds (bar.removeFromRight (16));
+    bar.removeFromRight (8);
+    hZoomSlider.setBounds (bar.removeFromRight (88));
+    hZoomLabel.setBounds (bar.removeFromRight (16));
     bar.removeFromRight (6);
-    zoomLabel.setBounds (bar.removeFromRight (68));
+    zoomLabel.setBounds (bar.removeFromRight (56));
 }
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)
@@ -408,14 +455,14 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     if (e.position.x < gridX && e.position.y >= tracksY)
     {
         auto tracks = te::getAudioTracks (edit);
-        const int ti = static_cast<int> ((e.position.y - tracksY) / kTrackH);
+        const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
         if (ti >= 0 && ti < tracks.size())
         {
             setSelectedTrackIndex (ti);
             if (onTrackSelected) onTrackSelected (ti);
 
             auto* track = tracks[ti];
-            const float localY = e.position.y - (tracksY + static_cast<float> (ti) * kTrackH);
+            const float localY = e.position.y - (tracksY + static_cast<float> (ti) * trackHeight);
             if (localY >= 38.0f && localY <= 64.0f)
             {
                 if (e.position.x >= 10.0f && e.position.x <= 32.0f)
@@ -480,7 +527,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
         auto tracks = te::getAudioTracks (edit);
-        const int ti = static_cast<int> ((e.position.y - tracksY) / kTrackH);
+        const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
         if (ti >= 0 && ti < tracks.size())
         {
             setSelectedTrackIndex (ti);
@@ -572,4 +619,19 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
         if (onOpenClipInEditor)
             onOpenClipInEditor (hitTrack);
     }
+}
+
+void TimelineView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (e.mods.isCommandDown() || e.mods.isAltDown())
+    {
+        if (e.mods.isShiftDown())
+            setTrackHeight (trackHeight * (1.0f + wheel.deltaY * 0.5f));
+        else
+            setVisibleBars (visibleBars * (1.0 - static_cast<double> (wheel.deltaY) * 0.5));
+        return;
+    }
+
+    if (std::abs (wheel.deltaX) > 0.001f)
+        setScrollSeconds (scrollSec - static_cast<double> (wheel.deltaX) * (getViewLengthSec() * 0.35));
 }

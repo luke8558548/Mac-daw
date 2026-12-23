@@ -411,6 +411,59 @@ namespace TabLogicSelfTest
                  "All Logic Pro panes, Inspector, Cycle, Click, and responsive layouts verified");
 
         mainComp.reset();
+
+        // Dedicated PianoRoll Editor verification: H/V zoom, Catch Playhead, Time Quantize, Scale Quantize, Transpose
+        auto testRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("TabLogicDAW_PRTest_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
+        testRoot.createDirectory();
+        {
+            te::Engine eng { "TabLogicDAW_PRTest", std::make_unique<TabLogicUIBehaviour>(), nullptr };
+            auto edit = te::createEmptyEdit (eng, testRoot.getChildFile ("pr.tracktionedit"));
+            SampleProject::populate (*edit);
+
+            PianoRollView pr (*edit);
+            pr.setBounds (0, 0, 1100, 420);
+            pr.resized();
+
+            pr.setHorizontalZoom (120.0);
+            pr.setVerticalZoom (20.0f);
+            pr.setCatchEnabled (false);
+            pr.setCatchEnabled (true);
+            r.check (std::abs (pr.getPixelsPerBeat() - 120.0) < 0.01
+                     && std::abs (pr.getRowHeight() - 20.0f) < 0.01f
+                     && pr.isCatchEnabled(),
+                     "PianoRoll H/V zoom sliders and Catch Playhead state verified");
+
+            auto* track = te::getAudioTracks (*edit).getFirst();
+            te::MidiClip* mc = nullptr;
+            for (auto* c : track->getClips())
+                if (auto* m = dynamic_cast<te::MidiClip*> (c)) { mc = m; break; }
+
+            if (mc != nullptr)
+            {
+                // Add an off-grid out-of-scale C#4 (MIDI 61) at beat 1.07
+                auto* oddNote = mc->getSequence().addNote (61, te::BeatPosition::fromBeats (1.07),
+                                                           te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+                pr.applyTimeQuantize();
+                const double quantizedBeat = oddNote->getStartBeat().inBeats();
+                r.check (std::abs (quantizedBeat - 1.0) < 0.01,
+                         "PianoRoll Time Quantize snaps off-grid note (1.07 -> 1.00)",
+                         "got " + juce::String (quantizedBeat, 3));
+
+                pr.applyScaleQuantize(); // default scale is G Major -> C#4 (61) snaps to D4 (62) or C4 (60)
+                const int snappedPitch = oddNote->getNoteNumber();
+                r.check (snappedPitch == 62 || snappedPitch == 60,
+                         "PianoRoll Scale Quantize snaps C#4 into G Major",
+                         "got MIDI " + juce::String (snappedPitch));
+
+                pr.transposeSelection (12);
+                r.check (oddNote->getNoteNumber() == snappedPitch + 12,
+                         "PianoRoll Octave Transpose (+12) verified",
+                         "got MIDI " + juce::String (oddNote->getNoteNumber()));
+            }
+            edit.reset();
+        }
+        testRoot.deleteRecursively();
     }
 
     inline int runAll()
