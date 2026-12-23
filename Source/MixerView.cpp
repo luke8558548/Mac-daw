@@ -364,8 +364,8 @@ void MixerView::Strip::resized()
     instSlot.setVisible (! isAuxBus);
     if (! isAuxBus)
     {
-        instSlot.setBounds (a.removeFromTop (17));
-        a.removeFromTop (2);
+        instSlot.setBounds (a.removeFromTop (20));
+        a.removeFromTop (3);
     }
 
     // Dynamic Audio FX expansion: only show filled FX + 1 empty "+ FX" slot!

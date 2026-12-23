@@ -50,17 +50,83 @@ namespace TabLogicPluginSlots
         void paint (juce::Graphics& g) override
         {
             auto b = getLocalBounds().toFloat().reduced (0.5f);
+            const bool isInst = (kind == SlotKind::Instrument);
+            const juce::Colour instAccent (0xffb56ef5); // Luminous orchid-violet for flagship Instrument slot!
+
+            if (isInst)
+            {
+                juce::Colour topCol = isBypassed ? TabLogicTheme::kPanelDark.brighter (0.06f)
+                                    : (hasPlugin ? juce::Colour (0xff6b3fa8) : juce::Colour (0xff412a66));
+                juce::Colour botCol = isBypassed ? TabLogicTheme::kPanelDark
+                                    : (hasPlugin ? juce::Colour (0xff432470) : juce::Colour (0xff2b1c45));
+                if (isHovered)
+                {
+                    topCol = topCol.brighter (0.14f);
+                    botCol = botCol.brighter (0.10f);
+                }
+
+                juce::ColourGradient ig (topCol, b.getX(), b.getY(), botCol, b.getX(), b.getBottom(), false);
+                g.setGradientFill (ig);
+                g.fillRoundedRectangle (b, 4.5f);
+
+                // Crisp top specular sheen
+                g.setColour (juce::Colours::white.withAlpha (hasPlugin ? 0.22f : 0.12f));
+                g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 4.0f, b.getRight() - 4.0f);
+
+                // Vibrant left accent rail
+                g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.35f) : instAccent);
+                g.fillRoundedRectangle (b.getX() + 1.0f, b.getY() + 2.0f, 3.0f, b.getHeight() - 4.0f, 1.5f);
+
+                auto textArea = getLocalBounds().reduced (6, 0);
+                textArea.removeFromLeft (3);
+
+                if (hasPlugin)
+                {
+                    // Power LED dot (click to bypass)
+                    g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.30f)
+                                            : TabLogicTheme::kAmberTape);
+                    g.fillEllipse (b.getX() + 7.5f, b.getCentreY() - 2.75f, 5.5f, 5.5f);
+                    textArea.removeFromLeft (9);
+                }
+
+                // Crisp mini piano-key glyph so Instrument stands out immediately from Audio FX!
+                {
+                    const float kx = static_cast<float> (textArea.getX());
+                    const float ky = b.getCentreY() - 4.5f;
+                    juce::Rectangle<float> kr (kx, ky, 11.0f, 9.0f);
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (isBypassed ? 0.45f : 0.92f));
+                    g.fillRoundedRectangle (kr, 1.5f);
+                    g.setColour (TabLogicTheme::kForestBg);
+                    g.fillRect (kx + 2.6f, ky, 1.8f, 5.2f);
+                    g.fillRect (kx + 6.4f, ky, 1.8f, 5.2f);
+                    textArea.removeFromLeft (15);
+                }
+
+                auto arrowArea = textArea.removeFromRight (14);
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.96f : 0.65f));
+                g.setFont (TabLogicTheme::uiFont (8.2f, true));
+                g.drawText (isHovered && hasPlugin ? "<>" : "v", arrowArea, juce::Justification::centred);
+
+                g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.55f)
+                                        : TabLogicTheme::kCreamText);
+                g.setFont (TabLogicTheme::uiFont (hasPlugin ? 10.2f : 9.4f, true));
+                g.drawText (labelText, textArea, juce::Justification::centredLeft, true);
+
+                g.setColour (isBypassed ? TabLogicTheme::kWalnutEdge
+                                        : instAccent.withAlpha (hasPlugin ? 0.85f : 0.58f));
+                g.drawRoundedRectangle (b, 4.5f, hasPlugin ? 1.25f : 1.0f);
+                return;
+            }
+
             juce::Colour bg;
             if (! hasPlugin)
-                bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceTop.withAlpha (0.78f)
-                   : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.withAlpha (0.20f)
-                                                    : TabLogicTheme::kPanelDark;
+                bg = (kind == SlotKind::MidiFx) ? TabLogicTheme::kForestAccent.withAlpha (0.20f)
+                                                : TabLogicTheme::kPanelDark;
             else if (isBypassed)
                 bg = TabLogicTheme::kPanelDark.brighter (0.04f);
             else
-                bg = (kind == SlotKind::Instrument) ? TabLogicTheme::kPlaySurfaceBdr.darker (0.20f)
-                   : (kind == SlotKind::MidiFx)     ? TabLogicTheme::kForestAccent.darker (0.08f)
-                                                    : TabLogicTheme::kMenuActive;
+                bg = (kind == SlotKind::MidiFx) ? TabLogicTheme::kForestAccent.darker (0.08f)
+                                                : TabLogicTheme::kMenuActive;
 
             if (isHovered)
                 bg = bg.brighter (0.10f);

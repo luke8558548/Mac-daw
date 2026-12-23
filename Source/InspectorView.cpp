@@ -764,8 +764,9 @@ void InspectorView::resized()
         a.removeFromTop (4);
         midiFxSlot.setBounds (a.removeFromTop (18));
     }
-    a.removeFromTop (4);
-    instSlot.setBounds (a.removeFromTop (20));
+    a.removeFromTop (5);
+    instSlot.setBounds (a.removeFromTop (24));
+    a.removeFromTop (2);
 
     // Logic Pro Dynamic FX Expansion: only show filled FX + 1 empty slot so Faders stay HUGE!
     for (int s = 0; s < 3; ++s)
