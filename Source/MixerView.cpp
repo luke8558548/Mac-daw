@@ -394,9 +394,9 @@ void MixerView::Strip::resized()
         a.removeFromTop (3);
     }
 
-    // Compact 20px inline Logic Pro Pan Wheel sitting right ABOVE the Volume Fader!
-    panWheel.setBounds (a.removeFromTop (20));
-    a.removeFromTop (3);
+    // Centered Logic Pro Pan Knob sitting right ABOVE the Volume Fader!
+    panWheel.setBounds (a.removeFromTop (34));
+    a.removeFromTop (2);
 
     // Bottom M / S / R / I + dB Readout
     auto btnRow = a.removeFromBottom (20);

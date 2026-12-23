@@ -755,22 +755,12 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds();
-        const int sz = juce::jmin (20, b.getHeight());
-        auto wb = b.removeFromRight (sz).withSizeKeepingCentre (sz, sz).toFloat().reduced (1.0f);
-        b.removeFromRight (3);
+        const int labelH = 11;
+        auto labelArea = b.removeFromBottom (labelH);
+        const int dialSz = juce::jlimit (16, 24, juce::jmin (b.getWidth() - 16, b.getHeight()));
+        auto wb = b.withSizeKeepingCentre (dialSz, dialSz).toFloat().reduced (0.8f);
 
-        // Label ("PAN  C" / "PAN L38" / "PAN R24")
-        juce::String txt = "PAN  C";
-        if (std::abs (pan) >= 0.03f)
-        {
-            const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (pan) * 100.0f));
-            txt = pan < 0.0f ? ("PAN L" + juce::String (pct)) : ("PAN R" + juce::String (pct));
-        }
-        g.setColour (dragging ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberCenter);
-        g.setFont (TabLogicTheme::lcdFont (8.8f));
-        g.drawText (txt, b, juce::Justification::centredLeft, true);
-
-        // Logic Pro center-detent Pan Wheel
+        // Centered Logic Pro center-detent Pan Knob directly above the Volume Fader
         const float r = juce::jmin (wb.getWidth(), wb.getHeight()) * 0.5f;
         const float cx = wb.getCentreX();
         const float cy = wb.getCentreY();
@@ -778,28 +768,62 @@ public:
         constexpr float maxSweep  = juce::MathConstants<float>::pi * 0.72f;
         const float curAng = centerAng + pan * maxSweep;
 
-        g.setColour (hovered || dragging ? TabLogicTheme::kHeaderBg.brighter (0.14f)
-                                         : TabLogicTheme::kForestBg.darker (0.25f));
+        // Subtle L / R flanking cues beside the centered dial
+        if (b.getWidth() >= dialSz + 24)
+        {
+            g.setFont (TabLogicTheme::lcdFont (7.2f));
+            g.setColour (pan < -0.03f ? TabLogicTheme::kForestAccent.brighter (0.35f)
+                                      : TabLogicTheme::kMutedCream.withAlpha (0.42f));
+            g.drawText ("L", static_cast<int> (wb.getX()) - 13, static_cast<int> (cy - 5.0f), 10, 10,
+                        juce::Justification::centredRight);
+            g.setColour (pan > 0.03f ? TabLogicTheme::kForestAccent.brighter (0.35f)
+                                     : TabLogicTheme::kMutedCream.withAlpha (0.42f));
+            g.drawText ("R", static_cast<int> (wb.getRight()) + 3, static_cast<int> (cy - 5.0f), 10, 10,
+                        juce::Justification::centredLeft);
+        }
+
+        // Recessed dark collar + 3D machined cap
+        juce::ColourGradient capGrad (hovered || dragging ? TabLogicTheme::kHeaderBg.brighter (0.22f)
+                                                          : TabLogicTheme::kHeaderBg.brighter (0.08f),
+                                      cx, cy - r,
+                                      TabLogicTheme::kForestBg.darker (0.35f),
+                                      cx, cy + r, false);
+        g.setGradientFill (capGrad);
         g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
 
+        // 12 o'clock center detent pip
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.65f));
+        g.fillEllipse (cx - 1.0f, cy - r - 0.8f, 2.0f, 2.0f);
+
         juce::Path bgArc;
-        bgArc.addCentredArc (cx, cy, r - 1.2f, r - 1.2f, 0.0f, centerAng - maxSweep, centerAng + maxSweep, true);
+        bgArc.addCentredArc (cx, cy, r - 1.3f, r - 1.3f, 0.0f, centerAng - maxSweep, centerAng + maxSweep, true);
         g.setColour (TabLogicTheme::kWalnutEdge);
-        g.strokePath (bgArc, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (bgArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         if (std::abs (pan) >= 0.02f)
         {
             juce::Path valArc;
-            valArc.addCentredArc (cx, cy, r - 1.2f, r - 1.2f, 0.0f,
+            valArc.addCentredArc (cx, cy, r - 1.3f, r - 1.3f, 0.0f,
                                   juce::jmin (centerAng, curAng), juce::jmax (centerAng, curAng), true);
-            g.setColour (TabLogicTheme::kForestAccent.brighter (0.25f));
-            g.strokePath (valArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (TabLogicTheme::kForestAccent.brighter (0.28f));
+            g.strokePath (valArc, juce::PathStrokeType (2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        const float px = cx + std::sin (curAng) * (r - 2.2f);
-        const float py = cy - std::cos (curAng) * (r - 2.2f);
+        const float px = cx + std::sin (curAng) * (r - 2.4f);
+        const float py = cy - std::cos (curAng) * (r - 2.4f);
         g.setColour (TabLogicTheme::kCreamText);
-        g.drawLine (cx, cy, px, py, 1.5f);
+        g.drawLine (cx, cy, px, py, 1.6f);
+
+        // Centered readout directly beneath the Pan Knob ("PAN C" / "L 38" / "R 24")
+        juce::String txt = "PAN C";
+        if (std::abs (pan) >= 0.03f)
+        {
+            const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (pan) * 100.0f));
+            txt = pan < 0.0f ? ("PAN L" + juce::String (pct)) : ("PAN R" + juce::String (pct));
+        }
+        g.setColour (dragging ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberCenter);
+        g.setFont (TabLogicTheme::lcdFont (7.8f));
+        g.drawText (txt, labelArea, juce::Justification::centred, true);
     }
 
     void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }

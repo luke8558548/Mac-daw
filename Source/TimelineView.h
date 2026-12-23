@@ -124,7 +124,7 @@ private:
     int findMarkerAt (juce::Point<float> pos, float gridX, float gridW, MarkerHitZone* outZone = nullptr) const;
     juce::Rectangle<float> getHeaderPanKnobBounds (float rowY) const noexcept
     {
-        return { 142.0f, rowY + 20.0f, 18.0f, 18.0f };
+        return { 166.0f, rowY + 7.0f, 28.0f, 28.0f };
     }
     void beginRenameMarker (int markerIdx);
     void commitMarkerRename (bool applyChange);

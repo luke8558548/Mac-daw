@@ -2165,7 +2165,7 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kCreamText);
         g.setFont (TabLogicTheme::uiFont (12.0f, true));
         g.drawText (juce::String (i + 1) + "  " + track->getName(), 30, static_cast<int> (y) + 5,
-                    static_cast<int> (kHeaderW) - 38, 18, juce::Justification::centredLeft, true);
+                    132, 18, juce::Justification::centredLeft, true);
 
         juce::String instLabel = isAudioTrack ? "Audio Track" : "Software Inst";
         for (auto* p : track->pluginList)
@@ -2179,9 +2179,9 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kMutedCream);
         g.setFont (TabLogicTheme::uiFont (9.8f, false));
         g.drawText (instLabel, 30, static_cast<int> (y) + 23,
-                    108, 14, juce::Justification::centredLeft, true);
+                    132, 14, juce::Justification::centredLeft, true);
 
-        // Circular Pan Knob + LCD Readout right ABOVE the Volume Slider on the Grid Track Header!
+        // Larger 28x28 Studio Pan Knob + Stacked Readout right ABOVE the Volume Slider on the Grid Track Header!
         {
             float panVal = 0.0f;
             if (auto* vp = track->getVolumePlugin())
@@ -2196,39 +2196,53 @@ void TimelineView::paint (juce::Graphics& g)
             const float curAng = centerAng + panVal * maxSweep;
             const bool panActive = (dragMode == DragMode::HeaderPan && draggedTrackIdx == i);
 
-            g.setColour (panActive ? TabLogicTheme::kHeaderBg.brighter (0.20f) : TabLogicTheme::kForestBg.darker (0.28f));
+            // Recessed 3D machined cap gradient
+            juce::ColourGradient capGrad (panActive ? TabLogicTheme::kHeaderBg.brighter (0.28f)
+                                                    : TabLogicTheme::kHeaderBg.brighter (0.10f),
+                                          pcx, pcy - pr,
+                                          TabLogicTheme::kForestBg.darker (0.38f),
+                                          pcx, pcy + pr, false);
+            g.setGradientFill (capGrad);
             g.fillEllipse (pcx - pr, pcy - pr, pr * 2.0f, pr * 2.0f);
 
+            // 12 o'clock center detent pip
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.72f));
+            g.fillEllipse (pcx - 1.1f, pcy - pr - 0.8f, 2.2f, 2.2f);
+
             juce::Path bgArc;
-            bgArc.addCentredArc (pcx, pcy, pr - 1.1f, pr - 1.1f, 0.0f, centerAng - maxSweep, centerAng + maxSweep, true);
+            bgArc.addCentredArc (pcx, pcy, pr - 1.5f, pr - 1.5f, 0.0f, centerAng - maxSweep, centerAng + maxSweep, true);
             g.setColour (TabLogicTheme::kWalnutEdge);
-            g.strokePath (bgArc, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (bgArc, juce::PathStrokeType (2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
             if (std::abs (panVal) >= 0.02f)
             {
                 juce::Path valArc;
-                valArc.addCentredArc (pcx, pcy, pr - 1.1f, pr - 1.1f, 0.0f,
+                valArc.addCentredArc (pcx, pcy, pr - 1.5f, pr - 1.5f, 0.0f,
                                       juce::jmin (centerAng, curAng), juce::jmax (centerAng, curAng), true);
-                g.setColour (TabLogicTheme::kForestAccent.brighter (0.25f));
-                g.strokePath (valArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (TabLogicTheme::kForestAccent.brighter (0.28f));
+                g.strokePath (valArc, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             }
 
-            const float npx = pcx + std::sin (curAng) * (pr - 2.0f);
-            const float npy = pcy - std::cos (curAng) * (pr - 2.0f);
+            const float npx = pcx + std::sin (curAng) * (pr - 2.8f);
+            const float npy = pcy - std::cos (curAng) * (pr - 2.8f);
             g.setColour (TabLogicTheme::kCreamText);
-            g.drawLine (pcx, pcy, npx, npy, 1.4f);
+            g.drawLine (pcx, pcy, npx, npy, 1.8f);
 
-            juce::String panTxt = "PAN  C";
+            // Stacked PAN label + crisp C / L42 / R35 LCD readout beside the knob
+            juce::String panValTxt = "C";
             if (std::abs (panVal) >= 0.03f)
             {
                 const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (panVal) * 100.0f));
-                panTxt = panVal < 0.0f ? ("PAN L" + juce::String (pct)) : ("PAN R" + juce::String (pct));
+                panValTxt = panVal < 0.0f ? ("L" + juce::String (pct)) : ("R" + juce::String (pct));
             }
+            const int txtX = static_cast<int> (pb.getRight()) + 4;
+            const int txtW = juce::jmax (24, static_cast<int> (kHeaderW - pb.getRight()) - 10);
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.62f));
+            g.setFont (TabLogicTheme::lcdFont (7.6f));
+            g.drawText ("PAN", txtX, static_cast<int> (pb.getY()) + 1, txtW, 11, juce::Justification::centredRight);
             g.setColour (panActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberCenter);
-            g.setFont (TabLogicTheme::lcdFont (8.6f));
-            g.drawText (panTxt, static_cast<int> (pb.getRight()) + 4, static_cast<int> (pb.getY()),
-                        static_cast<int> (kHeaderW - pb.getRight()) - 10, static_cast<int> (pb.getHeight()),
-                        juce::Justification::centredRight);
+            g.setFont (TabLogicTheme::lcdFont (9.4f));
+            g.drawText (panValTxt, txtX, static_cast<int> (pb.getY()) + 12, txtW, 14, juce::Justification::centredRight);
         }
 
         // Mini M / S / R buttons + horizontal volume bar
@@ -3185,7 +3199,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
 
             // Grid Track Header Pan Knob drag (right above Volume slider!)
             if (getHeaderPanKnobBounds (rowY).expanded (4.0f, 3.0f).contains (e.position)
-                || (localY >= 20.0f && localY < 39.0f && e.position.x >= 140.0f))
+                || (localY >= 4.0f && localY < 38.0f && e.position.x >= 164.0f))
             {
                 dragMode = DragMode::HeaderPan;
                 draggedTrackIdx = ti;
@@ -3975,7 +3989,8 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
             if (localY >= trackHeight)
                 return;
             // Pan Knob double-click -> snap cleanly to Center (0.0)!
-            if (localY >= 20.0f && localY < 39.0f && e.position.x >= 138.0f)
+            if (getHeaderPanKnobBounds (getTrackRowY (ti, tracks)).expanded (4.0f, 3.0f).contains (e.position)
+                || (localY >= 4.0f && localY < 38.0f && e.position.x >= 164.0f))
             {
                 if (auto* vp = tracks[ti]->getVolumePlugin())
                     vp->setPan (0.0f);
