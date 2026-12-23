@@ -1617,9 +1617,20 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
             repaint();
             return;
         }
-        if (e.mods.isPopupMenu() && activeTool == EditorTool::ContextMenu)
+        // Right-clicking a note opens the Logic Pro Note Context Menu (including Transpose!)
+        // unless the user explicitly assigned an action tool (Eraser/Scissors/Velocity/Brush) to secondary.
+        if (e.mods.isPopupMenu()
+            && (activeTool == EditorTool::ContextMenu || activeTool == EditorTool::Pointer || activeTool == EditorTool::Pencil))
         {
-            // Fall through to context menu below!
+            if (selectedNotes.count (hit) == 0)
+            {
+                selectedNotes.clear();
+                selectedNotes.insert (hit);
+            }
+            selectedNote = hit;
+            updateSelectedNoteReadout();
+            repaint();
+            // Fall through to note context menu below!
         }
         else
         {
@@ -1647,19 +1658,42 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         }
     }
 
-    // 4. Empty grid right-click -> Logic Pro Piano Roll context menu!
+    // 4. Right-click on note or grid -> Logic Pro Piano Roll Context Menu (with Transpose!)
     if (e.mods.isPopupMenu())
     {
         juce::PopupMenu m;
-        m.addItem (1, "Select All Notes   Cmd+A");
+        if (hit != nullptr)
+        {
+            const int cnt = juce::jmax (1, static_cast<int> (selectedNotes.size()));
+            m.addSectionHeader (cnt > 1 ? (juce::String (cnt) + " Selected Notes")
+                                        : ("Note " + midiNoteToName (hit->getNoteNumber())));
+        }
+
+        // Dedicated Logic Pro Transpose submenu + direct Octave actions
+        juce::PopupMenu transpMenu;
+        transpMenu.addItem (6,  "Up +1 Octave (+12)   Cmd+Shift+Up");
+        transpMenu.addItem (7,  "Down -1 Octave (-12)   Cmd+Shift+Down");
+        transpMenu.addSeparator();
+        transpMenu.addItem (9,  "Up +1 Semitone   Opt+Up");
+        transpMenu.addItem (10, "Down -1 Semitone   Opt+Down");
+        transpMenu.addSeparator();
+        transpMenu.addItem (11, "Up +7 Semitones (Fifth)");
+        transpMenu.addItem (12, "Down -7 Semitones (Fifth)");
+        transpMenu.addItem (13, "Up +5 Semitones (Fourth)");
+        transpMenu.addItem (14, "Down -5 Semitones (Fourth)");
+        transpMenu.addSeparator();
+        transpMenu.addItem (3,  "Snap to Scale");
+
+        m.addSubMenu ("Transpose", transpMenu);
+        m.addItem (6, "Transpose +1 Octave   Cmd+Shift+Up");
+        m.addItem (7, "Transpose -1 Octave   Cmd+Shift+Down");
         m.addSeparator();
         m.addItem (2, "Quantize Timing   Q");
         m.addItem (3, "Snap to Scale");
         m.addItem (4, "Force Legato");
         m.addItem (5, "Humanize Velocity");
         m.addSeparator();
-        m.addItem (6, "Transpose Up Octave (+12)");
-        m.addItem (7, "Transpose Down Octave (-12)");
+        m.addItem (1, "Select All Notes   Cmd+A");
         if (! selectedNotes.empty() || selectedNote != nullptr)
         {
             m.addSeparator();
@@ -1672,13 +1706,19 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
             if (safeThis == nullptr) return;
             switch (id)
             {
-                case 1: safeThis->selectAllNotes(); break;
-                case 2: safeThis->applyTimeQuantize(); break;
-                case 3: safeThis->applyScaleQuantize(); break;
-                case 4: safeThis->applyForceLegato(); break;
-                case 5: safeThis->applyHumanizeVelocity(); break;
-                case 6: safeThis->transposeSelection (12); break;
-                case 7: safeThis->transposeSelection (-12); break;
+                case 1:  safeThis->selectAllNotes(); break;
+                case 2:  safeThis->applyTimeQuantize(); break;
+                case 3:  safeThis->applyScaleQuantize(); break;
+                case 4:  safeThis->applyForceLegato(); break;
+                case 5:  safeThis->applyHumanizeVelocity(); break;
+                case 6:  safeThis->transposeSelection (12); break;
+                case 7:  safeThis->transposeSelection (-12); break;
+                case 9:  safeThis->transposeSelection (1); break;
+                case 10: safeThis->transposeSelection (-1); break;
+                case 11: safeThis->transposeSelection (7); break;
+                case 12: safeThis->transposeSelection (-7); break;
+                case 13: safeThis->transposeSelection (5); break;
+                case 14: safeThis->transposeSelection (-5); break;
                 case 8:
                     if (auto* clip = safeThis->getOrCreateMidiClip())
                     {
