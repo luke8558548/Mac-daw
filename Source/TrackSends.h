@@ -1006,17 +1006,22 @@ public:
     {
         const int prevSlot = hoveredSlot;
         const bool prevOverKnob = hoveredOverKnob;
+        const bool prevOverMute = hoveredOverMute;
         hoveredSlot = slotAt (e.getPosition());
-        hoveredOverKnob = (hoveredSlot >= 0 && getKnobBounds (hoveredSlot).expanded (3).contains (e.getPosition()));
+        const bool assigned = (hoveredSlot >= 0 && state.slots[static_cast<size_t> (hoveredSlot)].busIndex >= 0);
+        hoveredOverMute = (assigned && getMuteDotHitBounds (hoveredSlot).contains (e.getPosition()));
+        hoveredOverKnob = (assigned && ! hoveredOverMute && getKnobBounds (hoveredSlot).expanded (3).contains (e.getPosition()));
 
-        if (hoveredSlot >= 0 && state.slots[static_cast<size_t> (hoveredSlot)].busIndex >= 0 && hoveredOverKnob)
+        if (hoveredOverMute)
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        else if (hoveredOverKnob)
             setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         else if (hoveredSlot >= 0)
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
         else
             setMouseCursor (juce::MouseCursor::NormalCursor);
 
-        if (hoveredSlot != prevSlot || hoveredOverKnob != prevOverKnob)
+        if (hoveredSlot != prevSlot || hoveredOverKnob != prevOverKnob || hoveredOverMute != prevOverMute)
             repaint();
     }
 
@@ -1025,6 +1030,7 @@ public:
     {
         hoveredSlot = -1;
         hoveredOverKnob = false;
+        hoveredOverMute = false;
         setMouseCursor (juce::MouseCursor::NormalCursor);
         repaint();
     }
@@ -1044,7 +1050,8 @@ public:
             return;
         }
 
-        if (assigned && e.mods.isAltDown())
+        // 1-Click instant Bus Send Mute/Unmute via top-left power LED dot (or Option+Click anywhere on slot!)
+        if (assigned && (e.mods.isAltDown() || getMuteDotHitBounds (idx).contains (e.getPosition())))
         {
             auto st = TrackSendsState::loadFromTrack (*boundTrack);
             auto& target = st.slots[static_cast<size_t> (idx)];
@@ -1127,6 +1134,17 @@ private:
         return topArea.withSizeKeepingCentre (sz, sz);
     }
 
+    juce::Rectangle<int> getMuteDotBounds (int idx) const
+    {
+        auto cell = getCellBounds (idx);
+        return { cell.getX() + 2, cell.getY() + 1, 9, 9 };
+    }
+
+    juce::Rectangle<int> getMuteDotHitBounds (int idx) const
+    {
+        return getMuteDotBounds (idx).expanded (3, 3);
+    }
+
     juce::Rectangle<int> getLabelBounds (int idx) const
     {
         return getCellBounds (idx).removeFromBottom (13).reduced (2, 0);
@@ -1200,6 +1218,24 @@ private:
             g.drawLine (cx, cy, px, py, 1.5f);
             g.setColour (sl.enabled ? busCol : TabLogicTheme::kMutedCream.withAlpha (0.4f));
             g.fillEllipse (cx - 1.5f, cy - 1.5f, 3.0f, 3.0f);
+
+            // 1-Click Mute / Power LED button in top-left corner of each assigned Bus knob!
+            auto md = getMuteDotBounds (idx).toFloat();
+            const bool muteHov = (isHov && hoveredOverMute);
+            if (sl.enabled)
+            {
+                g.setColour (busCol.withAlpha (muteHov ? 0.55f : 0.28f));
+                g.fillEllipse (md.expanded (1.5f));
+                g.setColour (muteHov ? TabLogicTheme::kCreamText : busCol);
+                g.fillEllipse (md.reduced (1.0f));
+            }
+            else
+            {
+                g.setColour (muteHov ? TabLogicTheme::kHeaderBg.brighter (0.18f) : TabLogicTheme::kPanelDark);
+                g.fillEllipse (md.reduced (0.6f));
+                g.setColour (muteHov ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.55f));
+                g.drawEllipse (md.reduced (0.8f), 1.0f);
+            }
         }
         else
         {
@@ -1227,9 +1263,13 @@ private:
             g.drawRoundedRectangle (lb, 3.0f, 0.75f);
 
             juce::String txt;
-            if (isDrag || (isHov && hoveredOverKnob))
+            if (! sl.enabled)
             {
-                txt = (sl.gainDb <= -59.5 || ! sl.enabled)
+                txt = (lb.getWidth() >= 44.0f) ? ("B" + juce::String (sl.busIndex + 1) + " OFF") : "OFF";
+            }
+            else if (isDrag || (isHov && hoveredOverKnob))
+            {
+                txt = (sl.gainDb <= -59.5)
                           ? "Off"
                           : ((sl.gainDb > 0.05 ? "+" : "") + juce::String (sl.gainDb, 1));
             }
@@ -1381,6 +1421,7 @@ private:
     int focusedBusIndex = -1;
     int hoveredSlot = -1;
     bool hoveredOverKnob = false;
+    bool hoveredOverMute = false;
     int draggingSlot = -1;
     int dragStartY = 0;
     double dragStartDb = -10.0;
