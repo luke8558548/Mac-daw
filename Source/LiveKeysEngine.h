@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "PluginSlotMenu.h"
+#include "LiveControllerRouter.h"
 
 #include <algorithm>
 #include <array>
@@ -273,10 +274,18 @@ public:
                 nm.setTimeStamp (m.getTimeStamp());
                 out.addMidiMessage (nm, m.getTimeStamp(), m.mpeSourceID);
             }
-            else if (m.isController() && (m.getControllerNumber() == 11 || m.getControllerNumber() == 7))
+            else if (m.isController())
             {
-                if (exprOn)
+                LiveHardwareCcBus::instance().pushIncomingCc (m.getControllerNumber(), m.getControllerValue());
+                if (m.getControllerNumber() == 11 || m.getControllerNumber() == 7)
+                {
+                    if (exprOn)
+                        out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                }
+                else
+                {
                     out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                }
             }
             else
             {
@@ -344,6 +353,14 @@ struct NordFxParams
     // 6. Stage Bus Compressor
     bool  compOn  = true;
     float compAmt = 0.30f; // 0..1
+
+    // Optional external VST3/AU plugin override per module (when true, built-in DSP for that slot yields to the real plugin!)
+    bool modExternal    = false;
+    bool driveExternal  = false;
+    bool eqExternal     = false;
+    bool delayExternal  = false;
+    bool reverbExternal = false;
+    bool compExternal   = false;
 };
 
 class LiveKeysNordFxPlugin : public te::Plugin
@@ -490,7 +507,7 @@ public:
             float r = (chR != chL) ? chR[i] : l;
 
             // 1. AMP / DRIVE + TONE
-            if (p.driveOn)
+            if (p.driveOn && ! p.driveExternal)
             {
                 const float g = 1.0f + p.driveAmt * (p.driveType == 2 ? 7.0f : 4.2f);
                 if (p.driveType == 0) // Warm Tube
@@ -525,7 +542,7 @@ public:
             }
 
             // 2. 3-BAND STAGE EQ
-            if (p.eqOn)
+            if (p.eqOn && ! p.eqExternal)
             {
                 l = eqHighL.processSingleSampleRaw (eqMidL.processSingleSampleRaw (eqLowL.processSingleSampleRaw (l)));
                 r = eqHighR.processSingleSampleRaw (eqMidR.processSingleSampleRaw (eqLowR.processSingleSampleRaw (r)));
@@ -541,7 +558,7 @@ public:
             {
                 chorusBufL[static_cast<size_t> (chorusWrite)] = l;
                 chorusBufR[static_cast<size_t> (chorusWrite)] = r;
-                if (p.modOn)
+                if (p.modOn && ! p.modExternal)
                 {
                     if (p.modType == 2) // Stereo Tremolo
                     {
@@ -592,15 +609,15 @@ public:
                 const int rIdxR = (delayWrite - delaySampsR + sz) % sz;
                 const float dl = delayBufL[static_cast<size_t> (rIdxL)];
                 const float dr = delayBufR[static_cast<size_t> (rIdxR)];
-                const float fb = p.delayOn ? juce::jlimit (0.0f, 0.84f, p.delayFdbk) : 0.0f;
+                const float fb = (p.delayOn && ! p.delayExternal) ? juce::jlimit (0.0f, 0.84f, p.delayFdbk) : 0.0f;
 
                 delayLpL += 0.28f * (dl - delayLpL);
                 delayLpR += 0.28f * (dr - delayLpR);
-                delayBufL[static_cast<size_t> (delayWrite)] = (p.delayOn ? l : 0.0f) + delayLpR * fb;
-                delayBufR[static_cast<size_t> (delayWrite)] = (p.delayOn ? r : 0.0f) + delayLpL * fb;
+                delayBufL[static_cast<size_t> (delayWrite)] = ((p.delayOn && ! p.delayExternal) ? l : 0.0f) + delayLpR * fb;
+                delayBufR[static_cast<size_t> (delayWrite)] = ((p.delayOn && ! p.delayExternal) ? r : 0.0f) + delayLpL * fb;
                 delayWrite = (delayWrite + 1) % sz;
 
-                if (p.delayOn && p.delayMix > 0.005f)
+                if (p.delayOn && ! p.delayExternal && p.delayMix > 0.005f)
                 {
                     l += dl * p.delayMix;
                     r += dr * p.delayMix;
@@ -608,7 +625,7 @@ public:
             }
 
             // 5. NORD STAGE REVERB (Room / Stage / Hall / Cathedral / SHIMMER!)
-            if (p.reverbOn && p.reverbMix > 0.005f && ! combL[0].empty())
+            if (p.reverbOn && ! p.reverbExternal && p.reverbMix > 0.005f && ! combL[0].empty())
             {
                 float inMono = (l + r) * 0.35f;
 
@@ -671,7 +688,7 @@ public:
             }
 
             // 6. STAGE BUS COMPRESSOR (smooth optical glue + auto-makeup)
-            if (p.compOn && p.compAmt > 0.01f)
+            if (p.compOn && ! p.compExternal && p.compAmt > 0.01f)
             {
                 const float peak = juce::jmax (std::abs (l), std::abs (r));
                 const float coef = (peak > compEnv) ? 0.012f : 0.0005f;

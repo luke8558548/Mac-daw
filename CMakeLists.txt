@@ -122,6 +122,7 @@ juce_add_gui_app(TabLogicLive
 
 target_sources(TabLogicLive PRIVATE
     Source/LiveAppMain.cpp
+    Source/LiveControllerRouter.h
     Source/LiveKeysEngine.h
     Source/LivePerformanceComponent.h
     Source/TabLogicLookAndFeel.h
