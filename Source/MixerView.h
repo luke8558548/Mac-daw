@@ -14,19 +14,13 @@
 namespace te = tracktion;
 
 /**
- * Logic Pro–style Console Mixer:
- *  - Horizontally scrollable channel strips with MacBook trackpad Pinch-to-Zoom (mouseMagnify)
- *    & Option/Cmd+Scroll strip width zooming (98..172 px) + smooth two-finger horizontal swipe!
- *  - Every Musical Channel Strip shows:
- *      - Colour bar + Track Name
- *      - Clickable 7-band Revamp EQ thumbnail
- *      - Green MIDI FX slot (Arpeggiator, Chord Trigger, Transposer, Velocity)
- *      - Purple Instrument slot + 3 Audio FX insert slots
- *      - Clear SENDS rows ("+ Send 1", "+ Send 2" -> Bus 1 Reverb, Bus 2 Delay, Bus 3 Chorus, Bus 4 Aux)
- *      - Explicitly labeled PAN knob (with live C / L / R readout)
- *      - Long Vertical Fader + Live Stereo LevelMeterBar + dB readout + M / S / R
- *  - Dedicated AUX BUSES section (Bus 1 Reverb, Bus 2 Delay, Bus 3 Chorus, Bus 4 Custom Aux)
- *  - Pinned Stereo Out Master Strip on the right.
+ * Logic Pro 11–style Console Mixer:
+ *  - MacBook trackpad Pinch-to-Zoom (mouseMagnify) & Option/Cmd+Scroll strip width zooming (102..176 px)
+ *  - Logic Pro Dynamic Slot Expansion (shows filled FX/Send slots + 1 empty "+" slot) so Volume Faders
+ *    ALWAYS stay tall, calibrated, and spacious (>= 135 px fader travel)!
+ *  - Compact 18x18 circular Ring-Arc Send Wheels + 20px inline center-detent Pan Wheels
+ *  - M / S / R / I (Input Monitor) + Peak-Hold/Clip Stereo Meters
+ *  - Dedicated AUX BUSES section + Pinned Stereo Out Master Strip with "+ Aux Bus".
  */
 class MixerView : public juce::Component
 {
@@ -37,6 +31,7 @@ public:
     void setSelectedTrackIndex (int idx);
     void setStripWidth (int px);
     int  getStripWidth() const noexcept { return stripWidthPx; }
+    int  getFirstStripFaderHeight() const noexcept { return strips.isEmpty() ? 0 : strips.getFirst()->fader.getHeight(); }
     void rebuildStrips();
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -54,6 +49,7 @@ private:
         te::Edit& edit;
         te::AudioTrack* track = nullptr;
         int trackIndex = 0;
+        int visibleFxSlots = 1;
         bool isSelected = false;
         bool isAuxBus = false;
         int auxBusIdx = -1;
@@ -66,18 +62,17 @@ private:
         TabLogicPluginSlots::SlotButton instSlot;
         std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
 
-        juce::Label sendsHeader { {}, "SENDS" };
         TabLogicSendSlotRow sendRow1;
         TabLogicSendSlotRow sendRow2;
 
-        juce::Label panLabel { {}, "PAN C" };
-        juce::Slider panKnob;
+        TabLogicPanWheel panWheel;
         juce::Slider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;
         juce::TextButton muteBtn { "M" };
         juce::TextButton soloBtn { "S" };
         juce::TextButton armBtn  { "R" };
+        juce::TextButton monBtn  { "I" };
 
         std::function<void (int)>                                 onSelect;
         std::function<void (int)>                                 onOpenEq;
@@ -88,7 +83,6 @@ private:
         Strip (te::Edit& e, te::AudioTrack& t, int index);
         ~Strip() override;
         void refreshPluginSlots();
-        void updatePanLabel (float pan);
         void paint (juce::Graphics& g) override;
         void resized() override;
         void mouseDown (const juce::MouseEvent& e) override;
@@ -131,7 +125,7 @@ private:
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
-    int stripWidthPx = 136; // Pinch-to-zoom 98 .. 176 px!
+    int stripWidthPx = 136; // Pinch-to-zoom 102 .. 176 px!
     juce::Viewport viewport;
     juce::Component stripContainer;
     juce::OwnedArray<Strip> strips;

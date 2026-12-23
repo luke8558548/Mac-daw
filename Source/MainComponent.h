@@ -190,7 +190,7 @@ private:
     int selectedTrackIdx = 0;
     bool showInspector = true;
     BottomPane activeBottomPane = BottomPane::PianoRoll;
-    float bottomDockRatio = 0.42f;
+    float bottomDockRatio = 0.46f;
     juce::File syncRootDir;
     juce::String currentSongName = "Sample_Session";
 

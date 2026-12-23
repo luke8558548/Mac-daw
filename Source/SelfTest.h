@@ -745,15 +745,27 @@ namespace TabLogicSelfTest
                      "Smart Controls binds 8 console macro knobs and updates live Revamp EQ",
                      "target=" + sc.getActiveTargetName() + ", lowShelf=" + juce::String (eqAfterSc.bands[1].gainDb, 1) + "dB");
 
-            // MixerView trackpad zoom (strip width) verification
+            // MixerView trackpad zoom (strip width) + generous Logic Pro Volume Fader height verification
             MixerView mv (*edit);
-            mv.setBounds (0, 0, 1200, 380);
+            mv.setBounds (0, 0, 1200, 340);
+            mv.resized();
+            const int faderH = mv.getFirstStripFaderHeight();
             mv.setStripWidth (108);
             const int narrowW = mv.getStripWidth();
             mv.setStripWidth (164);
-            r.check (narrowW == 108 && mv.getStripWidth() == 164,
-                     "MixerView trackpad pinch-zoom strip width verified",
-                     "narrow=" + juce::String (narrowW) + ", wide=" + juce::String (mv.getStripWidth()));
+            r.check (narrowW == 108 && mv.getStripWidth() == 164 && faderH >= 120,
+                     "MixerView trackpad pinch-zoom & tall Logic Pro fader verified",
+                     "narrow=" + juce::String (narrowW) + ", wide=" + juce::String (mv.getStripWidth())
+                     + ", faderH=" + juce::String (faderH) + "px");
+
+            // InspectorView Channel Strip Preset ("Warm Studio Piano") verification
+            InspectorView insp (*edit);
+            insp.setBounds (0, 0, 244, 760);
+            insp.applyChannelStripPreset (1);
+            const auto presetSends = TrackSendsState::loadFromTrack (*TrackSendsState::getMusicalTracks (*edit).getFirst());
+            r.check (presetSends.slots[0].busIndex == 0 && presetSends.slots[0].enabled,
+                     "Inspector Channel Strip Setting preset activates EQ + Bus 1 Reverb Send",
+                     "bus=" + presetSends.slots[0].busName + ", gain=" + juce::String (presetSends.slots[0].gainDb, 1) + "dB");
 
             PianoRollView pr (*edit);
             pr.setBounds (0, 0, 1100, 420);

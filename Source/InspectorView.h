@@ -14,12 +14,13 @@
 namespace te = tracktion;
 
 /**
- * Logic Pro–style Left Track Inspector featuring:
- *  - Track title + clickable 7-band Revamp EQ curve thumbnail
- *  - Green MIDI FX slot (Arpeggiator, Chord Trigger, Transposer, Velocity)
- *  - Purple Instrument slot + 3 Audio FX insert slots
- *  - Clear Logic Pro SENDS section ("+ Send 1", "+ Send 2" -> Bus 1 Reverb, Bus 2 Delay, Bus 3 Chorus, Bus 4 Aux)
- *  - Explicitly labeled PAN knob (with live C / L / R readout) + Dual Channel Strips (Track + Stereo Out).
+ * Logic Pro 11–style Left Track Inspector featuring:
+ *  - Track title + Channel Strip Setting preset menu (Warm Piano, Punchy Vocal, Wide Synth, Reset)
+ *  - Live clickable 7-band Revamp EQ curve thumbnail
+ *  - Green MIDI FX slot + Purple Instrument slot + Dynamic Audio FX slots (filled + 1 empty)
+ *  - Dynamic Sends with compact circular Logic Pro Ring-Arc Send Wheels
+ *  - Compact inline Logic Pro Pan Wheel + M / S / R / I (Input Monitor)
+ *  - Tall, spacious dual Channel Strip Faders (Selected Track + Stereo Out) with Peak-Hold/Clip meters!
  */
 class InspectorView : public juce::Component,
                       private juce::Timer
@@ -30,6 +31,7 @@ public:
 
     void setSelectedTrackIndex (int idx);
     void refreshFromEdit();
+    void applyChannelStripPreset (int presetId);
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -42,36 +44,37 @@ public:
 
 private:
     void timerCallback() override;
-    void updatePanLabel (float pan);
+    void openSettingPresetMenu();
     te::AudioTrack* getSelectedTrack() const;
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
+    int visibleFxSlots = 1;
     bool isSyncingControls = false;
 
     juce::Label headerTitle;
+    juce::TextButton settingBtn { "Setting" };
     juce::Rectangle<int> eqThumbBounds;
 
-    // Logic Pro MIDI FX + Instrument + 3 Audio FX insert slots
+    // Logic Pro MIDI FX + Instrument + Dynamic Audio FX insert slots
     TabLogicPluginSlots::SlotButton midiFxSlot;
     TabLogicPluginSlots::SlotButton instSlot;
     std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
 
-    // Clear Logic Pro Sends section
-    juce::Label sendsSectionLabel { {}, "SENDS" };
+    // Dynamic Sends with compact circular Logic Pro Send Wheels
     TabLogicSendSlotRow sendRow1;
     TabLogicSendSlotRow sendRow2;
 
-    // Selected track strip (explicit PAN label + readout!)
+    // Selected track strip (compact Pan Wheel -> tall generous Fader!)
     juce::Label trackStripTitle;
-    juce::Label panLabel { {}, "PAN  C" };
-    juce::Slider trackPanKnob;
+    TabLogicPanWheel trackPanWheel;
     juce::Slider trackFader;
     LevelMeterBar trackMeter { true };
     juce::Label trackDbLabel;
     juce::TextButton muteBtn { "M" };
     juce::TextButton soloBtn { "S" };
     juce::TextButton armBtn  { "R" };
+    juce::TextButton monBtn  { "I" };
 
     // Stereo Out master strip
     juce::Label masterStripTitle { {}, "Stereo Out" };

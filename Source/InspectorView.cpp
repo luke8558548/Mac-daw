@@ -51,7 +51,7 @@ namespace
         g.strokePath (curve, juce::PathStrokeType (1.8f));
 
         g.setColour (TabLogicTheme::kMutedCream);
-        g.setFont (TabLogicTheme::uiFont (9.5f, true));
+        g.setFont (TabLogicTheme::uiFont (9.0f, true));
         g.drawText (eq.enabled ? "EQ  (ON)" : "EQ  (Click)", area.toNearestInt().reduced (6, 2),
                     juce::Justification::topLeft);
 
@@ -64,21 +64,20 @@ namespace
         if (db <= -59.5) return "-inf";
         return (db > 0.05 ? "+" : "") + juce::String (db, 1);
     }
-
-    juce::String formatPan (float pan)
-    {
-        if (std::abs (pan) < 0.03f) return "PAN  C";
-        const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (pan) * 100.0f));
-        return pan < 0.0f ? ("PAN  L" + juce::String (pct)) : ("PAN  R" + juce::String (pct));
-    }
 }
 
 InspectorView::InspectorView (te::Edit& editToUse)
     : edit (editToUse)
 {
-    headerTitle.setFont (TabLogicTheme::uiFont (13.0f, true));
+    headerTitle.setFont (TabLogicTheme::uiFont (12.5f, true));
     headerTitle.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
     addAndMakeVisible (headerTitle);
+
+    // Logic Pro Channel Strip "Setting" preset menu
+    settingBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    settingBtn.setTooltip ("Channel Strip Settings & Presets");
+    settingBtn.onClick = [this] { openSettingPresetMenu(); };
+    addAndMakeVisible (settingBtn);
 
     // Green Logic Pro MIDI FX slot
     midiFxSlot.kind = TabLogicPluginSlots::SlotKind::MidiFx;
@@ -141,7 +140,7 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (instSlot);
 
-    // 3 Audio FX insert slots
+    // 3 Dynamic Audio FX slots (shows filled + 1 empty slot like Logic Pro!)
     for (int s = 0; s < 3; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
@@ -187,15 +186,11 @@ InspectorView::InspectorView (te::Edit& editToUse)
         addAndMakeVisible (slot);
     }
 
-    // Clear SENDS section with Logic Pro "+ Send" rows
-    sendsSectionLabel.setFont (TabLogicTheme::uiFont (9.0f, true));
-    sendsSectionLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
-    addAndMakeVisible (sendsSectionLabel);
-
+    // Dynamic Sends with compact circular Logic Pro Send Wheels
     auto wireSendRow = [this] (TabLogicSendSlotRow& row)
     {
-        row.onSendChanged = [this] { if (onMixChanged) onMixChanged(); };
-        row.onAuxBusCreated = [this] { if (onMixChanged) onMixChanged(); };
+        row.onSendChanged = [this] { resized(); if (onMixChanged) onMixChanged(); };
+        row.onAuxBusCreated = [this] { resized(); if (onMixChanged) onMixChanged(); };
         addAndMakeVisible (row);
     };
     wireSendRow (sendRow1);
@@ -204,7 +199,7 @@ InspectorView::InspectorView (te::Edit& editToUse)
     auto styleSmallLabel = [] (juce::Label& l)
     {
         l.setJustificationType (juce::Justification::centred);
-        l.setFont (TabLogicTheme::uiFont (10.0f, false));
+        l.setFont (TabLogicTheme::uiFont (9.8f, true));
         l.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     };
     styleSmallLabel (trackStripTitle);
@@ -212,27 +207,15 @@ InspectorView::InspectorView (te::Edit& editToUse)
     addAndMakeVisible (trackStripTitle);
     addAndMakeVisible (masterStripTitle);
 
-    panLabel.setJustificationType (juce::Justification::centred);
-    panLabel.setFont (TabLogicTheme::lcdFont (9.0f));
-    panLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberCenter);
-    addAndMakeVisible (panLabel);
-
-    trackPanKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    trackPanKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    trackPanKnob.setRange (-1.0, 1.0, 0.01);
-    trackPanKnob.setDoubleClickReturnValue (true, 0.0);
-    trackPanKnob.setTooltip ("Stereo Pan (double-click to center)");
-    trackPanKnob.onValueChange = [this]
+    trackPanWheel.onPanChanged = [this] (float pan)
     {
         if (isSyncingControls) return;
-        const float pan = static_cast<float> (trackPanKnob.getValue());
         if (auto* t = getSelectedTrack())
             if (auto* vp = t->getVolumePlugin())
                 vp->setPan (pan);
-        updatePanLabel (pan);
         if (onMixChanged) onMixChanged();
     };
-    addAndMakeVisible (trackPanKnob);
+    addAndMakeVisible (trackPanWheel);
 
     auto setupFader = [] (juce::Slider& f)
     {
@@ -269,7 +252,7 @@ InspectorView::InspectorView (te::Edit& editToUse)
     for (auto* l : { &trackDbLabel, &masterDbLabel })
     {
         l->setJustificationType (juce::Justification::centred);
-        l->setFont (TabLogicTheme::lcdFont (10.0f));
+        l->setFont (TabLogicTheme::lcdFont (9.8f));
         l->setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
         addAndMakeVisible (*l);
     }
@@ -295,6 +278,26 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (armBtn);
 
+    // Logic Pro Input Monitoring ('I') toggle!
+    monBtn.setClickingTogglesState (true);
+    monBtn.setTooltip ("Software Input Monitoring (I)");
+    monBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd97b29));
+    monBtn.onClick = [this]
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            const bool on = monBtn.getToggleState();
+            t->state.setProperty ("inputMonitoring", on, nullptr);
+            if (auto* ctx = edit.getCurrentPlaybackContext())
+                for (auto* inInst : ctx->getAllInputs())
+                    if (inInst->getTargets().contains (t->itemID))
+                        inInst->getInputDevice().setMonitorMode (on ? te::InputDevice::MonitorMode::on
+                                                                    : te::InputDevice::MonitorMode::automatic);
+        }
+        if (onMixChanged) onMixChanged();
+    };
+    addAndMakeVisible (monBtn);
+
     refreshFromEdit();
     startTimerHz (8);
 }
@@ -306,9 +309,71 @@ InspectorView::~InspectorView()
     masterMeter.setMeasurer (nullptr);
 }
 
-void InspectorView::updatePanLabel (float pan)
+void InspectorView::openSettingPresetMenu()
 {
-    panLabel.setText (formatPan (pan), juce::dontSendNotification);
+    juce::PopupMenu m;
+    m.addSectionHeader ("CHANNEL STRIP SETTING");
+    m.addItem (1, "Warm Studio Piano (EQ + Bus 1 Reverb)");
+    m.addItem (2, "Punchy Lead Vocal (HPF + Presence + Bus 1/2)");
+    m.addItem (3, "Wide Lush Synth (Bus 1 Reverb + Bus 3 Chorus)");
+    m.addSeparator();
+    m.addItem (9, "Reset Channel Strip (EQ, Sends, Pan, Vol)");
+
+    juce::Component::SafePointer<InspectorView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis] (int id)
+    {
+        if (safeThis != nullptr && id > 0)
+            safeThis->applyChannelStripPreset (id);
+    });
+}
+
+void InspectorView::applyChannelStripPreset (int presetId)
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+
+    auto eq = RevampEqState::makeDefault();
+    TrackSendsState sends;
+
+    if (presetId == 1) // Warm Studio Piano
+    {
+        eq.enabled = true;
+        eq.bands[0].enabled = true; eq.bands[0].frequencyHz = 65.0;  // gentle HPF
+        eq.bands[1].enabled = true; eq.bands[1].gainDb = 1.5;        // warm low shelf
+        eq.bands[5].enabled = true; eq.bands[5].gainDb = 2.0;        // silky air
+        sends.slots[0] = { 0, TrackSendsState::defaultBusName (0), -11.0, true };
+    }
+    else if (presetId == 2) // Punchy Lead Vocal
+    {
+        eq.enabled = true;
+        eq.bands[0].enabled = true; eq.bands[0].frequencyHz = 95.0;  // clean vocal HPF
+        eq.bands[2].enabled = true; eq.bands[2].gainDb = -2.0;       // de-mud
+        eq.bands[4].enabled = true; eq.bands[4].gainDb = 3.0;        // vocal presence
+        eq.bands[5].enabled = true; eq.bands[5].gainDb = 2.5;        // air
+        sends.slots[0] = { 0, TrackSendsState::defaultBusName (0), -12.0, true };
+        sends.slots[1] = { 1, TrackSendsState::defaultBusName (1), -15.0, true };
+    }
+    else if (presetId == 3) // Wide Lush Synth
+    {
+        eq.enabled = true;
+        eq.bands[0].enabled = true; eq.bands[0].frequencyHz = 80.0;
+        eq.bands[5].enabled = true; eq.bands[5].gainDb = 1.5;
+        sends.slots[0] = { 0, TrackSendsState::defaultBusName (0), -9.0, true };
+        sends.slots[1] = { 2, TrackSendsState::defaultBusName (2), -10.0, true };
+    }
+    else if (presetId == 9) // Reset
+    {
+        if (auto* vp = t->getVolumePlugin())
+        {
+            vp->setVolumeDb (0.0f);
+            vp->setPan (0.0f);
+        }
+    }
+
+    RevampEqState::saveToTrack (*t, eq);
+    TrackSendsState::saveToTrack (*t, sends);
+    refreshFromEdit();
+    if (onMixChanged) onMixChanged();
 }
 
 te::AudioTrack* InspectorView::getSelectedTrack() const
@@ -339,13 +404,8 @@ void InspectorView::timerCallback()
                     trackDbLabel.setText (formatDb (vp->getVolumeDb()), juce::dontSendNotification);
                     isSyncingControls = false;
                 }
-                if (! trackPanKnob.isMouseButtonDown())
-                {
-                    isSyncingControls = true;
-                    trackPanKnob.setValue (vp->getPan(), juce::dontSendNotification);
-                    updatePanLabel (vp->getPan());
-                    isSyncingControls = false;
-                }
+                if (! trackPanWheel.isDragging())
+                    trackPanWheel.setPan (vp->getPan(), false);
             }
             muteBtn.setToggleState (t->isMuted (false), juce::dontSendNotification);
             soloBtn.setToggleState (t->isSolo (false), juce::dontSendNotification);
@@ -376,13 +436,14 @@ void InspectorView::refreshFromEdit()
             instSlot.setSlotState ("+ Instrument", false, false);
 
         auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+        visibleFxSlots = juce::jlimit (1, 3, fxs.size() + 1);
         for (int s = 0; s < 3; ++s)
         {
             auto& slot = fxSlots[static_cast<size_t> (s)];
             if (s < fxs.size())
                 slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
             else
-                slot.setSlotState ("+ Audio FX " + juce::String (s + 1), false, false);
+                slot.setSlotState ("+ Audio FX", false, false);
         }
 
         sendRow1.bind (t, 0);
@@ -390,13 +451,13 @@ void InspectorView::refreshFromEdit()
 
         if (auto* vp = t->getVolumePlugin())
         {
-            trackPanKnob.setValue (vp->getPan(), juce::dontSendNotification);
-            updatePanLabel (vp->getPan());
+            trackPanWheel.setPan (vp->getPan(), false);
             trackFader.setValue (vp->getVolumeDb(), juce::dontSendNotification);
             trackDbLabel.setText (formatDb (vp->getVolumeDb()), juce::dontSendNotification);
         }
         muteBtn.setToggleState (t->isMuted (false), juce::dontSendNotification);
         soloBtn.setToggleState (t->isSolo (false), juce::dontSendNotification);
+        monBtn.setToggleState (static_cast<bool> (t->state.getProperty ("inputMonitoring", false)), juce::dontSendNotification);
 
         if (auto* lm = t->getLevelMeterPlugin())
             trackMeter.setMeasurer (&lm->measurer);
@@ -411,6 +472,7 @@ void InspectorView::refreshFromEdit()
     }
 
     isSyncingControls = false;
+    resized();
     repaint();
 }
 
@@ -443,56 +505,76 @@ void InspectorView::resized()
     auto a = getLocalBounds().reduced (10);
     a.removeFromTop (4);
 
-    headerTitle.setBounds (a.removeFromTop (20));
+    auto topRow = a.removeFromTop (20);
+    settingBtn.setBounds (topRow.removeFromRight (52));
+    topRow.removeFromRight (4);
+    headerTitle.setBounds (topRow);
 
     a.removeFromTop (5);
-    eqThumbBounds = a.removeFromTop (40);
+    eqThumbBounds = a.removeFromTop (36);
 
     a.removeFromTop (5);
-    midiFxSlot.setBounds (a.removeFromTop (19));
+    midiFxSlot.setBounds (a.removeFromTop (18));
     a.removeFromTop (3);
-    instSlot.setBounds (a.removeFromTop (21));
+    instSlot.setBounds (a.removeFromTop (20));
+
+    // Logic Pro Dynamic FX Expansion: only show filled FX + 1 empty slot so Faders stay HUGE!
     for (int s = 0; s < 3; ++s)
     {
-        a.removeFromTop (3);
-        fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (19));
+        const bool show = (s < visibleFxSlots);
+        fxSlots[static_cast<size_t> (s)].setVisible (show);
+        if (show)
+        {
+            a.removeFromTop (3);
+            fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (18));
+        }
     }
 
-    a.removeFromTop (6);
-    sendsSectionLabel.setBounds (a.removeFromTop (12));
-    a.removeFromTop (2);
-    sendRow1.setBounds (a.removeFromTop (22));
-    a.removeFromTop (3);
-    sendRow2.setBounds (a.removeFromTop (22));
+    // Logic Pro Dynamic Sends with compact circular Send Wheels!
+    a.removeFromTop (5);
+    sendRow1.setBounds (a.removeFromTop (19));
+    const bool showSend2 = (sendRow1.isAssigned() || sendRow2.isAssigned());
+    sendRow2.setVisible (showSend2);
+    if (showSend2)
+    {
+        a.removeFromTop (3);
+        sendRow2.setBounds (a.removeFromTop (19));
+    }
 
-    a.removeFromTop (6);
+    a.removeFromTop (7);
 
+    // Tall, generous Dual Channel Strips (Selected Track + Stereo Out)
     auto leftStrip = a.removeFromLeft (a.getWidth() / 2 + 6);
     a.removeFromLeft (8);
     auto rightStrip = a;
 
-    trackStripTitle.setBounds (leftStrip.removeFromTop (15));
-    panLabel.setBounds (leftStrip.removeFromTop (12));
-    trackPanKnob.setBounds (leftStrip.removeFromTop (30).reduced (24, 0));
-    auto msrRow = leftStrip.removeFromBottom (22);
-    const int bw = (msrRow.getWidth() - 6) / 3;
+    trackStripTitle.setBounds (leftStrip.removeFromTop (14));
+    leftStrip.removeFromTop (3);
+    trackPanWheel.setBounds (leftStrip.removeFromTop (20));
+    leftStrip.removeFromTop (4);
+
+    auto msrRow = leftStrip.removeFromBottom (21);
+    const int bw = (msrRow.getWidth() - 9) / 4;
     muteBtn.setBounds (msrRow.removeFromLeft (bw));
     msrRow.removeFromLeft (3);
     soloBtn.setBounds (msrRow.removeFromLeft (bw));
     msrRow.removeFromLeft (3);
-    armBtn.setBounds (msrRow);
+    armBtn.setBounds (msrRow.removeFromLeft (bw));
+    msrRow.removeFromLeft (3);
+    monBtn.setBounds (msrRow);
+
     leftStrip.removeFromBottom (3);
     trackDbLabel.setBounds (leftStrip.removeFromBottom (14));
     leftStrip.removeFromBottom (2);
-    trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 4));
+    trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 3));
     trackFader.setBounds (leftStrip);
 
-    masterStripTitle.setBounds (rightStrip.removeFromTop (15));
-    rightStrip.removeFromTop (42);
-    rightStrip.removeFromBottom (25);
+    masterStripTitle.setBounds (rightStrip.removeFromTop (14));
+    rightStrip.removeFromTop (27);
+    rightStrip.removeFromBottom (24);
     masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
     rightStrip.removeFromBottom (2);
-    masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 4));
+    masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 3));
     masterFader.setBounds (rightStrip);
 }
 

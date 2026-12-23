@@ -55,10 +55,20 @@ public:
 
         if (isVertical)
         {
+            // Top 4px Logic Pro red CLIP latch indicator (click meter to reset!)
+            auto clipBox = b.removeFromTop (5.0f).reduced (1.0f, 1.0f);
+            g.setColour (hasClipped ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark);
+            g.fillRoundedRectangle (clipBox, 1.0f);
+
             const float gap = 2.0f;
             const float chW = juce::jmax (2.0f, (b.getWidth() - gap - 2.0f) * 0.5f);
             juce::Rectangle<float> leftBar  (b.getX() + 1.0f, b.getY() + 1.0f, chW, b.getHeight() - 2.0f);
             juce::Rectangle<float> rightBar (leftBar.getRight() + gap, b.getY() + 1.0f, chW, b.getHeight() - 2.0f);
+
+            // Subtle 0 dB unity hairline across meter
+            const float zeroY = leftBar.getBottom() - leftBar.getHeight() * normDb (0.0f);
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.28f));
+            g.drawHorizontalLine (static_cast<int> (zeroY), b.getX(), b.getRight());
 
             auto drawV = [&g] (juce::Rectangle<float> r, float norm, float peakDb)
             {
@@ -77,8 +87,8 @@ public:
                 {
                     const float pNorm = juce::jlimit (0.0f, 1.0f, (peakDb + 60.0f) / 66.0f);
                     const float py = r.getBottom() - r.getHeight() * pNorm;
-                    g.setColour (peakDb >= -0.5f ? TabLogicTheme::kRecordRed : TabLogicTheme::kCreamText);
-                    g.fillRect (r.getX(), py, r.getWidth(), 1.5f);
+                    g.setColour (peakDb >= -0.3f ? TabLogicTheme::kRecordRed : TabLogicTheme::kCreamText);
+                    g.fillRect (r.getX(), py, r.getWidth(), 1.6f);
                 }
             };
 
@@ -131,16 +141,26 @@ private:
         levelL = juce::jlimit (-60.0f, 6.0f, levelL);
         levelR = juce::jlimit (-60.0f, 6.0f, levelR);
 
-        peakL = juce::jmax (levelL, peakL - 0.55f);
-        peakR = juce::jmax (levelR, peakR - 0.55f);
+        peakL = juce::jmax (levelL, peakL - 0.35f);
+        peakR = juce::jmax (levelR, peakR - 0.35f);
+        if (rawL >= -0.1f || rawR >= -0.1f)
+            hasClipped = true;
 
         if (std::abs (levelL - prevL) > 0.25f || std::abs (levelR - prevR) > 0.25f || peakL > -59.5f || peakR > -59.5f)
             repaint();
     }
 
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        hasClipped = false;
+        peakL = peakR = -60.0f;
+        repaint();
+    }
+
     te::LevelMeasurer* measurer = nullptr;
     te::LevelMeasurer::Client client;
     bool isVertical = true;
+    bool hasClipped = false;
     float levelL = -60.0f;
     float levelR = -60.0f;
     float peakL  = -60.0f;

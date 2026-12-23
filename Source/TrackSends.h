@@ -343,39 +343,16 @@ struct TrackSendsState
 };
 
 /**
- * Logic Pro–style "+ Send" slot row (used in BOTH InspectorView & MixerView):
+ * Logic Pro–style compact Send Row with a small circular Ring-Arc Send Wheel (18px tall):
  *  - Unassigned: clean "+ Send  v" pill -> pick Bus 1 (Reverb), Bus 2 (Delay), Bus 3 (Chorus), Bus 4 (Custom Aux)
- *  - Assigned:   labeled Bus pill ("B1 Rev -10dB") + compact rotary Send Level knob right beside it!
- *  - Option-click pill to bypass/mute send; click pill to switch bus or remove.
+ *  - Assigned:   labeled Bus pill ("Bus 1 Rev", flashing exact dB while dragging) + small 18x18 circular Logic Send Wheel!
+ *  - Drag vertically or two-finger scroll on the wheel to dial -inf..+6 dB; double-click wheel for unity/default;
+ *    Option-click pill to mute/unmute; click pill to switch bus or remove.
  */
 class TabLogicSendSlotRow : public juce::Component
 {
 public:
-    TabLogicSendSlotRow()
-    {
-        levelKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        levelKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        levelKnob.setRange (-60.0, 6.0, 0.5);
-        levelKnob.setDoubleClickReturnValue (true, -10.0);
-        levelKnob.setTooltip ("Drag up/down to adjust Send Level (dB)");
-        levelKnob.onValueChange = [this]
-        {
-            if (isSyncing || boundTrack == nullptr || currentBusIdx < 0)
-                return;
-            auto st = TrackSendsState::loadFromTrack (*boundTrack);
-            auto& sl = st.slots[static_cast<size_t> (slotIndex)];
-            sl.busIndex = currentBusIdx;
-            sl.busName  = TrackSendsState::defaultBusName (currentBusIdx);
-            sl.gainDb   = levelKnob.getValue();
-            sl.enabled  = (sl.gainDb > -59.5);
-            TrackSendsState::saveToTrack (*boundTrack, st);
-            currentGainDb = sl.gainDb;
-            currentEnabled = sl.enabled;
-            repaint();
-            if (onSendChanged) onSendChanged();
-        };
-        addAndMakeVisible (levelKnob);
-    }
+    TabLogicSendSlotRow() = default;
 
     void bind (te::AudioTrack* track, int sendSlotIdx)
     {
@@ -384,9 +361,10 @@ public:
         refreshFromTrack();
     }
 
+    bool isAssigned() const noexcept { return currentBusIdx >= 0; }
+
     void refreshFromTrack()
     {
-        isSyncing = true;
         if (boundTrack == nullptr)
         {
             currentBusIdx = -1;
@@ -401,13 +379,6 @@ public:
             currentEnabled = sl.enabled;
             currentGainDb  = sl.gainDb;
         }
-
-        const bool assigned = (currentBusIdx >= 0);
-        levelKnob.setVisible (assigned);
-        if (assigned)
-            levelKnob.setValue (currentGainDb, juce::dontSendNotification);
-        isSyncing = false;
-        resized();
         repaint();
     }
 
@@ -416,13 +387,14 @@ public:
         const bool assigned = (currentBusIdx >= 0);
         auto pillArea = getPillBounds().toFloat().reduced (0.5f);
 
+        juce::Colour busCol = assigned ? TrackSendsState::busColour (currentBusIdx) : TabLogicTheme::kMutedCream;
         juce::Colour bg = TabLogicTheme::kPanelDark;
         if (assigned && currentEnabled)
-            bg = TrackSendsState::busColour (currentBusIdx).darker (0.62f);
+            bg = busCol.darker (0.64f);
         else if (assigned)
             bg = TabLogicTheme::kPanelDark.brighter (0.04f);
 
-        if (isHovered)
+        if (isHovered && ! isWheelHovered)
             bg = bg.brighter (0.10f);
 
         g.setColour (bg);
@@ -431,55 +403,122 @@ public:
         auto txtArea = pillArea.toNearestInt().reduced (4, 0);
         if (assigned)
         {
-            g.setColour (currentEnabled ? TrackSendsState::busColour (currentBusIdx)
-                                        : TabLogicTheme::kMutedCream.withAlpha (0.35f));
-            g.fillEllipse (pillArea.getX() + 4.0f, pillArea.getCentreY() - 2.5f, 5.0f, 5.0f);
-            txtArea.removeFromLeft (8);
+            g.setColour (currentEnabled ? busCol : TabLogicTheme::kMutedCream.withAlpha (0.35f));
+            g.fillEllipse (pillArea.getX() + 4.0f, pillArea.getCentreY() - 2.0f, 4.5f, 4.5f);
+            txtArea.removeFromLeft (7);
 
             const juce::String dbTxt = (currentGainDb <= -59.5 || ! currentEnabled)
                                            ? "Off"
-                                           : juce::String (juce::roundToInt (currentGainDb)) + "dB";
-            auto dbRect = txtArea.removeFromRight (28);
-            g.setColour (TabLogicTheme::kLcdText.withAlpha (currentEnabled ? 0.92f : 0.45f));
-            g.setFont (TabLogicTheme::lcdFont (8.2f));
-            g.drawText (dbTxt, dbRect, juce::Justification::centredRight);
+                                           : ((currentGainDb > 0.05 ? "+" : "") + juce::String (currentGainDb, 1) + " dB");
+            const juce::String label = (isDraggingWheel || isWheelHovered)
+                                           ? dbTxt
+                                           : TrackSendsState::shortBusLabel (currentBusIdx);
 
-            g.setColour (currentEnabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.6f));
-            g.setFont (TabLogicTheme::uiFont (9.0f, true));
-            g.drawText (TrackSendsState::shortBusLabel (currentBusIdx), txtArea, juce::Justification::centredLeft, true);
+            g.setColour (isDraggingWheel ? TabLogicTheme::kLcdText
+                                         : (currentEnabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.6f)));
+            g.setFont (isDraggingWheel ? TabLogicTheme::lcdFont (8.8f) : TabLogicTheme::uiFont (9.0f, true));
+            g.drawText (label, txtArea, juce::Justification::centredLeft, true);
         }
         else
         {
-            auto arrowArea = txtArea.removeFromRight (12);
-            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
-            g.setFont (TabLogicTheme::uiFont (8.0f, true));
+            auto arrowArea = txtArea.removeFromRight (11);
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.6f));
+            g.setFont (TabLogicTheme::uiFont (7.8f, true));
             g.drawText ("v", arrowArea, juce::Justification::centred);
 
             g.setColour (TabLogicTheme::kMutedCream);
-            g.setFont (TabLogicTheme::uiFont (9.0f, false));
-            g.drawText ("+ Send " + juce::String (slotIndex + 1), txtArea, juce::Justification::centredLeft, true);
+            g.setFont (TabLogicTheme::uiFont (8.8f, false));
+            g.drawText ("+ Send", txtArea, juce::Justification::centredLeft, true);
         }
 
-        g.setColour (assigned ? TrackSendsState::busColour (currentBusIdx).withAlpha (0.45f)
-                              : TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
-        g.drawRoundedRectangle (pillArea, 4.0f, 0.9f);
-    }
+        g.setColour (assigned ? busCol.withAlpha (0.48f) : TabLogicTheme::kWalnutEdge.withAlpha (0.8f));
+        g.drawRoundedRectangle (pillArea, 4.0f, 0.85f);
 
-    void resized() override
-    {
-        auto b = getLocalBounds();
-        if (currentBusIdx >= 0)
+        // Draw compact Logic Pro circular Ring-Arc Send Wheel on the right!
+        if (assigned)
         {
-            const int knobW = juce::jmin (22, b.getHeight());
-            levelKnob.setBounds (b.removeFromRight (knobW));
+            auto wb = getWheelBounds().toFloat().reduced (1.0f);
+            const float radius = juce::jmin (wb.getWidth(), wb.getHeight()) * 0.5f;
+            const float cx = wb.getCentreX();
+            const float cy = wb.getCentreY();
+
+            constexpr float startAng = juce::MathConstants<float>::pi * 1.25f;
+            constexpr float endAng   = juce::MathConstants<float>::pi * 2.75f;
+            const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> ((currentGainDb + 60.0) / 66.0));
+            const float curAng = startAng + norm * (endAng - startAng);
+
+            // Dark recessed wheel body
+            g.setColour (isWheelHovered || isDraggingWheel ? TabLogicTheme::kHeaderBg.brighter (0.14f)
+                                                           : TabLogicTheme::kForestBg.darker (0.25f));
+            g.fillEllipse (cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+
+            // Background ring track
+            juce::Path trackArc;
+            trackArc.addCentredArc (cx, cy, radius - 1.2f, radius - 1.2f, 0.0f, startAng, endAng, true);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.9f));
+            g.strokePath (trackArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            // Glowing Send Level arc (Logic Pro style!)
+            if (currentEnabled && norm > 0.01f)
+            {
+                juce::Path valArc;
+                valArc.addCentredArc (cx, cy, radius - 1.2f, radius - 1.2f, 0.0f, startAng, curAng, true);
+                g.setColour (busCol);
+                g.strokePath (valArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            // Crisp pointer needle from center toward arc
+            const float px = cx + std::sin (curAng) * (radius - 2.2f);
+            const float py = cy - std::cos (curAng) * (radius - 2.2f);
+            g.setColour (currentEnabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f));
+            g.drawLine (cx, cy, px, py, 1.4f);
         }
     }
 
-    void mouseEnter (const juce::MouseEvent&) override { isHovered = true; repaint(); }
-    void mouseExit  (const juce::MouseEvent&) override { isHovered = false; repaint(); }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const bool overWheel = (currentBusIdx >= 0 && getWheelBounds().expanded (2).contains (e.getPosition()));
+        if (overWheel != isWheelHovered)
+        {
+            isWheelHovered = overWheel;
+            setMouseCursor (overWheel ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::PointingHandCursor);
+            repaint();
+        }
+    }
+
+    void mouseEnter (const juce::MouseEvent& e) override { isHovered = true; mouseMove (e); repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override   { isHovered = false; isWheelHovered = false; setMouseCursor (juce::MouseCursor::NormalCursor); repaint(); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (boundTrack == nullptr) return;
+        if (currentBusIdx >= 0 && getWheelBounds().expanded (2).contains (e.getPosition()))
+        {
+            isDraggingWheel = true;
+            dragStartY = e.y;
+            dragStartDb = currentGainDb;
+            repaint();
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! isDraggingWheel || boundTrack == nullptr || currentBusIdx < 0)
+            return;
+        const double dy = static_cast<double> (dragStartY - e.y);
+        const double sens = e.mods.isShiftDown() ? 0.15 : 0.45;
+        applyGainDb (juce::jlimit (-60.0, 6.0, dragStartDb + dy * sens));
+    }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (isDraggingWheel)
+        {
+            isDraggingWheel = false;
+            repaint();
+            return;
+        }
+
         if (boundTrack == nullptr || ! getPillBounds().contains (e.getPosition()))
             return;
 
@@ -497,15 +536,53 @@ public:
         openBusMenu();
     }
 
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (boundTrack != nullptr && currentBusIdx >= 0 && getWheelBounds().expanded (2).contains (e.getPosition()))
+            applyGainDb (std::abs (currentGainDb - (-10.0)) < 1.0 ? 0.0 : -10.0);
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (boundTrack != nullptr && currentBusIdx >= 0 && std::abs (wheel.deltaY) > 0.001f)
+        {
+            const double step = (wheel.deltaY > 0.0f ? 1.5 : -1.5) * (e.mods.isShiftDown() ? 0.3 : 1.0);
+            applyGainDb (juce::jlimit (-60.0, 6.0, currentGainDb + step));
+        }
+    }
+
     std::function<void ()> onSendChanged;
     std::function<void ()> onAuxBusCreated;
 
 private:
+    void applyGainDb (double newDb)
+    {
+        if (boundTrack == nullptr || currentBusIdx < 0) return;
+        auto st = TrackSendsState::loadFromTrack (*boundTrack);
+        auto& sl = st.slots[static_cast<size_t> (slotIndex)];
+        sl.busIndex = currentBusIdx;
+        sl.busName  = TrackSendsState::defaultBusName (currentBusIdx);
+        sl.gainDb   = newDb;
+        sl.enabled  = (newDb > -59.5);
+        TrackSendsState::saveToTrack (*boundTrack, st);
+        currentGainDb  = sl.gainDb;
+        currentEnabled = sl.enabled;
+        repaint();
+        if (onSendChanged) onSendChanged();
+    }
+
+    juce::Rectangle<int> getWheelBounds() const
+    {
+        auto b = getLocalBounds();
+        const int sz = juce::jmin (18, b.getHeight());
+        return b.removeFromRight (sz).withSizeKeepingCentre (sz, sz);
+    }
+
     juce::Rectangle<int> getPillBounds() const
     {
         auto b = getLocalBounds();
         if (currentBusIdx >= 0)
-            b.removeFromRight (juce::jmin (22, b.getHeight()) + 2);
+            b.removeFromRight (juce::jmin (18, b.getHeight()) + 3);
         return b;
     }
 
@@ -539,7 +616,7 @@ private:
                 const int newBus = id - 1;
                 sl.busIndex = newBus;
                 sl.busName  = TrackSendsState::defaultBusName (newBus);
-                if (sl.gainDb <= -55.0) sl.gainDb = -10.0; // Musical default so you hear Reverb/Delay immediately!
+                if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
                 sl.enabled = true;
             }
             else if (id == 10)
@@ -569,9 +646,130 @@ private:
     bool currentEnabled = false;
     double currentGainDb = -60.0;
     bool isHovered = false;
-    bool isSyncing = false;
-
-    juce::Slider levelKnob;
+    bool isWheelHovered = false;
+    bool isDraggingWheel = false;
+    int dragStartY = 0;
+    double dragStartDb = -10.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TabLogicSendSlotRow)
+};
+
+/**
+ * Compact Logic Pro inline Pan/Balance Wheel (20px tall):
+ *  - Left label: "PAN  C" / "PAN L42" / "PAN R35"
+ *  - Right 20x20 circular center-detent wheel with glowing arc sweeping left/right from 12 o'clock!
+ *  - Drag up/down, two-finger scroll, or double-click to center.
+ */
+class TabLogicPanWheel : public juce::Component,
+                         public juce::SettableTooltipClient
+{
+public:
+    TabLogicPanWheel()
+    {
+        setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        setTooltip ("Pan / Balance: drag up/down, scroll, or double-click to center");
+    }
+
+    void setPan (float newPan, bool notify = false)
+    {
+        pan = juce::jlimit (-1.0f, 1.0f, newPan);
+        repaint();
+        if (notify && onPanChanged)
+            onPanChanged (pan);
+    }
+
+    float getPan() const noexcept { return pan; }
+    bool isDragging() const noexcept { return dragging; }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds();
+        const int sz = juce::jmin (20, b.getHeight());
+        auto wb = b.removeFromRight (sz).withSizeKeepingCentre (sz, sz).toFloat().reduced (1.0f);
+        b.removeFromRight (3);
+
+        // Label ("PAN  C" / "PAN L38" / "PAN R24")
+        juce::String txt = "PAN  C";
+        if (std::abs (pan) >= 0.03f)
+        {
+            const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (pan) * 100.0f));
+            txt = pan < 0.0f ? ("PAN L" + juce::String (pct)) : ("PAN R" + juce::String (pct));
+        }
+        g.setColour (dragging ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberCenter);
+        g.setFont (TabLogicTheme::lcdFont (8.8f));
+        g.drawText (txt, b, juce::Justification::centredLeft, true);
+
+        // Logic Pro center-detent Pan Wheel
+        const float r = juce::jmin (wb.getWidth(), wb.getHeight()) * 0.5f;
+        const float cx = wb.getCentreX();
+        const float cy = wb.getCentreY();
+        constexpr float centerAng = juce::MathConstants<float>::twoPi;
+        constexpr float maxSweep  = juce::MathConstants<float>::pi * 0.72f;
+        const float curAng = centerAng + pan * maxSweep;
+
+        g.setColour (hovered || dragging ? TabLogicTheme::kHeaderBg.brighter (0.14f)
+                                         : TabLogicTheme::kForestBg.darker (0.25f));
+        g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
+
+        juce::Path bgArc;
+        bgArc.addCentredArc (cx, cy, r - 1.2f, r - 1.2f, 0.0f, centerAng - maxSweep, centerAng + maxSweep, true);
+        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.strokePath (bgArc, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (std::abs (pan) >= 0.02f)
+        {
+            juce::Path valArc;
+            valArc.addCentredArc (cx, cy, r - 1.2f, r - 1.2f, 0.0f,
+                                  juce::jmin (centerAng, curAng), juce::jmax (centerAng, curAng), true);
+            g.setColour (TabLogicTheme::kForestAccent.brighter (0.25f));
+            g.strokePath (valArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        const float px = cx + std::sin (curAng) * (r - 2.2f);
+        const float py = cy - std::cos (curAng) * (r - 2.2f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.drawLine (cx, cy, px, py, 1.5f);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hovered = false; repaint(); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        dragging = true;
+        dragStartY = e.y;
+        dragStartPan = pan;
+        repaint();
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! dragging) return;
+        const float dy = static_cast<float> (dragStartY - e.y);
+        const float sens = e.mods.isShiftDown() ? 0.004f : 0.012f;
+        float next = juce::jlimit (-1.0f, 1.0f, dragStartPan + dy * sens);
+        if (std::abs (next) < 0.03f) next = 0.0f; // subtle center detent
+        setPan (next, true);
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; repaint(); }
+    void mouseDoubleClick (const juce::MouseEvent&) override { setPan (0.0f, true); }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        const float d = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY)) ? -wheel.deltaX : wheel.deltaY;
+        if (std::abs (d) > 0.001f)
+            setPan (pan + d * (e.mods.isShiftDown() ? 0.08f : 0.28f), true);
+    }
+
+    std::function<void (float)> onPanChanged;
+
+private:
+    float pan = 0.0f;
+    bool hovered = false;
+    bool dragging = false;
+    int dragStartY = 0;
+    float dragStartPan = 0.0f;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TabLogicPanWheel)
 };
