@@ -171,6 +171,48 @@ InspectorView::InspectorView (te::Edit& editToUse)
     wireSendRow (sendRow1);
     wireSendRow (sendRow2);
 
+    outputRow.onChanged    = [this] { if (onMixChanged) onMixChanged(); };
+    outputRow.onAuxCreated = [this] { if (onMixChanged) onMixChanged(); };
+    addAndMakeVisible (outputRow);
+
+    // Master Bus (Stereo Out) Audio FX insert slots (e.g. Ozone 12, UADx API 2500, Ampex!)
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& slot = masterFxSlots[static_cast<size_t> (s)];
+        slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
+        slot.onOpenGui = [this, s]
+        {
+            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            if (s < fxs.size())
+            {
+                fxs[s]->showWindowExplicitly();
+                if (fxs[s]->windowState != nullptr && fxs[s]->windowState->pluginWindow != nullptr)
+                    fxs[s]->windowState->pluginWindow->toFront (true);
+            }
+        };
+        slot.onToggleBypass = [this, s]
+        {
+            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            if (s < fxs.size())
+            {
+                fxs[s]->setEnabled (! fxs[s]->isEnabled());
+                refreshFromEdit();
+                if (onMixChanged) onMixChanged();
+            }
+        };
+        slot.onOpenMenu = [this, s, &slot]
+        {
+            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+            TabLogicPluginSlots::showMasterPluginSlotMenu (&slot, edit, existing, [this]
+            {
+                refreshFromEdit();
+                if (onMixChanged) onMixChanged();
+            });
+        };
+        addAndMakeVisible (slot);
+    }
+
     auto styleSmallLabel = [] (juce::Label& l)
     {
         l.setJustificationType (juce::Justification::centred);
@@ -217,7 +259,17 @@ InspectorView::InspectorView (te::Edit& editToUse)
     masterFader.onValueChange = [this]
     {
         if (isSyncingControls) return;
-        if (auto mp = edit.getMasterVolumePlugin())
+        auto masterFxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& slot = masterFxSlots[static_cast<size_t> (s)];
+        if (s < masterFxs.size())
+            slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
+        else
+            slot.setSlotState ("+ Master FX", false, false);
+    }
+
+    if (auto mp = edit.getMasterVolumePlugin())
             mp->setVolumeDb (static_cast<float> (masterFader.getValue()));
         masterDbLabel.setText (formatDb (masterFader.getValue()), juce::dontSendNotification);
     };
@@ -456,6 +508,7 @@ void InspectorView::refreshFromEdit()
 
         sendRow1.bind (t, 0);
         sendRow2.bind (t, 1);
+        outputRow.bind (t);
 
         if (auto* vp = t->getVolumePlugin())
         {
@@ -471,6 +524,16 @@ void InspectorView::refreshFromEdit()
             trackMeter.setMeasurer (&lm->measurer);
         else
             trackMeter.setMeasurer (nullptr);
+    }
+
+    auto masterFxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& slot = masterFxSlots[static_cast<size_t> (s)];
+        if (s < masterFxs.size())
+            slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
+        else
+            slot.setSlotState ("+ Master FX", false, false);
     }
 
     if (auto mp = edit.getMasterVolumePlugin())
@@ -490,7 +553,9 @@ void InspectorView::paint (juce::Graphics& g)
     g.setColour (TabLogicTheme::kPanelBg);
     g.fillRoundedRectangle (b, 8.0f);
 
-    g.setColour (TabLogicTheme::trackColour (selectedTrackIdx));
+    auto* topTrack = getSelectedTrack();
+    g.setColour (topTrack != nullptr ? TabLogicTheme::colourForTrack (*topTrack, selectedTrackIdx)
+                                     : TabLogicTheme::trackColour (selectedTrackIdx));
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 
     if (! eqThumbBounds.isEmpty())
@@ -557,8 +622,10 @@ void InspectorView::resized()
         a.removeFromTop (3);
         sendRow2.setBounds (a.removeFromTop (19));
     }
+    a.removeFromTop (3);
+    outputRow.setBounds (a.removeFromTop (17));
 
-    a.removeFromTop (7);
+    a.removeFromTop (6);
 
     // Tall, generous Dual Channel Strips (Selected Track + Stereo Out)
     auto leftStrip = a.removeFromLeft (a.getWidth() / 2 + 6);
@@ -590,7 +657,18 @@ void InspectorView::resized()
     trackFader.setBounds (leftStrip);
 
     masterStripTitle.setBounds (rightStrip.removeFromTop (14));
-    rightStrip.removeFromTop (27);
+    rightStrip.removeFromTop (3);
+    const int visMasterSlots = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
+    for (int s = 0; s < 2; ++s)
+    {
+        const bool show = (s < visMasterSlots);
+        masterFxSlots[static_cast<size_t> (s)].setVisible (show);
+        if (show)
+        {
+            masterFxSlots[static_cast<size_t> (s)].setBounds (rightStrip.removeFromTop (16));
+            rightStrip.removeFromTop (2);
+        }
+    }
     rightStrip.removeFromBottom (24);
     masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
     rightStrip.removeFromBottom (2);

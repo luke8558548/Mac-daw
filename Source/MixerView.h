@@ -67,6 +67,7 @@ private:
 
         TabLogicSendSlotRow sendRow1;
         TabLogicSendSlotRow sendRow2;
+        TabLogicOutputRow   outputRow;
 
         TabLogicPanWheel panWheel;
         juce::Slider fader;
@@ -115,13 +116,16 @@ private:
         juce::Label titleLabel { {}, "Stereo Out" };
         juce::Label subLabel   { {}, "Master" };
         juce::TextButton addAuxBtn { "+ Aux Bus" };
+        std::array<TabLogicPluginSlots::SlotButton, 2> masterFxSlots;
         juce::Slider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;
         std::function<void ()> onAuxAdded;
+        std::function<void ()> onMasterFxChanged;
 
         explicit MasterStrip (te::Edit& e);
         ~MasterStrip() override;
+        void refreshMasterSlots();
         void paint (juce::Graphics& g) override;
         void resized() override;
     };

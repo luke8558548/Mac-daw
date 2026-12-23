@@ -95,7 +95,10 @@ struct TrackSendsState
         busIndex = juce::jlimit (0, kNumBuses - 1, busIndex);
         for (auto* t : te::getAudioTracks (edit))
             if (isAuxBusTrack (*t) && getAuxBusIndex (*t) == busIndex)
+            {
+                t->setSoloIsolate (true);
                 return t;
+            }
 
         auto allTracks = te::getAudioTracks (edit);
         te::TrackInsertPoint tip (nullptr, allTracks.isEmpty() ? nullptr : allTracks.getLast());
@@ -106,6 +109,7 @@ struct TrackSendsState
         busTrack->state.setProperty ("isAuxBus", true, nullptr);
         busTrack->state.setProperty ("auxBusIndex", busIndex, nullptr);
         busTrack->setName (auxTrackTitle (busIndex));
+        busTrack->setSoloIsolate (true); // Solo-Safe Aux Bus (Logic Pro / Pro Tools standard!)
 
         if (auto ret = edit.getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
         {
@@ -118,6 +122,38 @@ struct TrackSendsState
             vp->setVolumeDb (0.0f);
 
         return busTrack.get();
+    }
+
+    /** Returns -1 for Stereo Out (default), or 0..3 if routed to Aux Bus 1..4 Submix. */
+    static int getTrackOutputBusIndex (const te::AudioTrack& track)
+    {
+        if (auto* dest = track.getOutput().getDestinationTrack())
+            if (isAuxBusTrack (*dest))
+                return getAuxBusIndex (*dest);
+        return static_cast<int> (track.state.getProperty ("outputBusIndex", -1));
+    }
+
+    /** Routes a musical track's main Output to Stereo Out (-1) or Aux Bus 1..4 (0..3) Submix! */
+    static void setTrackOutputBus (te::Edit& edit, te::AudioTrack& track, int busIndex)
+    {
+        if (isAuxBusTrack (track))
+            return;
+
+        if (busIndex < 0)
+        {
+            track.state.setProperty ("outputBusIndex", -1, nullptr);
+            track.getOutput().setOutputToDefaultDevice (false);
+        }
+        else
+        {
+            const int clamped = juce::jlimit (0, kNumBuses - 1, busIndex);
+            if (auto* aux = ensureAuxBusTrack (edit, clamped))
+            {
+                track.state.setProperty ("outputBusIndex", clamped, nullptr);
+                track.getOutput().setOutputToTrack (aux);
+            }
+        }
+        edit.restartPlayback();
     }
 
     /** Optional Go-To FX Bus Preset: creates/reuses an Aux Bus and loads a real installed VST3/AU reverb or delay! */
@@ -792,4 +828,89 @@ private:
     float dragStartPan = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TabLogicPanWheel)
+};
+
+/**
+ * Compact Logic Pro / Pro Tools Output Routing pill ("Out: St Out" or "Out: Bus 1").
+ * Routes a track's main output to Stereo Out or into any Aux Bus 1..4 as a real Submix / Group Bus!
+ */
+class TabLogicOutputRow : public juce::Component
+{
+public:
+    TabLogicOutputRow() = default;
+
+    void bind (te::AudioTrack* track)
+    {
+        boundTrack = track;
+        refreshFromTrack();
+    }
+
+    void refreshFromTrack()
+    {
+        outBusIdx = (boundTrack != nullptr) ? TrackSendsState::getTrackOutputBusIndex (*boundTrack) : -1;
+        repaint();
+    }
+
+    std::function<void ()> onChanged;
+    std::function<void ()> onAuxCreated;
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat().reduced (0.5f);
+        const bool toBus = (outBusIdx >= 0);
+        const juce::Colour busCol = toBus ? TrackSendsState::busColour (outBusIdx) : TabLogicTheme::kMutedCream;
+        juce::Colour bg = toBus ? busCol.darker (0.68f) : TabLogicTheme::kPanelDark;
+        if (hovered) bg = bg.brighter (0.10f);
+
+        g.setColour (bg);
+        g.fillRoundedRectangle (b, 3.5f);
+        g.setColour (toBus ? busCol.withAlpha (0.62f) : TabLogicTheme::kWalnutEdge.withAlpha (0.75f));
+        g.drawRoundedRectangle (b, 3.5f, 0.85f);
+
+        const juce::String label = toBus ? ("Out: Bus " + juce::String (outBusIdx + 1)) : "Out: St Out";
+        g.setColour (toBus ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.85f));
+        g.setFont (TabLogicTheme::uiFont (8.8f, toBus));
+        g.drawText (label, b.toNearestInt().reduced (5, 0), juce::Justification::centredLeft, true);
+
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.55f));
+        g.setFont (TabLogicTheme::uiFont (7.5f, true));
+        g.drawText ("v", b.toNearestInt().removeFromRight (11), juce::Justification::centred);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hovered = false; repaint(); }
+
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        if (boundTrack == nullptr || TrackSendsState::isAuxBusTrack (*boundTrack))
+            return;
+
+        juce::PopupMenu m;
+        m.addSectionHeader ("TRACK OUTPUT ROUTING");
+        m.addItem (10, "Stereo Out (Master)", true, outBusIdx < 0);
+        m.addSeparator();
+        m.addSectionHeader ("SUBMIX BUSES");
+        for (int b = 0; b < TrackSendsState::kNumBuses; ++b)
+            m.addItem (1 + b, "Bus " + juce::String (b + 1) + " (Submix)", true, outBusIdx == b);
+
+        auto safeTrack = te::AudioTrack::Ptr (boundTrack);
+        juce::Component::SafePointer<TabLogicOutputRow> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safeThis, safeTrack] (int id)
+        {
+            if (safeThis == nullptr || safeTrack == nullptr || id == 0)
+                return;
+            const int prevAux = TrackSendsState::getAuxBusTracks (safeTrack->edit).size();
+            const int targetBus = (id == 10) ? -1 : (id - 1);
+            TrackSendsState::setTrackOutputBus (safeTrack->edit, *safeTrack, targetBus);
+            safeThis->refreshFromTrack();
+            if (safeThis->onChanged) safeThis->onChanged();
+            if (TrackSendsState::getAuxBusTracks (safeTrack->edit).size() != prevAux && safeThis->onAuxCreated)
+                safeThis->onAuxCreated();
+        });
+    }
+
+private:
+    te::AudioTrack* boundTrack = nullptr;
+    int outBusIdx = -1;
+    bool hovered = false;
 };

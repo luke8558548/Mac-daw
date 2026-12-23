@@ -51,8 +51,6 @@ target_sources(TabLogicDAW PRIVATE
     Source/PianoRollView.cpp
     Source/MixerView.h
     Source/MixerView.cpp
-    Source/LibraryView.h
-    Source/LibraryView.cpp
     Source/EqWindow.h
     Source/EqWindow.cpp
     Source/TunerCard.h

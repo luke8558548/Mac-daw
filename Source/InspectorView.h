@@ -61,9 +61,10 @@ private:
     TabLogicPluginSlots::SlotButton instSlot;
     std::array<TabLogicPluginSlots::SlotButton, 3> fxSlots;
 
-    // Dynamic Sends with compact circular Logic Pro Send Wheels
+    // Dynamic Sends with compact circular Logic Pro Send Wheels + Track Output Routing
     TabLogicSendSlotRow sendRow1;
     TabLogicSendSlotRow sendRow2;
+    TabLogicOutputRow   outputRow;
 
     // Selected track strip (compact Pan Wheel -> tall generous Fader!)
     juce::Label trackStripTitle;
@@ -76,8 +77,9 @@ private:
     juce::TextButton armBtn  { "R" };
     juce::TextButton monBtn  { "I" };
 
-    // Stereo Out master strip
+    // Stereo Out master strip (with 2 live Master Bus Audio FX insert slots!)
     juce::Label masterStripTitle { {}, "Stereo Out" };
+    std::array<TabLogicPluginSlots::SlotButton, 2> masterFxSlots;
     juce::Slider masterFader;
     LevelMeterBar masterMeter { true };
     juce::Label masterDbLabel;

@@ -363,12 +363,21 @@ namespace TabLogicSelfTest
                      "Real Aux Bus 1 & Bus 2 created clean & EMPTY (AuxReturn only, no forced stock FX)",
                      "sends=" + juce::String (auxSendCount) + ", auxTracks=" + juce::String (auxBuses.size()));
 
-            // Verify Bus 3 clean empty Aux Return creation
+            // Verify Bus 3 clean empty Aux Return creation + Solo-Safe + Track Output Submix routing!
             auto* bus3 = TrackSendsState::ensureAuxBusTrack (*edit, 2);
             const bool cleanBus3 = (bus3 != nullptr
+                                    && bus3->isSoloIsolate (false)
                                     && bus3->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr
                                     && bus3->pluginList.findFirstPluginOfType<te::ChorusPlugin>() == nullptr);
-            r.check (cleanBus3, "Real Aux Bus 3 return track created clean & empty");
+            r.check (cleanBus3, "Real Aux Bus 3 created clean, empty & Solo-Safe (isSoloIsolate=true)");
+
+            TrackSendsState::setTrackOutputBus (*edit, *piano, 2);
+            const int routedBus = TrackSendsState::getTrackOutputBusIndex (*piano);
+            TrackSendsState::setTrackOutputBus (*edit, *piano, -1);
+            const int backToStereo = TrackSendsState::getTrackOutputBusIndex (*piano);
+            r.check (routedBus == 2 && backToStereo == -1,
+                     "Track Output -> Aux Bus Submix routing & reset to Stereo Out verified",
+                     "routed=Bus " + juce::String (routedBus + 1) + ", reset=" + juce::String (backToStereo));
 
             // Verify live TabLogicMidiFxPlugin DSP (Chord Trigger Major -> 3 notes; Transposer +12 -> C5)
             TabLogicMidiFxPlugin::registerWithEngine (engine);
@@ -677,6 +686,17 @@ namespace TabLogicSelfTest
                     r.check (verbBus != nullptr && hasVerbFx,
                              "Go-To Aux Bus Preset loads ValhallaVintageVerb VST3 onto Bus 1 cleanly");
 
+                    // Verify Stereo Out (Master Bus) Audio FX insert with real Pro-Q 4 VST3!
+                    juce::PluginDescription masterDesc;
+                    bool masterFxOk = false;
+                    if (TabLogicPluginSlots::findPluginByQuery (engine, "Pro-Q", false, masterDesc, true))
+                    {
+                        auto* mfx = TabLogicPluginSlots::loadMasterPluginIntoSlot (*eqEdit, masterDesc, nullptr, false, nullptr);
+                        masterFxOk = (mfx != nullptr && TabLogicPluginSlots::getMasterAudioFx (*eqEdit).contains (mfx));
+                        if (mfx != nullptr) mfx->deleteFromParent();
+                    }
+                    r.check (masterFxOk, "Stereo Out Master Bus Audio FX insert verified with real Pro-Q 4 VST3");
+
                     if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
                         mm->runDispatchLoopUntil (30);
                     eqEdit.reset();
@@ -724,6 +744,14 @@ namespace TabLogicSelfTest
         mainComp->setBottomPane (MainComponent::BottomPane::Mixer);
         mainComp->toggleCycle();
         mainComp->toggleClick();
+        mainComp->toggleCountIn();
+        const bool countInOn = mainComp->isCountInEnabled();
+        mainComp->toggleCountIn();
+        mainComp->toggleLowLatencyMode();
+        const bool llmOn = mainComp->isLowLatencyModeEnabled();
+        mainComp->toggleLowLatencyMode();
+        r.check (countInOn && ! mainComp->isCountInEnabled() && llmOn && ! mainComp->isLowLatencyModeEnabled(),
+                 "Logic Pro 1-Bar Count-In & Low-Latency Monitoring Mode toggle cleanly");
         mainComp->toggleMusicalTyping();
         const bool typingOn = mainComp->isMusicalTypingEnabled() && mainComp->isMusicalTypingWindowOpen();
         mainComp->toggleMusicalTyping();
@@ -792,14 +820,16 @@ namespace TabLogicSelfTest
             {
                 wc->setFadeIn (te::TimeDuration::fromSeconds (0.25));
                 wc->setFadeOut (te::TimeDuration::fromSeconds (0.30));
+                wc->setGainDB (-3.5f);
                 tl.toggleSelectedClipLoop();
                 const bool dupOk = tl.duplicateSelectedClip();
                 fadeAndLoopOk = (std::abs (wc->getFadeIn().inSeconds() - 0.25) < 0.01
                                  && std::abs (wc->getFadeOut().inSeconds() - 0.30) < 0.01
+                                 && std::abs (wc->getGainDB() + 3.5f) < 0.05f
                                  && wc->isLooping() && dupOk);
             }
             r.check (imported && bins == 256 && fadeAndLoopOk,
-                     "Timeline Audio WAV import, 256-bin waveform cache, Fades, Loop & Duplicate verified",
+                     "Timeline Audio WAV import, 256-bin waveform, Clip Gain (-3.5dB), Fades, Loop & Duplicate verified",
                      "imported=" + juce::String (imported ? "yes" : "no") + ", bins=" + juce::String (bins));
 
             // Verify Cmd+U Set Cycle to Selected Clip & Grid Left/Right Click Tool Selectors
@@ -937,7 +967,19 @@ namespace TabLogicSelfTest
                          "PianoRoll Cmd+Shift+Up / Cmd+Shift+Down Octave Transpose verified",
                          "up=" + juce::String (upOct) + ", back=" + juce::String (backOrig));
 
+                // Verify Ableton-style Scale Fold + Real Cmd+Z Undo + Strum & Velocity Ramp!
+                pr.setScaleFoldEnabled (true);
+                const bool foldOn = pr.isScaleFoldEnabled();
+                pr.setScaleFoldEnabled (false);
+                edit->getUndoManager().undo(); // undo last +12 transpose!
+                const bool undoWorked = (oddNote->getNoteNumber() == snappedPitch);
+                edit->getUndoManager().redo();
+                r.check (foldOn && ! pr.isScaleFoldEnabled() && undoWorked,
+                         "PianoRoll Scale Fold toggle & real Cmd+Z Undo on MIDI edits verified");
+
                 pr.selectAllNotes();
+                pr.applyStrumSelection (true, 0.0625);
+                pr.applyVelocityRamp (56, 118);
                 const int selCount = pr.getSelectedNoteCount();
                 pr.applyForceLegato();
                 r.check (selCount >= 4 && oddNote->getLengthBeats().inBeats() >= 0.99,

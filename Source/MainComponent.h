@@ -57,7 +57,11 @@ public:
     void toggleBottomPane (BottomPane pane);
     void toggleCycle();
     void toggleClick();
+    void toggleCountIn();
+    void toggleLowLatencyMode();
     void toggleMusicalTyping();
+    bool isCountInEnabled() const;
+    bool isLowLatencyModeEnabled() const noexcept { return lowLatencyMode; }
     void adjustBpm (double delta);
     void setBpm (double newBpm);
     double getBpm() const;
@@ -357,6 +361,8 @@ private:
 
     int selectedTrackIdx = 0;
     bool showInspector = true;
+    bool lowLatencyMode = false;
+    std::vector<te::ExternalPlugin::Ptr> llmBypassedPlugins;
     BottomPane activeBottomPane = BottomPane::PianoRoll;
     float bottomDockRatio = 0.46f;
     juce::File syncRootDir;

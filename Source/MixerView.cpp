@@ -19,7 +19,7 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
       trackIndex (index),
       isAuxBus (TrackSendsState::isAuxBusTrack (t)),
       auxBusIdx (TrackSendsState::getAuxBusIndex (t)),
-      accent (isAuxBus ? TrackSendsState::busColour (auxBusIdx) : TabLogicTheme::trackColour (index))
+      accent (isAuxBus ? TrackSendsState::busColour (auxBusIdx) : TabLogicTheme::colourForTrack (t, index))
 {
     nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + ": " + t.getName())
                                 : t.getName(),
@@ -177,6 +177,16 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     wireSend (sendRow1, 0);
     wireSend (sendRow2, 1);
 
+    outputRow.bind (&t);
+    outputRow.onChanged = [this] { if (onChange) onChange(); };
+    outputRow.onAuxCreated = [this]
+    {
+        if (onChange) onChange();
+        if (onRequestRebuild)
+            juce::MessageManager::callAsync ([cb = onRequestRebuild] { if (cb) cb(); });
+    };
+    addAndMakeVisible (outputRow);
+
     // Compact 20px Logic Pro inline Pan Wheel!
     if (auto* vp = t.getVolumePlugin())
         panWheel.setPan (vp->getPan(), false);
@@ -225,6 +235,11 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     soloBtn.setClickingTogglesState (true);
     soloBtn.setToggleState (t.isSolo (false), juce::dontSendNotification);
     soloBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kPurplePlay);
+    if (isAuxBus)
+    {
+        soloBtn.setButtonText ("S*");
+        soloBtn.setTooltip ("Solo (Solo-Safe enabled: stays audible when other tracks are soloed)");
+    }
     soloBtn.onClick = [this] { track->setSolo (soloBtn.getToggleState()); if (onChange) onChange(); };
     addAndMakeVisible (soloBtn);
 
@@ -292,6 +307,7 @@ void MixerView::Strip::refreshPluginSlots()
 
     sendRow1.refreshFromTrack();
     sendRow2.refreshFromTrack();
+    outputRow.refreshFromTrack();
     resized();
 }
 
@@ -376,6 +392,7 @@ void MixerView::Strip::resized()
     const bool showSend2 = (showSends && (sendRow1.isAssigned() || sendRow2.isAssigned()));
     sendRow1.setVisible (showSends);
     sendRow2.setVisible (showSend2);
+    outputRow.setVisible (showSends);
     if (showSends)
     {
         a.removeFromTop (1);
@@ -385,6 +402,8 @@ void MixerView::Strip::resized()
             a.removeFromTop (2);
             sendRow2.setBounds (a.removeFromTop (18));
         }
+        a.removeFromTop (2);
+        outputRow.setBounds (a.removeFromTop (16));
         a.removeFromTop (3);
     }
 
@@ -513,6 +532,45 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     };
     addAndMakeVisible (addAuxBtn);
 
+    // Master Bus (Stereo Out) Audio FX Insert Slots!
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& slot = masterFxSlots[static_cast<size_t> (s)];
+        slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
+        slot.onOpenGui = [this, s]
+        {
+            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            if (s < fxs.size())
+            {
+                fxs[s]->showWindowExplicitly();
+                if (fxs[s]->windowState != nullptr && fxs[s]->windowState->pluginWindow != nullptr)
+                    fxs[s]->windowState->pluginWindow->toFront (true);
+            }
+        };
+        slot.onToggleBypass = [this, s]
+        {
+            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            if (s < fxs.size())
+            {
+                fxs[s]->setEnabled (! fxs[s]->isEnabled());
+                refreshMasterSlots();
+                if (onMasterFxChanged) onMasterFxChanged();
+            }
+        };
+        slot.onOpenMenu = [this, s, &slot]
+        {
+            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+            TabLogicPluginSlots::showMasterPluginSlotMenu (&slot, edit, existing, [this]
+            {
+                refreshMasterSlots();
+                if (onMasterFxChanged) onMasterFxChanged();
+            });
+        };
+        addAndMakeVisible (slot);
+    }
+    refreshMasterSlots();
+
     fader.setSliderStyle (juce::Slider::LinearVertical);
     fader.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     fader.setRange (-60.0, 6.0, 0.1);
@@ -546,6 +604,20 @@ MixerView::MasterStrip::~MasterStrip()
     meter.setMeasurer (nullptr);
 }
 
+void MixerView::MasterStrip::refreshMasterSlots()
+{
+    auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+    for (int s = 0; s < 2; ++s)
+    {
+        auto& slot = masterFxSlots[static_cast<size_t> (s)];
+        if (s < fxs.size())
+            slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
+        else
+            slot.setSlotState ("+ Master FX", false, false);
+    }
+    resized();
+}
+
 void MixerView::MasterStrip::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
@@ -565,7 +637,19 @@ void MixerView::MasterStrip::resized()
     subLabel.setBounds (a.removeFromTop (12));
     a.removeFromTop (4);
     addAuxBtn.setBounds (a.removeFromTop (21));
-    a.removeFromTop (8);
+    a.removeFromTop (4);
+    const int visMaster = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
+    for (int s = 0; s < 2; ++s)
+    {
+        const bool show = (s < visMaster);
+        masterFxSlots[static_cast<size_t> (s)].setVisible (show);
+        if (show)
+        {
+            masterFxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (16));
+            a.removeFromTop (2);
+        }
+    }
+    a.removeFromTop (4);
     a.removeFromBottom (22);
     dbLabel.setBounds (a.removeFromBottom (13));
     a.removeFromBottom (2);
@@ -587,6 +671,7 @@ MixerView::MixerView (te::Edit& editToUse)
 
     masterStrip = std::make_unique<MasterStrip> (edit);
     masterStrip->onAuxAdded = [this] { rebuildStrips(); if (onMixChanged) onMixChanged(); };
+    masterStrip->onMasterFxChanged = [this] { if (onMixChanged) onMixChanged(); };
     addAndMakeVisible (*masterStrip);
 
     rebuildStrips();

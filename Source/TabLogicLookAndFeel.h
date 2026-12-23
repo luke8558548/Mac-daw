@@ -52,9 +52,31 @@ namespace TabLogicTheme
             0xff4d8966, // Forest / Bass
             0xff633b9b, // Pad / Synth
             0xffcfac77, // Drums / Amber
-            0xff5d8ac9  // Guitar / FX
+            0xff5d8ac9, // Guitar / Cerulean
+            0xffd46158, // Lead / Coral
+            0xff43a69b, // Keys / Teal
+            0xffc97a9b, // Vox / Rose
+            0xff9db54a  // Strings / Olive Gold
         };
-        return juce::Colour (palette[static_cast<size_t> (std::abs (index)) % 6]);
+        return juce::Colour (palette[static_cast<size_t> (std::abs (index)) % 10]);
+    }
+
+    inline const char* trackPaletteName (int index)
+    {
+        static const char* kNames[10] = {
+            "Meadow Green", "Warm Honey", "Forest", "Studio Violet", "Amber",
+            "Cerulean", "Coral", "Teal", "Rose", "Olive Gold"
+        };
+        return kNames[static_cast<size_t> (std::abs (index)) % 10];
+    }
+
+    template <typename TrackType>
+    inline juce::Colour colourForTrack (const TrackType& track, int fallbackIndex)
+    {
+        const int customIdx = static_cast<int> (track.state.getProperty ("tabLogicColour", -1));
+        if (customIdx >= 0)
+            return trackColour (customIdx);
+        return trackColour (fallbackIndex);
     }
 
     inline void drawTapeThread (juce::Graphics& g, float x, float y, float width)

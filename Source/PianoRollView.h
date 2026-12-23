@@ -41,6 +41,10 @@ public:
     void   setCatchEnabled (bool shouldCatch);
     bool   isControllerLaneVisible() const noexcept { return showControllerLane; }
     void   setControllerLaneVisible (bool show);
+    bool   isScaleFoldEnabled() const noexcept      { return scaleFoldEnabled; }
+    void   setScaleFoldEnabled (bool fold);
+    void   applyStrumSelection (bool upward = true, double stepBeats = 0.0625);
+    void   applyVelocityRamp (int startVel = 64, int endVel = 118);
     void   setLeftTool (EditorTool t);
     void   setRightTool (EditorTool t);
     EditorTool getLeftTool() const noexcept  { return leftTool; }
@@ -88,6 +92,7 @@ private:
     te::MidiClip* getOrCreateMidiClip() const;
     bool isNoteInSelectedScale (int midiNote) const;
     int  snapNoteToSelectedScale (int midiNote) const;
+    std::vector<int> getVisiblePitchRows() const;
 
     // Geometry + coordinate conversion
     float getLeftOriginX() const;
@@ -108,6 +113,7 @@ private:
     bool showGhostNotes = true;
     bool showLocalInspector = true;
     bool showControllerLane = true;
+    bool scaleFoldEnabled = false;
     bool catchPlayhead = true;
     LaneMode laneMode = LaneMode::Velocity;
     EditorTool leftTool  = EditorTool::Pointer;
@@ -156,6 +162,7 @@ private:
     juce::ComboBox    laneModeBox;
     LogicToolSelector toolSelector;
     juce::TextButton  ghostBtn      { "Ghost" };
+    juce::TextButton  foldBtn       { "Fold" };
 
     // Dedicated Horizontal & Vertical Zoom controls (Logic Pro top-right)
     juce::Label  hZoomLabel { {}, "H" };

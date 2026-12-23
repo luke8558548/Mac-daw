@@ -463,6 +463,7 @@ te::Clip* TimelineView::duplicateClipOntoTrack (te::Clip& src, double newStartSe
         if (dup == nullptr) return nullptr;
         dup->setFadeIn (wc->getFadeIn());
         dup->setFadeOut (wc->getFadeOut());
+        dup->setGainDB (wc->getGainDB());
         selectedClip = dup.get();
         return dup.get();
     }
@@ -761,7 +762,19 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
     m.addItem (4, "Split at Playhead   Cmd+T");
     if (isWave)
     {
+        auto* wcCur = dynamic_cast<te::WaveAudioClip*> (&clip);
+        const float curGain = wcCur != nullptr ? wcCur->getGainDB() : 0.0f;
+        juce::PopupMenu cg;
+        cg.addItem (20, "+6.0 dB",         true, std::abs (curGain - 6.0f) < 0.2f);
+        cg.addItem (21, "+3.0 dB",         true, std::abs (curGain - 3.0f) < 0.2f);
+        cg.addItem (22, "+1.5 dB",         true, std::abs (curGain - 1.5f) < 0.2f);
+        cg.addItem (23, "0.0 dB (Unity)",  true, std::abs (curGain) < 0.2f);
+        cg.addItem (24, "-1.5 dB",         true, std::abs (curGain + 1.5f) < 0.2f);
+        cg.addItem (25, "-3.0 dB",         true, std::abs (curGain + 3.0f) < 0.2f);
+        cg.addItem (26, "-6.0 dB",         true, std::abs (curGain + 6.0f) < 0.2f);
+        cg.addItem (27, "-12.0 dB",        true, std::abs (curGain + 12.0f) < 0.2f);
         m.addSeparator();
+        m.addSubMenu ("Clip Gain (Pre-FX)", cg);
         m.addItem (5, "Apply Smooth Fade In / Out (0.25s)");
         m.addItem (6, "Clear Fades");
     }
@@ -811,6 +824,14 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 break;
             case 7:
                 safeThis->deleteSelectedClip();
+                break;
+            case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27:
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (safeThis->selectedClip))
+                {
+                    static constexpr float kGains[8] = { 6.0f, 3.0f, 1.5f, 0.0f, -1.5f, -3.0f, -6.0f, -12.0f };
+                    wc->setGainDB (kGains[id - 20]);
+                    safeThis->repaint();
+                }
                 break;
             default: break;
         }
@@ -942,7 +963,7 @@ void TimelineView::paint (juce::Graphics& g)
     {
         auto* track = tracks[i];
         const float y = tracksY + static_cast<float> (i) * trackHeight;
-        const auto tCol = TabLogicTheme::trackColour (i);
+        const auto tCol = TabLogicTheme::colourForTrack (*track, i);
         const bool isSel = (i == selectedTrackIdx);
 
         if (isSel)
@@ -1174,6 +1195,7 @@ void TimelineView::paint (juce::Graphics& g)
 
                 if (! peaks.empty())
                 {
+                    const float gainLin = juce::Decibels::decibelsToGain (wc->getGainDB());
                     g.setColour (TabLogicTheme::kForestBg.withAlpha (0.82f));
                     const int numCols = juce::jmax (1, static_cast<int> (body.getWidth()));
                     for (int col = 0; col < numCols; ++col)
@@ -1181,9 +1203,22 @@ void TimelineView::paint (juce::Graphics& g)
                         const size_t idx = juce::jmin (peaks.size() - 1,
                                                        static_cast<size_t> ((static_cast<double> (col) / static_cast<double> (numCols))
                                                                             * static_cast<double> (peaks.size())));
-                        const float amp = juce::jmax (0.04f, peaks[idx]) * halfH;
+                        const float scaled = juce::jlimit (0.04f, 1.0f, peaks[idx] * gainLin);
+                        const float amp = scaled * halfH;
                         g.fillRect (body.getX() + static_cast<float> (col), midY - amp, 1.2f, amp * 2.0f);
                     }
+                }
+
+                // Pro Tools–style Clip Gain badge when non-zero!
+                if (std::abs (wc->getGainDB()) > 0.05f && body.getWidth() > 46.0f)
+                {
+                    const juce::String gTxt = (wc->getGainDB() > 0.0f ? "+" : "") + juce::String (wc->getGainDB(), 1) + " dB";
+                    juce::Rectangle<float> cgR (r.getX() + 4.0f, r.getBottom() - 15.0f, 44.0f, 13.0f);
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.82f));
+                    g.fillRoundedRectangle (cgR, 3.0f);
+                    g.setColour (TabLogicTheme::kAmberTape);
+                    g.setFont (TabLogicTheme::lcdFont (8.2f));
+                    g.drawText (gTxt, cgR.toNearestInt(), juce::Justification::centred);
                 }
 
                 // Interactive Logic Pro Fade In / Fade Out curves + corner handles
@@ -1924,6 +1959,15 @@ void TimelineView::showTrackHeaderContextMenu (int trackIdx)
     m.addSectionHeader (track->getName());
     m.addItem (1, "Rename Track...   Shift+Return");
     m.addItem (2, "Reset Volume to 0.0 dB");
+
+    juce::PopupMenu colMenu;
+    const int curColIdx = static_cast<int> (track->state.getProperty ("tabLogicColour", -1));
+    colMenu.addItem (100, "Default Colour", true, curColIdx < 0);
+    colMenu.addSeparator();
+    for (int ci = 0; ci < 10; ++ci)
+        colMenu.addItem (101 + ci, TabLogicTheme::trackPaletteName (ci), true, curColIdx == ci);
+    m.addSubMenu ("Track Colour", colMenu);
+
     m.addSeparator();
     m.addItem (3, track->isMuted (false) ? "Unmute Track" : "Mute Track");
     m.addItem (4, track->isSolo (false)  ? "Unsolo Track" : "Solo Track");
@@ -1963,6 +2007,12 @@ void TimelineView::showTrackHeaderContextMenu (int trackIdx)
         else if (id == 4)
         {
             tr->setSolo (! tr->isSolo (false));
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            safeThis->repaint();
+        }
+        else if (id >= 100 && id <= 110)
+        {
+            tr->state.setProperty ("tabLogicColour", id == 100 ? -1 : (id - 101), nullptr);
             if (safeThis->onMixChanged) safeThis->onMixChanged();
             safeThis->repaint();
         }

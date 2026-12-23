@@ -69,6 +69,8 @@ namespace
         kTransRewind,
         kTransCycle,
         kTransClick,
+        kTransCountIn,
+        kTransLowLatency,
         kTransBpmUp,
         kTransBpmDown,
         // Plugins
@@ -226,12 +228,15 @@ MainComponent::~MainComponent()
     stopTimer();
     releaseAllMusicalTypingNotes();
     musicalTypingWindow.reset();
+    llmBypassedPlugins.clear();
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
     engine.getDeviceManager().deviceManager.removeAudioCallback (this);
     setLookAndFeel (nullptr);
     destroyWorkspaceViews();
+    llmBypassedPlugins.clear();
+    lowLatencyMode = false;
     edit.reset();
 }
 
@@ -390,6 +395,8 @@ bool MainComponent::openSessionPackage (const juce::File& packageDir)
         edit->getTransport().stop (false, false);
 
     destroyWorkspaceViews();
+    llmBypassedPlugins.clear();
+    lowLatencyMode = false;
     edit.reset();
 
     currentSongName = packageDir.getFileNameWithoutExtension();
@@ -454,6 +461,8 @@ void MainComponent::newProject (const juce::String& name)
     auto editFile = pkgDir.getChildFile ("mac_project.tracktionedit");
 
     destroyWorkspaceViews();
+    llmBypassedPlugins.clear();
+    lowLatencyMode = false;
     edit.reset();
 
     currentSongName = song;
@@ -716,8 +725,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTransRecord,   "Record   R");
         m.addItem (kTransRewind,   "Return to Bar 1   Return");
         m.addSeparator();
-        m.addItem (kTransCycle,    "Cycle / Loop   C",         true, edit->getTransport().looping.get());
-        m.addItem (kTransClick,    "Metronome Click   K",      true, edit->clickTrackEnabled.get());
+        m.addItem (kTransCycle,      "Cycle / Loop   C",                  true, edit->getTransport().looping.get());
+        m.addItem (kTransClick,      "Metronome Click   K",               true, edit->clickTrackEnabled.get());
+        m.addItem (kTransCountIn,    "Count-In (1 Bar)   Shift+K",        true, isCountInEnabled());
+        m.addItem (kTransLowLatency, "Low-Latency Monitoring Mode",       true, lowLatencyMode);
         m.addSeparator();
         m.addItem (kTransBpmUp,    "Tempo +1 BPM");
         m.addItem (kTransBpmDown,  "Tempo -1 BPM");
@@ -805,9 +816,11 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTransPlayStop: onPlayToggle(); break;
         case kTransRecord:   onRecordToggle(); break;
         case kTransRewind:   onRewindToStart(); break;
-        case kTransCycle:    toggleCycle(); break;
-        case kTransClick:    toggleClick(); break;
-        case kTransBpmUp:    adjustBpm (1.0); break;
+        case kTransCycle:      toggleCycle(); break;
+        case kTransClick:      toggleClick(); break;
+        case kTransCountIn:    toggleCountIn(); break;
+        case kTransLowLatency: toggleLowLatencyMode(); break;
+        case kTransBpmUp:      adjustBpm (1.0); break;
         case kTransBpmDown:  adjustBpm (-1.0); break;
 
         case kPlugQuickSearch:
@@ -1268,6 +1281,63 @@ void MainComponent::toggleClick()
 {
     edit->clickTrackEnabled = ! edit->clickTrackEnabled;
     updateToolbarStates();
+    menuItemsChanged();
+}
+
+bool MainComponent::isCountInEnabled() const
+{
+    return edit != nullptr && edit->getCountInMode() != te::Edit::CountIn::none;
+}
+
+void MainComponent::toggleCountIn()
+{
+    const bool next = ! isCountInEnabled();
+    edit->setCountInMode (next ? te::Edit::CountIn::oneBar : te::Edit::CountIn::none);
+    syncStatusLabel.setText (next ? "Recording Count-In: 1 Bar ON" : "Recording Count-In: OFF",
+                             juce::dontSendNotification);
+    menuItemsChanged();
+}
+
+void MainComponent::toggleLowLatencyMode()
+{
+    lowLatencyMode = ! lowLatencyMode;
+    if (lowLatencyMode)
+    {
+        llmBypassedPlugins.clear();
+        auto checkList = [this] (te::PluginList& list)
+        {
+            for (auto* p : list)
+            {
+                if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                {
+                    if (ext->isEnabled() && ext->getLatencySeconds() > 0.015)
+                    {
+                        ext->setEnabled (false);
+                        llmBypassedPlugins.push_back (ext);
+                    }
+                }
+            }
+        };
+        for (auto* t : te::getAudioTracks (*edit))
+            checkList (t->pluginList);
+        checkList (edit->getMasterPluginList());
+
+        syncStatusLabel.setText ("Low-Latency Monitoring ON (bypassed "
+                                 + juce::String (static_cast<int> (llmBypassedPlugins.size()))
+                                 + " high-latency plugin(s) >15ms)", juce::dontSendNotification);
+    }
+    else
+    {
+        for (auto& ext : llmBypassedPlugins)
+            if (ext != nullptr)
+                ext->setEnabled (true);
+        llmBypassedPlugins.clear();
+        syncStatusLabel.setText ("Low-Latency Monitoring OFF (all plugins restored)",
+                                 juce::dontSendNotification);
+    }
+    inspectorView->refreshFromEdit();
+    if (activeBottomPane == BottomPane::Mixer)
+        mixerView->rebuildStrips();
     menuItemsChanged();
 }
 
@@ -1815,6 +1885,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'a') { timelineView->toggleAutomation(); menuItemsChanged(); return true; }
     if (c == 'b') { toggleBottomPane (BottomPane::SmartControls); return true; }
     if (c == 'c') { toggleCycle(); return true; }
+    if (c == 'k' && key.getModifiers().isShiftDown()) { toggleCountIn(); return true; }
     if (c == 'k') { toggleClick(); return true; }
     if (c == 'i') { toggleInspector(); return true; }
     if (c == 'e' || c == 'p') { toggleBottomPane (BottomPane::PianoRoll); return true; }

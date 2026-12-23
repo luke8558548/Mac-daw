@@ -304,6 +304,93 @@ namespace TabLogicPluginSlots
         }
     }
 
+    inline juce::Array<te::ExternalPlugin*> getMasterAudioFx (te::Edit& edit)
+    {
+        juce::Array<te::ExternalPlugin*> res;
+        for (auto* p : edit.getMasterPluginList())
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                if (! ext->desc.isInstrument)
+                    res.add (ext);
+        return res;
+    }
+
+    inline bool moveAudioFxSlot (te::PluginList& list, te::ExternalPlugin* plugin, int delta)
+    {
+        if (plugin == nullptr || delta == 0)
+            return false;
+        juce::Array<te::ExternalPlugin*> fxs;
+        for (auto* p : list)
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                if (! ext->desc.isInstrument)
+                    fxs.add (ext);
+
+        const int fxPos = fxs.indexOf (plugin);
+        const int targetFxPos = fxPos + delta;
+        if (fxPos < 0 || targetFxPos < 0 || targetFxPos >= fxs.size())
+            return false;
+
+        const int listTargetIdx = list.indexOf (fxs[targetFxPos]);
+        if (listTargetIdx < 0)
+            return false;
+
+        // Reorder safely in Tracktion ValueTree!
+        auto stateTree = plugin->state;
+        auto parentTree = stateTree.getParent();
+        if (! parentTree.isValid())
+            return false;
+        const int curTreeIdx = parentTree.indexOf (stateTree);
+        const int dstTreeIdx = parentTree.indexOf (fxs[targetFxPos]->state);
+        if (curTreeIdx < 0 || dstTreeIdx < 0)
+            return false;
+        parentTree.moveChild (curTreeIdx, dstTreeIdx, nullptr);
+        return true;
+    }
+
+    inline te::ExternalPlugin* loadMasterPluginIntoSlot (te::Edit& edit,
+                                                         const juce::PluginDescription& desc,
+                                                         te::ExternalPlugin* existingInSlot = nullptr,
+                                                         bool autoOpenGui = true,
+                                                         juce::String* errorOut = nullptr)
+    {
+        auto& masterList = edit.getMasterPluginList();
+        int insertIndex = 0;
+        if (existingInSlot != nullptr)
+        {
+            insertIndex = masterList.indexOf (existingInSlot);
+            if (insertIndex < 0) insertIndex = 0;
+            existingInSlot->deleteFromParent();
+        }
+        else
+        {
+            const int volIdx = masterList.indexOf (edit.getMasterVolumePlugin().get());
+            insertIndex = (volIdx >= 0) ? volIdx : masterList.size();
+        }
+
+        auto plugin = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
+        auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+        if (ext == nullptr)
+        {
+            if (errorOut != nullptr) *errorOut = "Could not create Master FX plugin for " + desc.name;
+            return nullptr;
+        }
+
+        const auto loadErr = ext->getLoadError();
+        if (ext->getAudioPluginInstance() == nullptr && ! ext->isInitialisingAsync())
+        {
+            if (errorOut != nullptr)
+                *errorOut = "Failed to load " + desc.name + (loadErr.isNotEmpty() ? (": " + loadErr) : "");
+            return nullptr;
+        }
+
+        masterList.insertPlugin (*plugin, insertIndex, nullptr);
+        edit.restartPlayback();
+        recordRecentPlugin (desc);
+
+        if (autoOpenGui)
+            showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ext));
+        return ext;
+    }
+
     inline te::ExternalPlugin* loadPluginIntoSlot (te::Edit& edit,
                                                    te::AudioTrack& track,
                                                    const juce::PluginDescription& desc,
@@ -435,13 +522,14 @@ namespace TabLogicPluginSlots
     {
     public:
         PluginPickerPopover (te::Edit& editToUse,
-                             te::AudioTrack& trackToUse,
+                             te::AudioTrack* trackToUse,
                              SlotKind kindToUse,
                              te::ExternalPlugin* existingToUse,
                              std::function<void (SlotKind)> onBrowseFull,
                              std::function<void ()> onChangedCb)
             : edit (editToUse),
-              track (&trackToUse),
+              track (trackToUse),
+              isMasterTarget (trackToUse == nullptr),
               kind (kindToUse),
               existing (existingToUse),
               browseFullCb (std::move (onBrowseFull)),
@@ -538,11 +626,41 @@ namespace TabLogicPluginSlots
                     if (existing != nullptr)
                     {
                         existing->deleteFromParent();
+                        edit.restartPlayback();
                         if (changedCb) changedCb();
                     }
                     dismissPopover();
                 };
                 addAndMakeVisible (removeBtn);
+
+                if (kind == SlotKind::AudioFx)
+                {
+                    moveUpBtn.setTooltip ("Move FX Slot Earlier in Chain");
+                    moveUpBtn.onClick = [this]
+                    {
+                        auto& plist = isMasterTarget ? edit.getMasterPluginList() : track->pluginList;
+                        if (existing != nullptr && moveAudioFxSlot (plist, existing.get(), -1))
+                        {
+                            edit.restartPlayback();
+                            if (changedCb) changedCb();
+                        }
+                        dismissPopover();
+                    };
+                    addAndMakeVisible (moveUpBtn);
+
+                    moveDnBtn.setTooltip ("Move FX Slot Later in Chain");
+                    moveDnBtn.onClick = [this]
+                    {
+                        auto& plist = isMasterTarget ? edit.getMasterPluginList() : track->pluginList;
+                        if (existing != nullptr && moveAudioFxSlot (plist, existing.get(), 1))
+                        {
+                            edit.restartPlayback();
+                            if (changedCb) changedCb();
+                        }
+                        dismissPopover();
+                    };
+                    addAndMakeVisible (moveDnBtn);
+                }
             }
 
             // Auto-focused Spotlight search box
@@ -606,24 +724,26 @@ namespace TabLogicPluginSlots
                     qb->setTooltip ("1-Click Stock Load: " + match.name + " [" + match.pluginFormatName + "]");
                     qb->onClick = [this, match]
                     {
-                        if (alreadyActivated || track == nullptr) return;
+                        if (alreadyActivated || (! isMasterTarget && track == nullptr)) return;
                         alreadyActivated = true;
                         auto cb = changedCb;
                         auto safeTrack = track;
+                        const bool master = isMasterTarget;
                         auto safeExisting = existing;
                         auto k = kind;
                         auto& ed = edit;
                         dismissPopover();
-                        juce::MessageManager::callAsync ([&ed, safeTrack, match, k, safeExisting, cb]
+                        juce::MessageManager::callAsync ([&ed, safeTrack, master, match, k, safeExisting, cb]
                         {
-                            if (safeTrack != nullptr)
-                            {
-                                juce::String err;
-                                auto* loaded = loadPluginIntoSlot (ed, *safeTrack, match, k, safeExisting.get(), true, &err);
-                                if (loaded == nullptr && err.isNotEmpty())
-                                    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Issue", err);
-                                if (cb) cb();
-                            }
+                            juce::String err;
+                            te::ExternalPlugin* loaded = nullptr;
+                            if (master)
+                                loaded = loadMasterPluginIntoSlot (ed, match, safeExisting.get(), true, &err);
+                            else if (safeTrack != nullptr)
+                                loaded = loadPluginIntoSlot (ed, *safeTrack, match, k, safeExisting.get(), true, &err);
+                            if (loaded == nullptr && err.isNotEmpty())
+                                juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Issue", err);
+                            if (cb) cb();
                         });
                     };
                     quickStockBtns.add (qb);
@@ -697,6 +817,13 @@ namespace TabLogicPluginSlots
             {
                 a.removeFromTop (6);
                 auto act = a.removeFromTop (26);
+                if (kind == SlotKind::AudioFx)
+                {
+                    moveDnBtn.setBounds (act.removeFromRight (28));
+                    act.removeFromRight (4);
+                    moveUpBtn.setBounds (act.removeFromRight (28));
+                    act.removeFromRight (6);
+                }
                 const int bw = (act.getWidth() - 10) / 3;
                 openGuiBtn.setBounds (act.removeFromLeft (bw));
                 act.removeFromLeft (5);
@@ -885,30 +1012,33 @@ namespace TabLogicPluginSlots
 
         void activateRow (int row)
         {
-            if (alreadyActivated || track == nullptr || row < 0 || row >= static_cast<int> (filtered.size()))
+            if (alreadyActivated || (! isMasterTarget && track == nullptr)
+                || row < 0 || row >= static_cast<int> (filtered.size()))
                 return;
             alreadyActivated = true;
 
             const auto desc = filtered[static_cast<size_t> (row)];
             auto cb = changedCb;
             auto safeTrack = track;
+            const bool master = isMasterTarget;
             auto safeExisting = existing;
             auto k = kind;
             auto& ed = edit;
 
             dismissPopover();
 
-            juce::MessageManager::callAsync ([&ed, safeTrack, desc, k, safeExisting, cb]
+            juce::MessageManager::callAsync ([&ed, safeTrack, master, desc, k, safeExisting, cb]
             {
-                if (safeTrack != nullptr)
-                {
-                    juce::String err;
-                    auto* loaded = loadPluginIntoSlot (ed, *safeTrack, desc, k, safeExisting.get(), true, &err);
-                    if (loaded == nullptr && err.isNotEmpty())
-                        juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon,
-                                                                "Plugin Load Issue", err);
-                    if (cb) cb();
-                }
+                juce::String err;
+                te::ExternalPlugin* loaded = nullptr;
+                if (master)
+                    loaded = loadMasterPluginIntoSlot (ed, desc, safeExisting.get(), true, &err);
+                else if (safeTrack != nullptr)
+                    loaded = loadPluginIntoSlot (ed, *safeTrack, desc, k, safeExisting.get(), true, &err);
+                if (loaded == nullptr && err.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon,
+                                                            "Plugin Load Issue", err);
+                if (cb) cb();
             });
         }
 
@@ -1004,6 +1134,7 @@ namespace TabLogicPluginSlots
 
         te::Edit& edit;
         te::AudioTrack::Ptr track;
+        bool isMasterTarget = false;
         SlotKind kind;
         te::ExternalPlugin::Ptr existing;
         std::function<void (SlotKind)> browseFullCb;
@@ -1026,6 +1157,8 @@ namespace TabLogicPluginSlots
         juce::TextButton openGuiBtn { "Open GUI" };
         juce::TextButton bypassBtn  { "Bypass" };
         juce::TextButton removeBtn  { "No Plug-in" };
+        juce::TextButton moveUpBtn  { "Up" };
+        juce::TextButton moveDnBtn  { "Dn" };
 
         juce::TextEditor searchBox;
         juce::OwnedArray<juce::TextButton> quickStockBtns;
@@ -1038,7 +1171,7 @@ namespace TabLogicPluginSlots
         juce::TextButton manageBtn { "Open Full Plugin Manager / Scanner..." };
     };
 
-    /** Launches the anchored Logic Pro 11–style Search Plug-ins popover cleanly from any slot! */
+    /** Launches the anchored Logic Pro 11–style Search Plug-ins popover cleanly from any track slot! */
     inline void showPluginSlotMenu (juce::Component* targetButton,
                                     te::Edit& edit,
                                     te::AudioTrack& track,
@@ -1048,8 +1181,24 @@ namespace TabLogicPluginSlots
                                     std::function<void ()> onChanged)
     {
         auto content = std::make_unique<PluginPickerPopover> (
-            edit, track, kind, existingInSlot,
+            edit, &track, kind, existingInSlot,
             std::move (onBrowseFullList),
+            std::move (onChanged));
+
+        auto anchor = targetButton != nullptr ? targetButton->getScreenBounds()
+                                              : juce::Rectangle<int> (200, 200, 40, 24);
+        juce::CallOutBox::launchAsynchronously (std::move (content), anchor, nullptr);
+    }
+
+    /** Launches the Search Plug-ins popover targeting Stereo Out (Master Bus Audio FX)! */
+    inline void showMasterPluginSlotMenu (juce::Component* targetButton,
+                                          te::Edit& edit,
+                                          te::ExternalPlugin* existingInSlot,
+                                          std::function<void ()> onChanged)
+    {
+        auto content = std::make_unique<PluginPickerPopover> (
+            edit, nullptr, SlotKind::AudioFx, existingInSlot,
+            nullptr,
             std::move (onChanged));
 
         auto anchor = targetButton != nullptr ? targetButton->getScreenBounds()
