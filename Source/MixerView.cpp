@@ -370,11 +370,10 @@ void MixerView::Strip::resized()
         eqThumbBounds = {};
     }
 
-    // Compact Logic Pro dynamic slots -> ALWAYS preserves a tall, comfortable Volume Fader!
-    const bool hasMidiFx = (track != nullptr && TabLogicMidiFx::getTrackMidiFx (*track) != nullptr);
-    const bool showMidiFx = (! isAuxBus && (hasMidiFx || getHeight() >= 320));
-    midiFxSlot.setVisible (showMidiFx);
-    if (showMidiFx)
+    // Only show MIDI FX slot if explicitly enabled from MIDI menu (keeps Mixer strips clean & faders tall!)
+    const bool hasMidiFx = (! isAuxBus && track != nullptr && TabLogicMidiFx::getTrackMidiFx (*track) != nullptr);
+    midiFxSlot.setVisible (hasMidiFx);
+    if (hasMidiFx)
     {
         midiFxSlot.setBounds (a.removeFromTop (16));
         a.removeFromTop (2);
@@ -498,21 +497,45 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     addAndMakeVisible (subLabel);
 
     addAuxBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent.darker (0.25f));
-    addAuxBtn.setTooltip ("Add Reverb / Delay / Chorus / Custom Aux Bus Return");
+    addAuxBtn.setTooltip ("Create an Empty Aux Bus or a Go-To Reverb / Delay Preset Bus");
     addAuxBtn.onClick = [this]
     {
         juce::PopupMenu m;
-        m.addSectionHeader ("CREATE AUX BUS RETURN");
-        m.addItem (1, "Bus 1 — Reverb (Hall)");
-        m.addItem (2, "Bus 2 — Delay (Stereo)");
-        m.addItem (3, "Bus 3 — Chorus / Mod");
-        m.addItem (4, "Bus 4 — Custom Aux FX");
+        m.addSectionHeader ("CREATE EMPTY AUX BUS");
+        m.addItem (1, "Bus 1  (Empty Aux)");
+        m.addItem (2, "Bus 2  (Empty Aux)");
+        m.addItem (3, "Bus 3  (Empty Aux)");
+        m.addItem (4, "Bus 4  (Empty Aux)");
+        m.addSeparator();
+        m.addSectionHeader ("★ GO-TO REVERB / DELAY PRESETS");
+        m.addItem (20, "Bus 1 — Valhalla VintageVerb");
+        m.addItem (21, "Bus 1 — UADx Capitol Chambers");
+        m.addItem (22, "Bus 1 — Arturia Rev PLATE-140");
+        m.addItem (23, "Bus 2 — Soundtoys EchoBoy Jr");
+        m.addItem (24, "Bus 2 — UADx Galaxy Tape Echo");
+
         juce::Component::SafePointer<MasterStrip> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addAuxBtn), [safeThis] (int id)
         {
-            if (safeThis == nullptr || id < 1 || id > TrackSendsState::kNumBuses) return;
-            TrackSendsState::ensureAuxBusTrack (safeThis->edit, id - 1);
-            safeThis->edit.restartPlayback();
+            if (safeThis == nullptr || id == 0) return;
+            if (id >= 1 && id <= TrackSendsState::kNumBuses)
+            {
+                TrackSendsState::ensureAuxBusTrack (safeThis->edit, id - 1);
+                safeThis->edit.restartPlayback();
+            }
+            else if (id >= 20 && id <= 24)
+            {
+                struct BusPreset { int bus; const char* shortNm; const char* needle; };
+                static const BusPreset kPresets[5] = {
+                    { 0, "VintageVerb", "ValhallaVintageVerb" },
+                    { 0, "Chambers",    "UADx Capitol Chambers" },
+                    { 0, "PLATE-140",   "Rev PLATE-140" },
+                    { 1, "EchoBoy Jr",  "EchoBoy Jr" },
+                    { 1, "Galaxy Echo", "UADx Galaxy Tape" }
+                };
+                const auto& pr = kPresets[id - 20];
+                TrackSendsState::ensureAuxBusWithPreset (safeThis->edit, pr.bus, pr.shortNm, pr.needle);
+            }
             if (safeThis->onAuxAdded) safeThis->onAuxAdded();
         });
     };

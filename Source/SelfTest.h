@@ -335,7 +335,7 @@ namespace TabLogicSelfTest
                      conflictMsg);
         }
 
-        // Verify REAL Aux Bus Send/Return audio routing (Bus 1 Reverb + Bus 2 Delay)
+        // Verify REAL Empty Aux Bus Send/Return audio routing (Bus 1..3 created EMPTY with NO forced stock FX!)
         {
             auto auxSends = TrackSendsState::loadFromTrack (*piano);
             auxSends.slots[0].gainDb = -8.0; auxSends.slots[0].enabled = true;
@@ -348,26 +348,26 @@ namespace TabLogicSelfTest
                     ++auxSendCount;
 
             auto auxBuses = TrackSendsState::getAuxBusTracks (*edit);
-            bool hasReverbBus = false, hasDelayBus = false;
+            bool allCleanEmpty = (auxBuses.size() == 2);
             for (auto* b : auxBuses)
             {
-                if (b->pluginList.findFirstPluginOfType<te::ReverbPlugin>() != nullptr
-                    && b->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr)
-                    hasReverbBus = true;
-                if (b->pluginList.findFirstPluginOfType<te::DelayPlugin>() != nullptr
-                    && b->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr)
-                    hasDelayBus = true;
+                const bool hasReturn = (b->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr);
+                const bool hasStockFx = (b->pluginList.findFirstPluginOfType<te::ReverbPlugin>() != nullptr
+                                         || b->pluginList.findFirstPluginOfType<te::DelayPlugin>() != nullptr
+                                         || b->pluginList.findFirstPluginOfType<te::ChorusPlugin>() != nullptr);
+                if (! hasReturn || hasStockFx)
+                    allCleanEmpty = false;
             }
-            r.check (auxSendCount == 2 && auxBuses.size() == 2 && hasReverbBus && hasDelayBus,
-                     "Real Aux Bus 1 (Reverb) & Bus 2 (Delay) Send/Return plugins wired cleanly",
+            r.check (auxSendCount == 2 && allCleanEmpty,
+                     "Real Aux Bus 1 & Bus 2 created clean & EMPTY (AuxReturn only, no forced stock FX)",
                      "sends=" + juce::String (auxSendCount) + ", auxTracks=" + juce::String (auxBuses.size()));
 
-            // Verify Bus 3 (Chorus) Aux Return creation + ChorusPlugin
+            // Verify Bus 3 clean empty Aux Return creation
             auto* bus3 = TrackSendsState::ensureAuxBusTrack (*edit, 2);
-            const bool hasChorusBus = (bus3 != nullptr
-                                       && bus3->pluginList.findFirstPluginOfType<te::ChorusPlugin>() != nullptr
-                                       && bus3->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr);
-            r.check (hasChorusBus, "Real Aux Bus 3 (Chorus) return track + ChorusPlugin wired cleanly");
+            const bool cleanBus3 = (bus3 != nullptr
+                                    && bus3->pluginList.findFirstPluginOfType<te::AuxReturnPlugin>() != nullptr
+                                    && bus3->pluginList.findFirstPluginOfType<te::ChorusPlugin>() == nullptr);
+            r.check (cleanBus3, "Real Aux Bus 3 return track created clean & empty");
 
             // Verify live TabLogicMidiFxPlugin DSP (Chord Trigger Major -> 3 notes; Transposer +12 -> C5)
             TabLogicMidiFxPlugin::registerWithEngine (engine);
@@ -620,7 +620,7 @@ namespace TabLogicSelfTest
                              juce::String (extraPassed) + "/" + juce::String (extraTested) + " passed"
                              + (extraSummary.isNotEmpty() ? (" — " + extraSummary) : ""));
 
-                // Verify Logic-style 1-click Pro-Q 4 Channel EQ helper (idempotent insert & reuse!)
+                // Verify Logic-style 1-click Pro-Q 4 Channel EQ helper + Go-To Reverb Aux Bus preset!
                 {
                     auto eqEdit = te::createEmptyEdit (engine, testRoot.getChildFile ("proq4_eq.tracktionedit"));
                     eqEdit->ensureNumberOfAudioTracks (1);
@@ -630,6 +630,22 @@ namespace TabLogicSelfTest
                     r.check (pq1 != nullptr && pq1 == pq2 && TabLogicPluginSlots::getTrackProQ4 (*eqTr) == pq1,
                              "Logic-style 1-click Pro-Q 4 EQ inserts once & reopens idempotently");
                     if (pq1 != nullptr) pq1->deleteFromParent();
+
+                    auto* verbBus = TrackSendsState::ensureAuxBusWithPreset (*eqEdit, 0, "VintageVerb", "ValhallaVintageVerb");
+                    bool hasVerbFx = false;
+                    if (verbBus != nullptr)
+                    {
+                        for (auto* p : verbBus->pluginList)
+                            if (auto* ep = dynamic_cast<te::ExternalPlugin*> (p))
+                                if (ep->getName().containsIgnoreCase ("ValhallaVintageVerb") && ep->getAudioPluginInstance() != nullptr)
+                                    hasVerbFx = true;
+                        for (int i = verbBus->pluginList.size(); --i >= 0;)
+                            if (dynamic_cast<te::ExternalPlugin*> (verbBus->pluginList[i]) != nullptr)
+                                verbBus->pluginList[i]->deleteFromParent();
+                    }
+                    r.check (verbBus != nullptr && hasVerbFx,
+                             "Go-To Aux Bus Preset loads ValhallaVintageVerb VST3 onto Bus 1 cleanly");
+
                     if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
                         mm->runDispatchLoopUntil (30);
                     eqEdit.reset();
@@ -750,9 +766,15 @@ namespace TabLogicSelfTest
                      "Timeline Audio WAV import, 256-bin waveform cache, Fades, Loop & Duplicate verified",
                      "imported=" + juce::String (imported ? "yes" : "no") + ", bins=" + juce::String (bins));
 
-            // Verify Cmd+U Set Cycle to Selected Clip & NewTrackFactory (3 Audio + 2 Software tracks)
+            // Verify Cmd+U Set Cycle to Selected Clip & Grid Left/Right Click Tool Selectors
             const bool cycOk = tl.setCycleToSelectedClip() && edit->getTransport().looping.get();
             r.check (cycOk, "Timeline Cmd+U Set Cycle to Selected Region enables loop cleanly");
+
+            tl.setLeftTool (TimelineView::GridTool::Scissors);
+            tl.setRightTool (TimelineView::GridTool::Eraser);
+            r.check (tl.getLeftTool() == TimelineView::GridTool::Scissors
+                     && tl.getRightTool() == TimelineView::GridTool::Eraser,
+                     "Timeline Left-Click & Right-Click Logic Tool selectors verified");
 
             NewTrackSpec audioSpec;
             audioSpec.kind = NewTrackSpec::Kind::Audio;
@@ -804,6 +826,20 @@ namespace TabLogicSelfTest
             PianoRollView pr (*edit);
             pr.setBounds (0, 0, 1100, 420);
             pr.resized();
+
+            // Verify chunky Logic Pro defaults + hideable Velocity/CC lane + Left/Right Click Editor Tools
+            const bool chunkyDefaultsOk = (std::abs (pr.getRowHeight() - 20.0f) < 0.01f
+                                           && std::abs (pr.getPixelsPerBeat() - 76.0) < 0.01
+                                           && pr.isControllerLaneVisible());
+            pr.setControllerLaneVisible (false);
+            const bool velHiddenOk = ! pr.isControllerLaneVisible();
+            pr.setControllerLaneVisible (true);
+            pr.setLeftTool (PianoRollView::EditorTool::Brush);
+            pr.setRightTool (PianoRollView::EditorTool::Velocity);
+            r.check (chunkyDefaultsOk && velHiddenOk && pr.isControllerLaneVisible()
+                     && pr.getLeftTool() == PianoRollView::EditorTool::Brush
+                     && pr.getRightTool() == PianoRollView::EditorTool::Velocity,
+                     "PianoRoll chunky defaults (20px/76px), Vel/CC toggle & Left/Right tools verified");
 
             pr.setHorizontalZoom (120.0);
             pr.setVerticalZoom (20.0f);

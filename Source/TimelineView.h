@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
+#include "TabLogicLookAndFeel.h"
 
 #include <functional>
 #include <map>
@@ -27,6 +28,7 @@ class TimelineView : public juce::Component,
 {
 public:
     enum class AutomationParam { Volume, Pan };
+    enum class GridTool { Pointer, Pencil, Scissors, Fade, Eraser, Loop, ContextMenu };
 
     explicit TimelineView (te::Edit& editToUse);
     ~TimelineView() override;
@@ -40,6 +42,10 @@ public:
     bool isAutomationVisible() const noexcept { return showAutomation; }
     void setAutomationParam (AutomationParam p);
     void addMarkerAtPlayhead();
+    void setLeftTool (GridTool t);
+    void setRightTool (GridTool t);
+    GridTool getLeftTool() const noexcept  { return leftTool; }
+    GridTool getRightTool() const noexcept { return rightTool; }
 
     // Media import & clip helpers (also used by native File menu & SelfTest)
     bool importMediaFile (const juce::File& file, int trackIdx, double startSec);
@@ -79,6 +85,8 @@ private:
 
     CycleHitZone hitTestCycleBar (juce::Point<float> pos, float gridX, float gridW) const;
     void showCycleContextMenu();
+    void showToolPickerMenu (bool forRightClick, juce::Component* anchor);
+    bool applyGridToolAt (GridTool tool, const juce::MouseEvent& e, float gridX, float gridW, float tracksY);
 
     void timerCallback() override;
     double getBpm() const;
@@ -102,11 +110,134 @@ private:
     static constexpr float kToolBarH    = 30.0f;
     static constexpr float kCycleH      = 18.0f;
     static constexpr float kRulerH      = 24.0f;
-    static constexpr float kHeaderW     = 226.0f;
+    static constexpr float kHeaderW     = 242.0f;
+
+    /** Crisp Logic Pro Tool Selector Pill (Left-click or Right-click tool with vector icon!). */
+    struct ToolPillButton : public juce::Button
+    {
+        bool isRightSlot = false;
+        GridTool tool = GridTool::Pointer;
+
+        explicit ToolPillButton (bool rightSlot)
+            : juce::Button (rightSlot ? "Right-Click Tool" : "Left-Click Tool"), isRightSlot (rightSlot)
+        {
+            setTooltip (rightSlot ? "Right-Click / Secondary Tool (Logic Pro)"
+                                  : "Left-Click / Primary Tool (press T for quick menu)");
+        }
+
+        static juce::String toolName (GridTool t)
+        {
+            switch (t)
+            {
+                case GridTool::Pointer:     return "Pointer";
+                case GridTool::Pencil:      return "Pencil";
+                case GridTool::Scissors:    return "Scissors";
+                case GridTool::Fade:        return "Fade";
+                case GridTool::Eraser:      return "Eraser";
+                case GridTool::Loop:        return "Loop";
+                case GridTool::ContextMenu: return "Menu";
+            }
+            return "Pointer";
+        }
+
+        void paintButton (juce::Graphics& g, bool hi, bool down) override
+        {
+            auto b = getLocalBounds().toFloat().reduced (0.5f);
+            juce::Colour bg = isRightSlot ? TabLogicTheme::kPanelDark : TabLogicTheme::kPanelBg;
+            if (down) bg = bg.brighter (0.16f);
+            else if (hi) bg = bg.brighter (0.09f);
+
+            g.setColour (bg);
+            g.fillRoundedRectangle (b, 4.5f);
+            g.setColour (isRightSlot ? TabLogicTheme::kAmberTape.withAlpha (0.45f)
+                                     : TabLogicTheme::kCreamText.withAlpha (0.24f));
+            g.drawRoundedRectangle (b, 4.5f, 0.9f);
+
+            // Tiny L / R badge on left
+            auto r = getLocalBounds().reduced (4, 0);
+            auto badge = r.removeFromLeft (12);
+            g.setColour (isRightSlot ? TabLogicTheme::kAmberTape : TabLogicTheme::kForestAccent.brighter (0.25f));
+            g.setFont (TabLogicTheme::lcdFont (8.5f));
+            g.drawText (isRightSlot ? "R" : "L", badge, juce::Justification::centred);
+
+            // Crisp vector tool icon
+            auto ic = r.removeFromLeft (16).toFloat();
+            const float cx = ic.getCentreX();
+            const float cy = ic.getCentreY();
+            g.setColour (TabLogicTheme::kCreamText);
+            switch (tool)
+            {
+                case GridTool::Pointer:
+                {
+                    juce::Path p;
+                    p.startNewSubPath (cx - 3.5f, cy - 5.0f);
+                    p.lineTo (cx - 3.5f, cy + 4.5f);
+                    p.lineTo (cx - 0.5f, cy + 2.2f);
+                    p.lineTo (cx + 3.5f, cy + 2.0f);
+                    p.closeSubPath();
+                    g.fillPath (p);
+                    break;
+                }
+                case GridTool::Pencil:
+                {
+                    g.drawLine (cx - 4.0f, cy + 4.0f, cx + 3.5f, cy - 3.5f, 2.0f);
+                    g.fillEllipse (cx - 5.0f, cy + 3.0f, 2.5f, 2.5f);
+                    break;
+                }
+                case GridTool::Scissors:
+                {
+                    g.drawLine (cx - 4.0f, cy - 4.0f, cx + 4.0f, cy + 3.5f, 1.4f);
+                    g.drawLine (cx + 4.0f, cy - 4.0f, cx - 4.0f, cy + 3.5f, 1.4f);
+                    g.drawEllipse (cx - 5.0f, cy + 2.0f, 3.5f, 3.5f, 1.1f);
+                    g.drawEllipse (cx + 1.5f, cy + 2.0f, 3.5f, 3.5f, 1.1f);
+                    break;
+                }
+                case GridTool::Fade:
+                {
+                    juce::Path tri;
+                    tri.addTriangle (cx - 4.5f, cy + 4.0f, cx + 4.5f, cy - 4.0f, cx + 4.5f, cy + 4.0f);
+                    g.strokePath (tri, juce::PathStrokeType (1.3f));
+                    break;
+                }
+                case GridTool::Eraser:
+                {
+                    g.drawRoundedRectangle (cx - 4.5f, cy - 3.0f, 9.0f, 6.0f, 1.2f, 1.3f);
+                    g.fillRect (cx - 4.5f, cy - 3.0f, 4.0f, 6.0f);
+                    break;
+                }
+                case GridTool::Loop:
+                {
+                    g.drawRoundedRectangle (cx - 4.5f, cy - 2.5f, 9.0f, 5.0f, 2.0f, 1.3f);
+                    break;
+                }
+                case GridTool::ContextMenu:
+                {
+                    for (int k = -1; k <= 1; ++k)
+                        g.drawHorizontalLine (static_cast<int> (cy + static_cast<float> (k) * 3.0f), cx - 4.0f, cx + 4.0f);
+                    break;
+                }
+            }
+
+            r.removeFromLeft (2);
+            auto arr = r.removeFromRight (10);
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.7f));
+            g.setFont (TabLogicTheme::uiFont (7.5f, true));
+            g.drawText ("v", arr, juce::Justification::centred);
+
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (9.2f, true));
+            g.drawText (toolName (tool), r, juce::Justification::centredLeft, true);
+        }
+    };
+
+    GridTool leftTool  = GridTool::Pointer;
+    GridTool rightTool = GridTool::ContextMenu;
 
     juce::TextButton addTrackBtn  { "+" };
     juce::TextButton autoBtn      { "Auto" };
     juce::TextButton autoModeBtn  { "Vol" };
+    ToolPillButton   leftToolBtn  { false };
+    ToolPillButton   rightToolBtn { true };
     juce::Label  hZoomLabel { {}, "H" };
     juce::Slider hZoomSlider;
     juce::Label  vZoomLabel { {}, "V" };

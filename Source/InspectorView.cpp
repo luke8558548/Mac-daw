@@ -569,9 +569,16 @@ void InspectorView::resized()
     a.removeFromTop (5);
     eqThumbBounds = a.removeFromTop (36);
 
-    a.removeFromTop (5);
-    midiFxSlot.setBounds (a.removeFromTop (18));
-    a.removeFromTop (3);
+    // Only show MIDI FX slot if explicitly added from MIDI menu (keeps channel strip clean!)
+    auto* curT = getSelectedTrack();
+    const bool hasMidiFx = (curT != nullptr && TabLogicMidiFx::getTrackMidiFx (*curT) != nullptr);
+    midiFxSlot.setVisible (hasMidiFx);
+    if (hasMidiFx)
+    {
+        a.removeFromTop (4);
+        midiFxSlot.setBounds (a.removeFromTop (18));
+    }
+    a.removeFromTop (4);
     instSlot.setBounds (a.removeFromTop (20));
 
     // Logic Pro Dynamic FX Expansion: only show filled FX + 1 empty slot so Faders stay HUGE!

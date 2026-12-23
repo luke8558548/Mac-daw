@@ -22,6 +22,8 @@ class PianoRollView : public juce::Component,
                       private juce::Timer
 {
 public:
+    enum class EditorTool { Pointer, Pencil, Brush, Scissors, Velocity, Eraser, ContextMenu };
+
     explicit PianoRollView (te::Edit& editToUse);
     ~PianoRollView() override;
 
@@ -34,8 +36,14 @@ public:
     void setScrollTopNote (double topNoteFloat);
     double getPixelsPerBeat() const noexcept { return pixelsPerBeat; }
     float  getRowHeight() const noexcept     { return rowHeightPx; }
-    bool   isCatchEnabled() const noexcept   { return catchPlayhead; }
+    bool   isCatchEnabled() const noexcept          { return catchPlayhead; }
     void   setCatchEnabled (bool shouldCatch);
+    bool   isControllerLaneVisible() const noexcept { return showControllerLane; }
+    void   setControllerLaneVisible (bool show);
+    void   setLeftTool (EditorTool t);
+    void   setRightTool (EditorTool t);
+    EditorTool getLeftTool() const noexcept  { return leftTool; }
+    EditorTool getRightTool() const noexcept { return rightTool; }
     void   applyTimeQuantize();
     void   applyScaleQuantize();
     void   applyForceLegato();
@@ -64,7 +72,7 @@ public:
 
 private:
     enum class LaneMode { Velocity, Sustain, Mod };
-    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, MarqueeSelect, EditVelocity, EditCC };
+    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, BrushDraw, VelocityDrag, EraseDrag, MarqueeSelect, EditVelocity, EditCC };
 
     void timerCallback() override;
     void updateToolbarColours();
@@ -92,17 +100,20 @@ private:
     int selectedTrackIdx = 0;
     bool showGhostNotes = true;
     bool showLocalInspector = true;
+    bool showControllerLane = true;
     bool catchPlayhead = true;
     LaneMode laneMode = LaneMode::Velocity;
+    EditorTool leftTool  = EditorTool::Pointer;
+    EditorTool rightTool = EditorTool::ContextMenu;
 
-    // Zoom & Scroll state (full 7-octave range C1..C7)
+    // Chunkier Logic Pro default note size on first open! (full 7-octave range C1..C7)
     static constexpr int    kMinNote   = 24;   // C1
     static constexpr int    kMaxNote   = 108;  // C7
     static constexpr double kMaxBeats  = 128.0; // 32 bars
-    double pixelsPerBeat = 58.0; // 20 .. 220 px/beat
-    float  rowHeightPx   = 14.0f; // 8 .. 28 px/row
+    double pixelsPerBeat = 76.0; // 20 .. 220 px/beat
+    float  rowHeightPx   = 20.0f; // 10 .. 34 px/row (chunky default!)
     double scrollBeats   = 0.0;
-    double scrollTopNote = 79.0; // G5 at top by default (C3..G5 visible!)
+    double scrollTopNote = 76.0; // E5 at top -> C3..E5 visible right away!
 
     // Active drag / selection state
     DragMode dragMode = DragMode::None;
@@ -114,6 +125,9 @@ private:
     double dragOriginLength = 1.0;
     double dragClickOffsetBeats = 0.0;
     int dragOriginNote = 60;
+    int dragOriginVelocity = 96;
+    int lastBrushNote = -1;
+    double lastBrushBeat = -1.0;
     int hoveredKeyNote = -1;
     int auditioningNote = -1;
     bool midiOutAudition = true;
@@ -128,11 +142,14 @@ private:
     static constexpr float kKeyColW      = 50.0f;
     static constexpr float kLaneH        = 82.0f;
 
-    // Minimal Logic Pro local toolbar (Split/Glue live in native macOS Edit menu Cmd+T/Cmd+J!)
-    juce::TextButton localInspBtn { "Insp" };
-    juce::TextButton catchBtn     { "Catch" };
+    // Logic Pro local toolbar: Insp | Catch | Vel/CC hide toggle | Lane box | L/R Tool selectors | Ghost
+    juce::TextButton localInspBtn  { "Insp" };
+    juce::TextButton catchBtn      { "Catch" };
+    juce::TextButton laneToggleBtn { "Vel/CC" };
     juce::ComboBox   laneModeBox;
-    juce::TextButton ghostBtn     { "Ghost" };
+    juce::ComboBox   leftToolBox;
+    juce::ComboBox   rightToolBox;
+    juce::TextButton ghostBtn      { "Ghost" };
 
     // Dedicated Horizontal & Vertical Zoom controls (Logic Pro top-right)
     juce::Label  hZoomLabel { {}, "H" };

@@ -28,44 +28,24 @@ struct TrackSendsState
     };
 
     std::array<SendSlot, 2> slots {{
-        { -1, "Bus 1 (Reverb)", -60.0, false },
-        { -1, "Bus 2 (Delay)",  -60.0, false }
+        { -1, "Bus 1", -60.0, false },
+        { -1, "Bus 2", -60.0, false }
     }};
 
     static juce::String defaultBusName (int busIndex)
     {
-        switch (busIndex)
-        {
-            case 0: return "Bus 1 (Reverb)";
-            case 1: return "Bus 2 (Delay)";
-            case 2: return "Bus 3 (Chorus)";
-            case 3: return "Bus 4 (Custom Aux)";
-            default: return "Bus " + juce::String (busIndex + 1);
-        }
+        return "Bus " + juce::String (busIndex + 1);
     }
 
     static juce::String shortBusLabel (int busIndex)
     {
-        switch (busIndex)
-        {
-            case 0: return "B1 Rev";
-            case 1: return "B2 Dly";
-            case 2: return "B3 Cho";
-            case 3: return "B4 Aux";
-            default: return "+ Send";
-        }
+        if (busIndex < 0) return "+ Send";
+        return "Bus " + juce::String (busIndex + 1);
     }
 
     static juce::String auxTrackTitle (int busIndex)
     {
-        switch (busIndex)
-        {
-            case 0: return "Reverb";
-            case 1: return "Delay";
-            case 2: return "Chorus";
-            case 3: return "Custom Aux";
-            default: return "Aux " + juce::String (busIndex + 1);
-        }
+        return "Aux " + juce::String (busIndex + 1);
     }
 
     static juce::Colour busColour (int busIndex)
@@ -109,7 +89,7 @@ struct TrackSendsState
         return res;
     }
 
-    /** Ensures Bus 1 (Reverb), Bus 2 (Delay), Bus 3 (Chorus), or Bus 4 (Custom Aux) return track exists. */
+    /** Ensures a clean, EMPTY Aux Bus Return track (Bus 1..4) exists at end of Edit — no auto-loaded stock FX! */
     static te::AudioTrack* ensureAuxBusTrack (te::Edit& edit, int busIndex)
     {
         busIndex = juce::jlimit (0, kNumBuses - 1, busIndex);
@@ -134,53 +114,60 @@ struct TrackSendsState
             busTrack->pluginList.insertPlugin (*ret, 0, nullptr);
         }
 
-        if (busIndex == 0)
+        if (auto* vp = busTrack->getVolumePlugin())
+            vp->setVolumeDb (0.0f);
+
+        return busTrack.get();
+    }
+
+    /** Optional Go-To FX Bus Preset: creates/reuses an Aux Bus and loads a real installed VST3/AU reverb or delay! */
+    static te::AudioTrack* ensureAuxBusWithPreset (te::Edit& edit,
+                                                   int busIndex,
+                                                   const juce::String& label,
+                                                   const juce::String& pluginNeedle)
+    {
+        auto* busTrack = ensureAuxBusTrack (edit, busIndex);
+        if (busTrack == nullptr)
+            return nullptr;
+
+        busTrack->setName (label);
+
+        // Check if matching FX is already loaded on this bus
+        for (auto* p : busTrack->pluginList)
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                if (ext->getName().containsIgnoreCase (pluginNeedle))
+                    return busTrack;
+
+        juce::PluginDescription match;
+        bool found = false;
+        for (const auto& d : edit.engine.getPluginManager().knownPluginList.getTypes())
         {
-            if (auto rev = edit.getPluginCache().createNewPlugin (te::ReverbPlugin::xmlTypeName, {}))
+            if (d.isInstrument) continue;
+            if (! d.name.containsIgnoreCase (pluginNeedle)) continue;
+            if (! found || d.pluginFormatName == "VST3")
             {
-                if (auto* rp = dynamic_cast<te::ReverbPlugin*> (rev.get()))
-                {
-                    rp->setWet (1.0f);
-                    rp->setDry (0.0f);
-                    rp->setRoomSize (0.72f);
-                    rp->setDamp (0.35f);
-                    rp->setWidth (0.90f);
-                }
-                busTrack->pluginList.insertPlugin (*rev, 1, nullptr);
+                match = d;
+                found = true;
+                if (d.pluginFormatName == "VST3") break;
             }
         }
-        else if (busIndex == 1)
+
+        if (found)
         {
-            if (auto del = edit.getPluginCache().createNewPlugin (te::DelayPlugin::xmlTypeName, {}))
+            if (auto plug = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, match))
             {
-                if (auto* dp = dynamic_cast<te::DelayPlugin*> (del.get()))
-                {
-                    dp->lengthMs = 375;
-                    dp->feedbackValue = -8.0f;
-                    dp->mixValue = 1.0f;
-                }
-                busTrack->pluginList.insertPlugin (*del, 1, nullptr);
-            }
-        }
-        else if (busIndex == 2)
-        {
-            if (auto cho = edit.getPluginCache().createNewPlugin (te::ChorusPlugin::xmlTypeName, {}))
-            {
-                if (auto* cp = dynamic_cast<te::ChorusPlugin*> (cho.get()))
-                {
-                    cp->depthMs = 4.5f;
-                    cp->width = 0.85f;
-                    cp->mixProportion = 1.0f;
-                    cp->speedHz = 0.8f;
-                }
-                busTrack->pluginList.insertPlugin (*cho, 1, nullptr);
+                const int volIdx = busTrack->pluginList.indexOf (busTrack->getVolumePlugin());
+                const int insertAt = (volIdx >= 0) ? volIdx : busTrack->pluginList.size();
+                busTrack->pluginList.insertPlugin (*plug, insertAt, nullptr);
+                edit.getTransport().ensureContextAllocated();
+                edit.restartPlayback();
             }
         }
 
         if (auto* vp = busTrack->getVolumePlugin())
-            vp->setVolumeDb (-6.0f);
+            vp->setVolumeDb (-4.0f);
 
-        return busTrack.get();
+        return busTrack;
     }
 
     /** Synchronizes real post-fader te::AuxSendPlugin instances on a track. */
@@ -376,6 +363,7 @@ public:
             const auto st = TrackSendsState::loadFromTrack (*boundTrack);
             const auto& sl = st.slots[static_cast<size_t> (slotIndex)];
             currentBusIdx  = sl.busIndex;
+            currentBusName = sl.busName;
             currentEnabled = sl.enabled;
             currentGainDb  = sl.gainDb;
         }
@@ -412,7 +400,8 @@ public:
                                            : ((currentGainDb > 0.05 ? "+" : "") + juce::String (currentGainDb, 1) + " dB");
             const juce::String label = (isDraggingWheel || isWheelHovered)
                                            ? dbTxt
-                                           : TrackSendsState::shortBusLabel (currentBusIdx);
+                                           : (currentBusName.isNotEmpty() ? currentBusName
+                                                                          : TrackSendsState::shortBusLabel (currentBusIdx));
 
             g.setColour (isDraggingWheel ? TabLogicTheme::kLcdText
                                          : (currentEnabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.6f)));
@@ -590,11 +579,22 @@ private:
     {
         if (boundTrack == nullptr) return;
         juce::PopupMenu m;
-        m.addSectionHeader ("SEND TO AUX BUS");
-        m.addItem (1, "Bus 1 — Reverb (Hall)",  true, currentBusIdx == 0);
-        m.addItem (2, "Bus 2 — Delay (Stereo)", true, currentBusIdx == 1);
-        m.addItem (3, "Bus 3 — Chorus / Mod",   true, currentBusIdx == 2);
-        m.addItem (4, "Bus 4 — Custom Aux FX",  true, currentBusIdx == 3);
+        m.addSectionHeader ("EMPTY AUX BUSES");
+        m.addItem (1, "Bus 1  (Empty Aux)", true, currentBusIdx == 0);
+        m.addItem (2, "Bus 2  (Empty Aux)", true, currentBusIdx == 1);
+        m.addItem (3, "Bus 3  (Empty Aux)", true, currentBusIdx == 2);
+        m.addItem (4, "Bus 4  (Empty Aux)", true, currentBusIdx == 3);
+
+        m.addSeparator();
+        juce::PopupMenu presets;
+        presets.addItem (20, "Bus 1 — Valhalla VintageVerb");
+        presets.addItem (21, "Bus 1 — UADx Capitol Chambers");
+        presets.addItem (22, "Bus 1 — Arturia Rev PLATE-140");
+        presets.addSeparator();
+        presets.addItem (23, "Bus 2 — Soundtoys EchoBoy Jr");
+        presets.addItem (24, "Bus 2 — UADx Galaxy Tape Echo");
+        m.addSubMenu ("★ Go-To Reverb / Delay Presets", presets);
+
         if (currentBusIdx >= 0)
         {
             m.addSeparator();
@@ -619,6 +619,23 @@ private:
                 if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
                 sl.enabled = true;
             }
+            else if (id >= 20 && id <= 24)
+            {
+                struct BusPreset { int bus; const char* shortNm; const char* needle; };
+                static const BusPreset kPresets[5] = {
+                    { 0, "VintageVerb", "ValhallaVintageVerb" },
+                    { 0, "Chambers",    "UADx Capitol Chambers" },
+                    { 0, "PLATE-140",   "Rev PLATE-140" },
+                    { 1, "EchoBoy Jr",  "EchoBoy Jr" },
+                    { 1, "Galaxy Echo", "UADx Galaxy Tape" }
+                };
+                const auto& pr = kPresets[id - 20];
+                TrackSendsState::ensureAuxBusWithPreset (safeTrack->edit, pr.bus, pr.shortNm, pr.needle);
+                sl.busIndex = pr.bus;
+                sl.busName  = pr.shortNm;
+                if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
+                sl.enabled = true;
+            }
             else if (id == 10)
             {
                 sl.enabled = ! sl.enabled;
@@ -626,13 +643,15 @@ private:
             else if (id == 11)
             {
                 sl.busIndex = -1;
+                sl.busName  = {};
                 sl.enabled  = false;
                 sl.gainDb   = -60.0;
             }
 
             TrackSendsState::saveToTrack (*safeTrack, st);
             safeThis->refreshFromTrack();
-            const bool auxChanged = (TrackSendsState::getAuxBusTracks (safeTrack->edit).size() != prevAuxCount);
+            const bool auxChanged = (TrackSendsState::getAuxBusTracks (safeTrack->edit).size() != prevAuxCount)
+                                    || (id >= 20 && id <= 24);
             if (auxChanged && safeThis->onAuxBusCreated)
                 safeThis->onAuxBusCreated();
             else if (safeThis->onSendChanged)
@@ -643,6 +662,7 @@ private:
     te::AudioTrack* boundTrack = nullptr;
     int slotIndex = 0;
     int currentBusIdx = -1;
+    juce::String currentBusName;
     bool currentEnabled = false;
     double currentGainDb = -60.0;
     bool isHovered = false;

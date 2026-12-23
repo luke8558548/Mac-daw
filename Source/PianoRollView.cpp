@@ -67,6 +67,11 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     catchBtn.onClick = [this] { setCatchEnabled (! catchPlayhead); };
     addAndMakeVisible (catchBtn);
 
+    // Logic Pro Automation / Velocity Lane Show/Hide Toggle!
+    laneToggleBtn.setTooltip ("Show / Hide Velocity & MIDI CC Lane (like Logic Pro Automation button)");
+    laneToggleBtn.onClick = [this] { setControllerLaneVisible (! showControllerLane); };
+    addAndMakeVisible (laneToggleBtn);
+
     laneModeBox.addItem ("Velocity",       1);
     laneModeBox.addItem ("Sustain (CC64)", 2);
     laneModeBox.addItem ("Mod (CC1)",      3);
@@ -78,6 +83,51 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
         repaint();
     };
     addAndMakeVisible (laneModeBox);
+
+    // Logic Pro Left-Click & Right-Click Piano Roll Tools!
+    leftToolBox.setTooltip ("Left-Click Editor Tool");
+    leftToolBox.addItem ("L: Pointer",  1);
+    leftToolBox.addItem ("L: Pencil",   2);
+    leftToolBox.addItem ("L: Brush",    3);
+    leftToolBox.addItem ("L: Scissors", 4);
+    leftToolBox.addItem ("L: Velocity", 5);
+    leftToolBox.addItem ("L: Eraser",   6);
+    leftToolBox.setSelectedId (1, juce::dontSendNotification);
+    leftToolBox.onChange = [this]
+    {
+        switch (leftToolBox.getSelectedId())
+        {
+            case 2: leftTool = EditorTool::Pencil;   break;
+            case 3: leftTool = EditorTool::Brush;    break;
+            case 4: leftTool = EditorTool::Scissors; break;
+            case 5: leftTool = EditorTool::Velocity; break;
+            case 6: leftTool = EditorTool::Eraser;   break;
+            default: leftTool = EditorTool::Pointer; break;
+        }
+    };
+    addAndMakeVisible (leftToolBox);
+
+    rightToolBox.setTooltip ("Right-Click Editor Tool");
+    rightToolBox.addItem ("R: Menu",     1);
+    rightToolBox.addItem ("R: Eraser",   2);
+    rightToolBox.addItem ("R: Scissors", 3);
+    rightToolBox.addItem ("R: Velocity", 4);
+    rightToolBox.addItem ("R: Pencil",   5);
+    rightToolBox.addItem ("R: Brush",    6);
+    rightToolBox.setSelectedId (1, juce::dontSendNotification);
+    rightToolBox.onChange = [this]
+    {
+        switch (rightToolBox.getSelectedId())
+        {
+            case 2: rightTool = EditorTool::Eraser;      break;
+            case 3: rightTool = EditorTool::Scissors;    break;
+            case 4: rightTool = EditorTool::Velocity;    break;
+            case 5: rightTool = EditorTool::Pencil;      break;
+            case 6: rightTool = EditorTool::Brush;       break;
+            default: rightTool = EditorTool::ContextMenu; break;
+        }
+    };
+    addAndMakeVisible (rightToolBox);
 
     ghostBtn.setClickingTogglesState (true);
     ghostBtn.setToggleState (true, juce::dontSendNotification);
@@ -111,7 +161,7 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
 
     vZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     vZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    vZoomSlider.setRange (8.0, 28.0, 0.5);
+    vZoomSlider.setRange (10.0, 34.0, 0.5);
     vZoomSlider.setValue (rowHeightPx, juce::dontSendNotification);
     vZoomSlider.setTooltip ("Vertical Zoom (Cmd + Up/Down)");
     vZoomSlider.onValueChange = [this] { setVerticalZoom (static_cast<float> (vZoomSlider.getValue())); };
@@ -191,8 +241,9 @@ void PianoRollView::updateToolbarColours()
     {
         b.setColour (juce::TextButton::buttonColourId, active ? onCol : TabLogicTheme::kPanelBg);
     };
-    mark (localInspBtn, showLocalInspector, TabLogicTheme::kMenuActive);
-    mark (catchBtn,     catchPlayhead,      TabLogicTheme::kAmberTape.darker (0.25f));
+    mark (localInspBtn,  showLocalInspector, TabLogicTheme::kMenuActive);
+    mark (catchBtn,      catchPlayhead,      TabLogicTheme::kAmberTape.darker (0.25f));
+    mark (laneToggleBtn, showControllerLane, TabLogicTheme::kForestAccent.darker (0.12f));
 }
 
 void PianoRollView::setTrackIndex (int idx)
@@ -214,7 +265,7 @@ void PianoRollView::setHorizontalZoom (double newPxPerBeat)
 
 void PianoRollView::setVerticalZoom (float newRowHeight)
 {
-    rowHeightPx = juce::jlimit (8.0f, 28.0f, newRowHeight);
+    rowHeightPx = juce::jlimit (10.0f, 34.0f, newRowHeight);
     vZoomSlider.setValue (rowHeightPx, juce::dontSendNotification);
     setScrollTopNote (scrollTopNote);
     repaint();
@@ -241,6 +292,49 @@ void PianoRollView::setCatchEnabled (bool shouldCatch)
     catchPlayhead = shouldCatch;
     updateToolbarColours();
     repaint();
+}
+
+void PianoRollView::setControllerLaneVisible (bool show)
+{
+    showControllerLane = show;
+    laneModeBox.setVisible (show);
+    updateToolbarColours();
+    resized();
+    repaint();
+}
+
+void PianoRollView::setLeftTool (EditorTool t)
+{
+    leftTool = t;
+    int id = 1;
+    switch (t)
+    {
+        case EditorTool::Pointer:     id = 1; break;
+        case EditorTool::Pencil:      id = 2; break;
+        case EditorTool::Brush:       id = 3; break;
+        case EditorTool::Scissors:    id = 4; break;
+        case EditorTool::Velocity:    id = 5; break;
+        case EditorTool::Eraser:      id = 6; break;
+        case EditorTool::ContextMenu: id = 1; break;
+    }
+    leftToolBox.setSelectedId (id, juce::dontSendNotification);
+}
+
+void PianoRollView::setRightTool (EditorTool t)
+{
+    rightTool = t;
+    int id = 1;
+    switch (t)
+    {
+        case EditorTool::ContextMenu: id = 1; break;
+        case EditorTool::Eraser:      id = 2; break;
+        case EditorTool::Scissors:    id = 3; break;
+        case EditorTool::Velocity:    id = 4; break;
+        case EditorTool::Pencil:      id = 5; break;
+        case EditorTool::Brush:       id = 6; break;
+        case EditorTool::Pointer:     id = 1; break;
+    }
+    rightToolBox.setSelectedId (id, juce::dontSendNotification);
 }
 
 void PianoRollView::updateSelectedNoteReadout()
@@ -552,7 +646,8 @@ juce::Rectangle<float> PianoRollView::getKeyboardRect() const
 {
     const float x = getLeftOriginX();
     const float y = kTopBarH + kRulerH;
-    const float h = juce::jmax (40.0f, static_cast<float> (getHeight()) - y - kLaneH);
+    const float laneSpace = showControllerLane ? kLaneH : 0.0f;
+    const float h = juce::jmax (40.0f, static_cast<float> (getHeight()) - y - laneSpace);
     return { x, y, kKeyColW, h };
 }
 
@@ -561,14 +656,15 @@ juce::Rectangle<float> PianoRollView::getGridRect() const
     const float x = getLeftOriginX() + kKeyColW;
     const float y = kTopBarH + kRulerH;
     const float w = juce::jmax (40.0f, static_cast<float> (getWidth()) - x);
-    const float h = juce::jmax (40.0f, static_cast<float> (getHeight()) - y - kLaneH);
+    const float laneSpace = showControllerLane ? kLaneH : 0.0f;
+    const float h = juce::jmax (40.0f, static_cast<float> (getHeight()) - y - laneSpace);
     return { x, y, w, h };
 }
 
 juce::Rectangle<float> PianoRollView::getLaneRect() const
 {
     auto grid = getGridRect();
-    return { grid.getX(), grid.getBottom(), grid.getWidth(), kLaneH };
+    return { grid.getX(), grid.getBottom(), grid.getWidth(), showControllerLane ? kLaneH : 0.0f };
 }
 
 double PianoRollView::xToBeat (float x) const
@@ -984,14 +1080,23 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.setColour (isHighlighted ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg.withAlpha (0.65f));
                 g.drawRoundedRectangle (nx, ny, nw, nh, 2.5f, isHighlighted ? 1.4f : 1.0f);
 
+                // Logic Pro–style inline horizontal velocity bar inside chunky notes!
+                if (nh >= 13.0f && nw >= 14.0f)
+                {
+                    const float velFrac = juce::jlimit (0.05f, 1.0f, static_cast<float> (n->getVelocity()) / 127.0f);
+                    const float barW = (nw - 8.0f) * velFrac;
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.45f));
+                    g.fillRoundedRectangle (nx + 4.0f, ny + nh - 4.0f, barW, 2.0f, 1.0f);
+                }
+
                 // Inline pitch label inside note bars when zoomed in (just like Logic Pro!)
-                if (nh >= 11.0f && nw >= 26.0f)
+                if (nh >= 12.0f && nw >= 24.0f)
                 {
                     g.setColour (TabLogicTheme::kForestBg.darker (0.4f));
-                    g.setFont (TabLogicTheme::uiFont (juce::jmin (11.0f, nh - 2.0f), true));
+                    g.setFont (TabLogicTheme::uiFont (juce::jmin (11.5f, nh - 5.0f), true));
                     g.drawText (midiNoteToName (n->getNoteNumber()),
                                 static_cast<int> (nx) + 4, static_cast<int> (ny),
-                                static_cast<int> (nw) - 9, static_cast<int> (nh),
+                                static_cast<int> (nw) - 9, static_cast<int> (nh - 2.0f),
                                 juce::Justification::centredLeft, true);
                 }
 
@@ -1014,7 +1119,9 @@ void PianoRollView::paint (juce::Graphics& g)
         }
     }
 
-    // 5. Bottom Controller Lane (Velocity / CC64 / CC1)
+    // 5. Bottom Controller Lane (Velocity / CC64 / CC1 — toggleable like Logic Pro Automation button!)
+    if (showControllerLane && lane.getHeight() > 4.0f)
+    {
     g.setColour (TabLogicTheme::kPanelDark);
     g.fillRect (getLeftOriginX(), lane.getY(), bounds.getWidth() - getLeftOriginX(), kLaneH);
     g.setColour (TabLogicTheme::kWalnutEdge);
@@ -1120,6 +1227,7 @@ void PianoRollView::paint (juce::Graphics& g)
             }
         }
     }
+    } // end showControllerLane
 
     // 6. Dedicated Piano Roll Playhead (amber cap in Ruler + full vertical line through Grid & CC Lane!)
     const double playBeat = transport.getPosition().inSeconds() * (bpm / 60.0);
@@ -1142,13 +1250,23 @@ void PianoRollView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kTopBarH)).reduced (8, 6);
 
-    localInspBtn.setBounds (bar.removeFromLeft (44));
+    localInspBtn.setBounds (bar.removeFromLeft (42));
     bar.removeFromLeft (4);
-    catchBtn.setBounds (bar.removeFromLeft (48));
-    bar.removeFromLeft (8);
-    laneModeBox.setBounds (bar.removeFromLeft (118));
-    bar.removeFromLeft (8);
-    ghostBtn.setBounds (bar.removeFromLeft (54));
+    catchBtn.setBounds (bar.removeFromLeft (46));
+    bar.removeFromLeft (6);
+    laneToggleBtn.setBounds (bar.removeFromLeft (54));
+    bar.removeFromLeft (4);
+    laneModeBox.setVisible (showControllerLane);
+    if (showControllerLane)
+    {
+        laneModeBox.setBounds (bar.removeFromLeft (106));
+        bar.removeFromLeft (6);
+    }
+    leftToolBox.setBounds (bar.removeFromLeft (92));
+    bar.removeFromLeft (4);
+    rightToolBox.setBounds (bar.removeFromLeft (90));
+    bar.removeFromLeft (6);
+    ghostBtn.setBounds (bar.removeFromLeft (48));
 
     // Top-right Logic Pro H & V Zoom sliders
     vZoomSlider.setBounds (bar.removeFromRight (72));
@@ -1287,8 +1405,8 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2. Bottom Controller Lane -> Velocity / CC64 / CC1 edit
-    if (getLaneRect().contains (e.position))
+    // 2. Bottom Controller Lane -> Velocity / CC64 / CC1 edit (only when visible)
+    if (showControllerLane && getLaneRect().contains (e.position))
     {
         dragMode = (laneMode == LaneMode::Velocity) ? DragMode::EditVelocity : DragMode::EditCC;
         applyLaneEditAt (e.position, e.mods.isRightButtonDown());
@@ -1302,11 +1420,82 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     if (mc == nullptr)
         return;
 
-    // 3. Existing note click -> Right-click delete, Edge resize, or Body move/toggle
+    // 2.5. Dispatch active Logic Pro Left-Click or Right-Click Editor Tool!
+    const EditorTool activeTool = e.mods.isPopupMenu() ? rightTool : leftTool;
     bool onRightEdge = false;
-    if (auto* hit = findNoteAt (*mc, e.position, onRightEdge))
+    auto* hit = findNoteAt (*mc, e.position, onRightEdge);
+
+    if (activeTool == EditorTool::Eraser)
     {
-        if (e.mods.isRightButtonDown() || e.mods.isAltDown())
+        if (hit != nullptr)
+        {
+            if (selectedNote == hit) selectedNote = nullptr;
+            selectedNotes.erase (hit);
+            mc->getSequence().removeNote (*hit, nullptr);
+            updateSelectedNoteReadout();
+            repaint();
+        }
+        dragMode = DragMode::EraseDrag;
+        return;
+    }
+
+    if (activeTool == EditorTool::Scissors && hit != nullptr)
+    {
+        const double cutBeat = std::round (xToBeat (e.position.x) * 4.0) * 0.25;
+        const double st = hit->getStartBeat().inBeats();
+        const double en = hit->getEndBeat().inBeats();
+        if (cutBeat > st + 0.12 && cutBeat < en - 0.12)
+        {
+            const int noteNum = hit->getNoteNumber();
+            const int vel = hit->getVelocity();
+            const int col = hit->getColour();
+            hit->setStartAndLength (te::BeatPosition::fromBeats (st), te::BeatDuration::fromBeats (cutBeat - st), nullptr);
+            mc->getSequence().addNote (noteNum, te::BeatPosition::fromBeats (cutBeat),
+                                       te::BeatDuration::fromBeats (en - cutBeat), vel, col, nullptr);
+            updateSelectedNoteReadout();
+            repaint();
+        }
+        return;
+    }
+
+    if (activeTool == EditorTool::Velocity && hit != nullptr)
+    {
+        selectedNote = hit;
+        draggedNote = hit;
+        dragOriginVelocity = hit->getVelocity();
+        dragMode = DragMode::VelocityDrag;
+        auditionNoteOn (hit->getNoteNumber(), hit->getVelocity());
+        updateSelectedNoteReadout();
+        repaint();
+        return;
+    }
+
+    if (activeTool == EditorTool::Brush)
+    {
+        const int clickedNote = yToNoteNumber (e.position.y);
+        const double snap = 0.25;
+        const double clickedBeat = std::floor (xToBeat (e.position.x) / snap) * snap;
+        if (hit == nullptr)
+        {
+            if (auto* added = mc->getSequence().addNote (clickedNote, te::BeatPosition::fromBeats (clickedBeat),
+                                                         te::BeatDuration::fromBeats (snap), 96, 0, nullptr))
+            {
+                selectedNote = added;
+                auditionNoteOn (clickedNote, 96);
+            }
+        }
+        lastBrushNote = clickedNote;
+        lastBrushBeat = clickedBeat;
+        dragMode = DragMode::BrushDraw;
+        updateSelectedNoteReadout();
+        repaint();
+        return;
+    }
+
+    // 3. Existing note click -> Alt delete, Edge resize, or Body move
+    if (hit != nullptr)
+    {
+        if (e.mods.isAltDown())
         {
             if (selectedNote == hit) selectedNote = nullptr;
             selectedNotes.erase (hit);
@@ -1315,28 +1504,34 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
             repaint();
             return;
         }
-
-        if (e.mods.isShiftDown())
+        if (e.mods.isPopupMenu() && activeTool == EditorTool::ContextMenu)
         {
-            if (selectedNotes.count (hit) > 0) selectedNotes.erase (hit);
-            else                               selectedNotes.insert (hit);
+            // Fall through to context menu below!
         }
-        else if (selectedNotes.count (hit) == 0)
+        else
         {
-            selectedNotes.clear();
-            selectedNotes.insert (hit);
+            if (e.mods.isShiftDown())
+            {
+                if (selectedNotes.count (hit) > 0) selectedNotes.erase (hit);
+                else                               selectedNotes.insert (hit);
+            }
+            else if (selectedNotes.count (hit) == 0)
+            {
+                selectedNotes.clear();
+                selectedNotes.insert (hit);
+            }
+            selectedNote = hit;
+            draggedNote = hit;
+            dragOriginBeat = hit->getStartBeat().inBeats();
+            dragOriginLength = hit->getLengthBeats().inBeats();
+            dragOriginNote = hit->getNoteNumber();
+            dragClickOffsetBeats = xToBeat (e.position.x) - dragOriginBeat;
+            dragMode = onRightEdge ? DragMode::ResizeNote : DragMode::MoveNote;
+            auditionNoteOn (hit->getNoteNumber(), hit->getVelocity());
+            updateSelectedNoteReadout();
+            repaint();
+            return;
         }
-        selectedNote = hit;
-        draggedNote = hit;
-        dragOriginBeat = hit->getStartBeat().inBeats();
-        dragOriginLength = hit->getLengthBeats().inBeats();
-        dragOriginNote = hit->getNoteNumber();
-        dragClickOffsetBeats = xToBeat (e.position.x) - dragOriginBeat;
-        dragMode = onRightEdge ? DragMode::ResizeNote : DragMode::MoveNote;
-        auditionNoteOn (hit->getNoteNumber(), hit->getVelocity());
-        updateSelectedNoteReadout();
-        repaint();
-        return;
     }
 
     // 4. Empty grid right-click -> Logic Pro Piano Roll context menu!
@@ -1453,6 +1648,57 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
     if (dragMode == DragMode::EditVelocity || dragMode == DragMode::EditCC)
     {
         applyLaneEditAt (e.position, e.mods.isRightButtonDown());
+        return;
+    }
+
+    if (dragMode == DragMode::VelocityDrag && draggedNote != nullptr)
+    {
+        const int dy = juce::roundToInt (dragStartPos.y - e.position.y);
+        const int newVel = juce::jlimit (1, 127, dragOriginVelocity + dy);
+        draggedNote->setVelocity (newVel, nullptr);
+        updateSelectedNoteReadout();
+        repaint();
+        return;
+    }
+
+    if (dragMode == DragMode::EraseDrag)
+    {
+        if (auto* mc = getOrCreateMidiClip())
+        {
+            bool dummyEdge = false;
+            if (auto* victim = findNoteAt (*mc, e.position, dummyEdge))
+            {
+                if (selectedNote == victim) selectedNote = nullptr;
+                selectedNotes.erase (victim);
+                mc->getSequence().removeNote (*victim, nullptr);
+                updateSelectedNoteReadout();
+                repaint();
+            }
+        }
+        return;
+    }
+
+    if (dragMode == DragMode::BrushDraw)
+    {
+        if (auto* mc = getOrCreateMidiClip())
+        {
+            const int note = yToNoteNumber (e.position.y);
+            const double snap = 0.25;
+            const double beat = std::floor (xToBeat (e.position.x) / snap) * snap;
+            if (note != lastBrushNote || std::abs (beat - lastBrushBeat) > 0.01)
+            {
+                lastBrushNote = note;
+                lastBrushBeat = beat;
+                bool dummyEdge = false;
+                if (findNoteAt (*mc, e.position, dummyEdge) == nullptr)
+                {
+                    mc->getSequence().addNote (note, te::BeatPosition::fromBeats (beat),
+                                               te::BeatDuration::fromBeats (snap), 96, 0, nullptr);
+                    auditionNoteOn (note, 96);
+                    repaint();
+                }
+            }
+        }
         return;
     }
 

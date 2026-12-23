@@ -43,6 +43,14 @@ TimelineView::TimelineView (te::Edit& editToUse)
     };
     addAndMakeVisible (autoModeBtn);
 
+    leftToolBtn.tool = leftTool;
+    leftToolBtn.onClick = [this] { showToolPickerMenu (false, &leftToolBtn); };
+    addAndMakeVisible (leftToolBtn);
+
+    rightToolBtn.tool = rightTool;
+    rightToolBtn.onClick = [this] { showToolPickerMenu (true, &rightToolBtn); };
+    addAndMakeVisible (rightToolBtn);
+
     auto styleSmall = [] (juce::Label& l)
     {
         l.setFont (TabLogicTheme::lcdFont (10.0f));
@@ -140,6 +148,145 @@ void TimelineView::addMarkerAtPlayhead()
     const int bar = juce::jmax (1, static_cast<int> (std::floor (beats / 4.0)) + 1);
     ArrangementMarkers::addMarkerAtBar (edit, bar);
     repaint();
+}
+
+void TimelineView::setLeftTool (GridTool t)
+{
+    leftTool = t;
+    leftToolBtn.tool = t;
+    leftToolBtn.repaint();
+}
+
+void TimelineView::setRightTool (GridTool t)
+{
+    rightTool = t;
+    rightToolBtn.tool = t;
+    rightToolBtn.repaint();
+}
+
+void TimelineView::showToolPickerMenu (bool forRightClick, juce::Component* anchor)
+{
+    const auto cur = forRightClick ? rightTool : leftTool;
+    juce::PopupMenu m;
+    m.addSectionHeader (forRightClick ? "RIGHT-CLICK TOOL (SECONDARY)" : "LEFT-CLICK TOOL (PRIMARY)");
+    if (forRightClick)
+        m.addItem (7, "Context Menu (Default)", true, cur == GridTool::ContextMenu);
+    m.addItem (1, "Pointer Tool",  true, cur == GridTool::Pointer);
+    m.addItem (2, "Pencil Tool (Draw Region)",   true, cur == GridTool::Pencil);
+    m.addItem (3, "Scissors Tool (Split Clip)",  true, cur == GridTool::Scissors);
+    m.addItem (4, "Fade Tool (Audio Fades)",     true, cur == GridTool::Fade);
+    m.addItem (5, "Eraser Tool (Delete Clip)",   true, cur == GridTool::Eraser);
+    m.addItem (6, "Loop Tool (Toggle Loop)",     true, cur == GridTool::Loop);
+
+    auto opts = anchor != nullptr ? juce::PopupMenu::Options().withTargetComponent (anchor)
+                                  : juce::PopupMenu::Options();
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (opts, [safeThis, forRightClick] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        GridTool picked = GridTool::Pointer;
+        switch (id)
+        {
+            case 1: picked = GridTool::Pointer;     break;
+            case 2: picked = GridTool::Pencil;      break;
+            case 3: picked = GridTool::Scissors;    break;
+            case 4: picked = GridTool::Fade;        break;
+            case 5: picked = GridTool::Eraser;      break;
+            case 6: picked = GridTool::Loop;        break;
+            case 7: picked = GridTool::ContextMenu; break;
+            default: break;
+        }
+        if (forRightClick) safeThis->setRightTool (picked);
+        else               safeThis->setLeftTool (picked);
+    });
+}
+
+bool TimelineView::applyGridToolAt (GridTool tool, const juce::MouseEvent& e, float gridX, float gridW, float tracksY)
+{
+    if (tool == GridTool::Pointer || tool == GridTool::ContextMenu)
+        return false;
+
+    int hitTrack = -1;
+    ClipHitZone zone = ClipHitZone::None;
+    auto* clip = findClipAt (e.position, hitTrack, zone);
+    const double clickSec = xToTime (e.position.x, gridX, gridW);
+    const double secPerBeat = 60.0 / getBpm();
+
+    if (tool == GridTool::Scissors)
+    {
+        if (clip != nullptr)
+        {
+            const double snapped = std::round (clickSec / secPerBeat) * secPerBeat;
+            const auto splitPos = te::TimePosition::fromSeconds (snapped);
+            if (clip->getPosition().getStart() < splitPos && clip->getPosition().getEnd() > splitPos)
+            {
+                if (auto* tr = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
+                    tr->splitClip (*clip, splitPos);
+                repaint();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    if (tool == GridTool::Eraser)
+    {
+        if (clip != nullptr)
+        {
+            selectedClip = clip;
+            deleteSelectedClip();
+            return true;
+        }
+        return false;
+    }
+
+    if (tool == GridTool::Loop)
+    {
+        if (clip != nullptr)
+        {
+            selectedClip = clip;
+            toggleSelectedClipLoop();
+            return true;
+        }
+        return false;
+    }
+
+    if (tool == GridTool::Fade)
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+        {
+            selectedClip = wc;
+            draggedClip = wc;
+            const double midSec = (wc->getPosition().getStart().inSeconds() + wc->getPosition().getEnd().inSeconds()) * 0.5;
+            dragMode = (clickSec < midSec) ? DragMode::FadeInClip : DragMode::FadeOutClip;
+            return true;
+        }
+        return false;
+    }
+
+    if (tool == GridTool::Pencil)
+    {
+        if (clip != nullptr)
+            return false; // let Pointer move/select existing clip
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
+        if (ti >= 0 && ti < tracks.size())
+        {
+            const double secPerBar = 4.0 * secPerBeat;
+            const double barStart = std::floor (clickSec / secPerBar) * secPerBar;
+            te::TimeRange r (te::TimePosition::fromSeconds (barStart),
+                             te::TimePosition::fromSeconds (barStart + 4.0 * secPerBar));
+            if (auto mc = tracks[ti]->insertMIDIClip (tracks[ti]->getName() + " Region", r, nullptr))
+            {
+                selectedClip = mc.get();
+                setSelectedTrackIndex (ti);
+                if (onTrackSelected) onTrackSelected (ti);
+                repaint();
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 const std::vector<float>& TimelineView::getWaveformPeaks (const juce::File& file)
@@ -893,20 +1040,59 @@ void TimelineView::paint (juce::Graphics& g)
         drawMiniBtn (35.0f, btnY, btnW, btnH, "S", track->isSolo (false),  TabLogicTheme::kPurplePlay);
         drawMiniBtn (60.0f, btnY, btnW, btnH, "R", isArmed,                TabLogicTheme::kRecordRed);
 
-        const float volX = 90.0f;
-        const float volW = kHeaderW - volX - 10.0f;
-        juce::Rectangle<float> volRect (volX, btnY + 4.0f, volW, 11.0f);
-        g.setColour (TabLogicTheme::kForestBg);
-        g.fillRoundedRectangle (volRect, 3.0f);
+        // Pro Logic-style Horizontal Track Volume Fader + Sculpted Thumb + Live dB Readout!
+        const float volX = 88.0f;
+        const float dbW  = 42.0f;
+        const float volW = juce::jmax (44.0f, kHeaderW - volX - dbW - 10.0f);
+        juce::Rectangle<float> volTrack (volX, btnY + 5.5f, volW, 8.0f);
+
+        // Recessed dark trough
+        g.setColour (TabLogicTheme::kForestBg.darker (0.35f));
+        g.fillRoundedRectangle (volTrack, 4.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.drawRoundedRectangle (volTrack, 4.0f, 0.8f);
 
         double db = 0.0;
         if (auto* vp = track->getVolumePlugin())
             db = vp->getVolumeDb();
         const float volNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> ((db + 60.0) / 66.0));
-        g.setColour (tCol.withAlpha (0.85f));
-        g.fillRoundedRectangle (volRect.withWidth (volRect.getWidth() * volNorm), 3.0f);
-        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.25f));
-        g.drawRoundedRectangle (volRect, 3.0f, 0.8f);
+        const float unityNorm = static_cast<float> (60.0 / 66.0);
+        const float thumbX = volTrack.getX() + volNorm * volTrack.getWidth();
+
+        // Subtle unity 0 dB tick mark
+        const float unityX = volTrack.getX() + unityNorm * volTrack.getWidth();
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.55f));
+        g.drawVerticalLine (static_cast<int> (unityX), volTrack.getY() - 2.0f, volTrack.getBottom() + 2.0f);
+
+        // Filled active level bar
+        if (volNorm > 0.01f)
+        {
+            juce::ColourGradient vg (tCol.darker (0.2f), volTrack.getX(), volTrack.getY(),
+                                     TabLogicTheme::kAmberTape, thumbX, volTrack.getY(), false);
+            g.setGradientFill (vg);
+            g.fillRoundedRectangle (volTrack.withWidth (juce::jmax (4.0f, thumbX - volTrack.getX())), 4.0f);
+        }
+
+        // Sculpted Logic-style vertical thumb handle
+        juce::Rectangle<float> cap (thumbX - 4.0f, btnY + 2.0f, 8.0f, 15.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.2f), 2.5f);
+        juce::ColourGradient cg (TabLogicTheme::kHeaderBg.brighter (0.35f), cap.getX(), cap.getY(),
+                                 TabLogicTheme::kPanelDark, cap.getX(), cap.getBottom(), false);
+        g.setGradientFill (cg);
+        g.fillRoundedRectangle (cap, 2.5f);
+        g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.85f));
+        g.drawRoundedRectangle (cap, 2.5f, 0.8f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.fillRect (cap.getCentreX() - 0.6f, cap.getY() + 3.0f, 1.2f, cap.getHeight() - 6.0f);
+
+        // Crisp live dB count right beside slider!
+        const juce::String dbTxt = (db <= -59.5) ? "-inf"
+                                                 : ((db > 0.05 ? "+" : "") + juce::String (db, 1));
+        g.setColour (db > 0.05 ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
+        g.setFont (TabLogicTheme::lcdFont (9.0f));
+        g.drawText (dbTxt + "dB", static_cast<int> (volTrack.getRight()) + 4, static_cast<int> (btnY),
+                    static_cast<int> (dbW), static_cast<int> (btnH), juce::Justification::centredRight);
 
         g.setColour (TabLogicTheme::kGridSub);
         g.drawHorizontalLine (static_cast<int> (y + trackHeight - 1.0f), 0.0f, bounds.getWidth());
@@ -1182,19 +1368,28 @@ void TimelineView::resized()
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kToolBarH)).reduced (8, 4);
     addTrackBtn.setBounds (bar.removeFromLeft (28));
     bar.removeFromLeft (6);
-    autoBtn.setBounds (bar.removeFromLeft (48));
+    autoBtn.setBounds (bar.removeFromLeft (46));
     bar.removeFromLeft (4);
     autoModeBtn.setVisible (showAutomation);
     if (showAutomation)
-        autoModeBtn.setBounds (bar.removeFromLeft (40));
+    {
+        autoModeBtn.setBounds (bar.removeFromLeft (38));
+        bar.removeFromLeft (6);
+    }
 
-    vZoomSlider.setBounds (bar.removeFromRight (72));
+    // Logic Pro Left-Click & Right-Click Tool Selectors!
+    bar.removeFromLeft (6);
+    leftToolBtn.setBounds (bar.removeFromLeft (90));
+    bar.removeFromLeft (4);
+    rightToolBtn.setBounds (bar.removeFromLeft (86));
+
+    vZoomSlider.setBounds (bar.removeFromRight (70));
     vZoomLabel.setBounds (bar.removeFromRight (16));
     bar.removeFromRight (8);
-    hZoomSlider.setBounds (bar.removeFromRight (88));
+    hZoomSlider.setBounds (bar.removeFromRight (84));
     hZoomLabel.setBounds (bar.removeFromRight (16));
     bar.removeFromRight (6);
-    zoomLabel.setBounds (bar.removeFromRight (56));
+    zoomLabel.setBounds (bar.removeFromRight (54));
 }
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)
@@ -1330,11 +1525,13 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                     repaint();
                     return;
                 }
-                if (e.position.x >= 90.0f && e.position.x <= kHeaderW - 8.0f)
+                const float volX = 88.0f;
+                const float volW = juce::jmax (44.0f, kHeaderW - volX - 52.0f);
+                if (e.position.x >= volX - 4.0f && e.position.x <= volX + volW + 6.0f)
                 {
                     dragMode = DragMode::HeaderVolume;
                     draggedTrackIdx = ti;
-                    const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - 90.0f) / (kHeaderW - 100.0f));
+                    const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - volX) / volW);
                     if (auto* vp = track->getVolumePlugin())
                         vp->setVolumeDb (-60.0f + norm * 66.0f);
                     if (onMixChanged) onMixChanged();
@@ -1400,7 +1597,15 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         }
     }
 
-    // 4. Region click / Right-click menu / Fade handles / Option+Drag Duplicate / Move / Resize
+    // 4. Logic Pro Left-Click / Right-Click Tool dispatch on Arrangement Grid!
+    if (e.position.x >= gridX && e.position.y >= tracksY)
+    {
+        const GridTool activeTool = e.mods.isPopupMenu() ? rightTool : leftTool;
+        if (applyGridToolAt (activeTool, e, gridX, gridW, tracksY))
+            return;
+    }
+
+    // 4.5. Region click / Right-click menu / Fade handles / Option+Drag Duplicate / Move / Resize
     int hitTrack = -1;
     ClipHitZone zone = ClipHitZone::None;
     if (auto* clip = findClipAt (e.position, hitTrack, zone))
@@ -1525,7 +1730,9 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         auto tracks = TrackSendsState::getMusicalTracks (edit);
         if (draggedTrackIdx < tracks.size())
         {
-            const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - 90.0f) / (kHeaderW - 100.0f));
+            const float volX = 88.0f;
+            const float volW = juce::jmax (44.0f, kHeaderW - volX - 52.0f);
+            const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - volX) / volW);
             if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
                 vp->setVolumeDb (-60.0f + norm * 66.0f);
             if (onMixChanged) onMixChanged();
@@ -1617,6 +1824,22 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
 
 void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    // Double-click track header volume slider -> snap cleanly to 0.0 dB unity!
+    const float tracksY = kToolBarH + kCycleH + kRulerH;
+    if (e.position.x >= 84.0f && e.position.x < kHeaderW && e.position.y >= tracksY)
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
+        if (ti >= 0 && ti < tracks.size())
+        {
+            if (auto* vp = tracks[ti]->getVolumePlugin())
+                vp->setVolumeDb (0.0f);
+            if (onMixChanged) onMixChanged();
+            repaint();
+            return;
+        }
+    }
+
     int hitTrack = -1;
     ClipHitZone zone = ClipHitZone::None;
     if (findClipAt (e.position, hitTrack, zone) != nullptr && hitTrack >= 0)
@@ -1674,6 +1897,11 @@ void TimelineView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
 bool TimelineView::keyPressed (const juce::KeyPress& key)
 {
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (c == 't' && ! key.getModifiers().isCommandDown())
+    {
+        showToolPickerMenu (false, &leftToolBtn);
+        return true;
+    }
     if (c == 'l' && selectedClip != nullptr)
         return toggleSelectedClipLoop();
 
