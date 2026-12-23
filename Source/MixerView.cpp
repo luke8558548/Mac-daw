@@ -381,26 +381,22 @@ void MixerView::Strip::resized()
         }
     }
 
-    // Output Routing pill above Pan; Creative Colour-Coded Bus Send Knobs directly BELOW Pan!
+    // Output Routing pill -> Colour-Coded Bus Send Knobs -> Pan Wheel directly above Volume Fader!
     const bool showSends = ! isAuxBus;
     outputRow.setVisible (showSends);
+    busKnobBank.setVisible (showSends);
     if (showSends)
     {
         a.removeFromTop (1);
         outputRow.setBounds (a.removeFromTop (16));
         a.removeFromTop (3);
-    }
-
-    // Compact 20px inline Logic Pro Pan Wheel -> Colour-Coded Bus Knob Bank below!
-    panWheel.setBounds (a.removeFromTop (20));
-    a.removeFromTop (3);
-
-    busKnobBank.setVisible (showSends);
-    if (showSends)
-    {
         busKnobBank.setBounds (a.removeFromTop (40));
         a.removeFromTop (3);
     }
+
+    // Compact 20px inline Logic Pro Pan Wheel sitting right ABOVE the Volume Fader!
+    panWheel.setBounds (a.removeFromTop (20));
+    a.removeFromTop (3);
 
     // Bottom M / S / R / I + dB Readout
     auto btnRow = a.removeFromBottom (20);

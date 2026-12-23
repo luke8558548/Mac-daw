@@ -792,8 +792,6 @@ void InspectorView::resized()
 
     trackStripTitle.setBounds (leftStrip.removeFromTop (14));
     leftStrip.removeFromTop (3);
-    trackPanWheel.setBounds (leftStrip.removeFromTop (20));
-    leftStrip.removeFromTop (4);
     busKnobBank.setBounds (leftStrip.removeFromTop (42));
     leftStrip.removeFromTop (4);
 
@@ -810,9 +808,11 @@ void InspectorView::resized()
     leftStrip.removeFromBottom (3);
     trackDbLabel.setBounds (leftStrip.removeFromBottom (14));
     leftStrip.removeFromBottom (2);
-    // Keep fader sleek & proportional like Logic Pro so the EQ graph above has generous room
-    if (leftStrip.getHeight() > 260)
-        leftStrip.removeFromTop (leftStrip.getHeight() - 260);
+    // Keep fader sleek & proportional like Logic Pro, with Pan Wheel sitting directly above the Volume Fader!
+    if (leftStrip.getHeight() > 284)
+        leftStrip.removeFromTop (leftStrip.getHeight() - 284);
+    trackPanWheel.setBounds (leftStrip.removeFromTop (20));
+    leftStrip.removeFromTop (4);
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 3));
     trackFader.setBounds (leftStrip);
 
@@ -840,8 +840,6 @@ void InspectorView::resized()
             }
         }
         auxPanWheel.setVisible (true);
-        auxPanWheel.setBounds (rightStrip.removeFromTop (19));
-        rightStrip.removeFromTop (3);
 
         auto auxMsRow = rightStrip.removeFromBottom (21);
         const int abw = (auxMsRow.getWidth() - 4) / 2;
@@ -877,8 +875,17 @@ void InspectorView::resized()
 
     masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
     rightStrip.removeFromBottom (2);
-    if (rightStrip.getHeight() > 260)
+    if (showingAux)
+    {
+        if (rightStrip.getHeight() > 284)
+            rightStrip.removeFromTop (rightStrip.getHeight() - 284);
+        auxPanWheel.setBounds (rightStrip.removeFromTop (20));
+        rightStrip.removeFromTop (4);
+    }
+    else if (rightStrip.getHeight() > 260)
+    {
         rightStrip.removeFromTop (rightStrip.getHeight() - 260);
+    }
     masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 3));
     masterFader.setBounds (rightStrip);
 }
