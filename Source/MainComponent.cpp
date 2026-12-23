@@ -10,14 +10,21 @@ namespace
 {
     enum MenuCmd
     {
-        // File
-        kFileNewTrack = 100,
-        kFileImportMedia,
-        kFileBounceWav,
+        // File (Logic Pro exact File menu structure!)
+        kFileNewProject = 100,
+        kFileNewTrack,
+        kFileOpen,
+        kFileCloseProject,
         kFileSaveSync,
+        kFileSaveAs,
+        kFileRevertSaved,
+        kFileImportMedia,
         kFilePullMix,
+        kFileBounceWav,
         kFileRevealSync,
         kFileAudioSettings,
+        kFileClearRecent,
+        kFileRecentBase = 140,
         // Edit
         kEditUndo = 200,
         kEditRedo,
@@ -48,7 +55,6 @@ namespace
         kViewToggleMixer,
         kViewTogglePlay,
         kViewTogglePlugins,
-        kViewToggleLibrary,
         kViewToggleAutomation,
         kViewAddMarker,
         kViewToggleMusicalTyping,
@@ -140,59 +146,8 @@ MainComponent::MainComponent()
     // Tap live audio input into TunerCard (output channels are explicitly zeroed!)
     engine.getDeviceManager().deviceManager.addAudioCallback (this);
 
-    // Build all Logic Pro workspace panes
-    inspectorView     = std::make_unique<InspectorView> (*edit);
-    timelineView      = std::make_unique<TimelineView> (*edit);
-    pianoRollView     = std::make_unique<PianoRollView> (*edit);
-    smartControlsView = std::make_unique<SmartControlsView> (*edit);
-    mixerView         = std::make_unique<MixerView> (*edit);
-    playView          = std::make_unique<PlayView> (*edit);
-    pluginHostView    = std::make_unique<PluginHostView> (engine, *edit);
-    libraryView       = std::make_unique<LibraryView> (syncRootDir);
-
-    auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
-    {
-        selectTrack (idx);
-        pluginHostView->setCategoryFilter (kind == TabLogicPluginSlots::SlotKind::Instrument
-                                               ? PluginHostView::CategoryFilter::Instruments
-                                               : PluginHostView::CategoryFilter::AudioFx);
-        setBottomPane (BottomPane::Plugins);
-    };
-
-    inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
-    inspectorView->onOpenPluginBrowser = openFilteredPlugins;
-    inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
-    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
-
-    timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
-    timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
-    timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
-    timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
-
-    smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
-
-    mixerView->onTrackSelected         = [this] (int idx) { selectTrack (idx); };
-    mixerView->onOpenEqForTrack        = [this] (int idx) { openEqWindow (idx); };
-    mixerView->onOpenPluginBrowser     = openFilteredPlugins;
-    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
-
-    pluginHostView->onPluginChanged    = [this]
-    {
-        inspectorView->refreshFromEdit();
-        smartControlsView->refreshTargets();
-        mixerView->rebuildStrips();
-        timelineView->repaint();
-        routeMidiInputsToSelectedTrack();
-    };
-
-    addAndMakeVisible (*inspectorView);
-    addAndMakeVisible (*timelineView);
-    addChildComponent (*pianoRollView);
-    addChildComponent (*smartControlsView);
-    addChildComponent (*mixerView);
-    addChildComponent (*playView);
-    addChildComponent (*pluginHostView);
-    addChildComponent (*libraryView);
+    buildWorkspaceViews();
+    recordRecentSession (editFile.getParentDirectory());
 
     dockSplitter.onDragDelta = [this] (int dy)
     {
@@ -276,6 +231,12 @@ MainComponent::~MainComponent()
    #endif
     engine.getDeviceManager().deviceManager.removeAudioCallback (this);
     setLookAndFeel (nullptr);
+    destroyWorkspaceViews();
+    edit.reset();
+}
+
+void MainComponent::destroyWorkspaceViews()
+{
     inspectorView.reset();
     timelineView.reset();
     pianoRollView.reset();
@@ -283,8 +244,291 @@ MainComponent::~MainComponent()
     mixerView.reset();
     playView.reset();
     pluginHostView.reset();
-    libraryView.reset();
+}
+
+void MainComponent::buildWorkspaceViews()
+{
+    destroyWorkspaceViews();
+
+    inspectorView     = std::make_unique<InspectorView> (*edit);
+    timelineView      = std::make_unique<TimelineView> (*edit);
+    pianoRollView     = std::make_unique<PianoRollView> (*edit);
+    smartControlsView = std::make_unique<SmartControlsView> (*edit);
+    mixerView         = std::make_unique<MixerView> (*edit);
+    playView          = std::make_unique<PlayView> (*edit);
+    pluginHostView    = std::make_unique<PluginHostView> (engine, *edit);
+
+    auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
+    {
+        selectTrack (idx);
+        pluginHostView->setCategoryFilter (kind == TabLogicPluginSlots::SlotKind::Instrument
+                                               ? PluginHostView::CategoryFilter::Instruments
+                                               : PluginHostView::CategoryFilter::AudioFx);
+        setBottomPane (BottomPane::Plugins);
+    };
+
+    inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
+    inspectorView->onOpenPluginBrowser = openFilteredPlugins;
+    inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
+    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
+
+    timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
+    timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
+    timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
+    timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
+
+    smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
+
+    mixerView->onTrackSelected         = [this] (int idx) { selectTrack (idx); };
+    mixerView->onOpenEqForTrack        = [this] (int idx) { openEqWindow (idx); };
+    mixerView->onOpenPluginBrowser     = openFilteredPlugins;
+    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
+
+    pluginHostView->onPluginChanged    = [this]
+    {
+        inspectorView->refreshFromEdit();
+        smartControlsView->refreshTargets();
+        mixerView->rebuildStrips();
+        timelineView->repaint();
+        routeMidiInputsToSelectedTrack();
+    };
+
+    addAndMakeVisible (*inspectorView);
+    addAndMakeVisible (*timelineView);
+    addChildComponent (*pianoRollView);
+    addChildComponent (*smartControlsView);
+    addChildComponent (*mixerView);
+    addChildComponent (*playView);
+    addChildComponent (*pluginHostView);
+    inspectorView->setVisible (showInspector);
+    dockSplitter.toFront (false);
+    dockTitleLabel.toFront (false);
+    dockHideBtn.toFront (false);
+}
+
+void MainComponent::updateWindowTitle()
+{
+    if (auto* top = getTopLevelComponent())
+        if (top != this)
+            top->setName ("TabLogicDAW - " + currentSongName);
+}
+
+std::vector<juce::File> MainComponent::getRecentSessions() const
+{
+    std::vector<juce::File> result;
+    auto addUnique = [&] (const juce::File& dir)
+    {
+        if (! dir.isDirectory()) return;
+        for (const auto& existing : result)
+            if (existing == dir) return;
+        result.push_back (dir);
+    };
+
+    // 1. Persisted MRU list (~/Library/TabLogicDAW/recent_sessions.txt)
+    auto recentFile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                          .getChildFile ("TabLogicDAW/recent_sessions.txt");
+    if (recentFile.existsAsFile())
+    {
+        juce::StringArray lines;
+        lines.addLines (recentFile.loadFileAsString());
+        for (const auto& line : lines)
+            if (line.trim().isNotEmpty())
+                addUnique (juce::File (line.trim()));
+    }
+
+    // 2. Discover any *.lukedaw packages in iCloud Drive syncRootDir (sorted newest first!)
+    if (syncRootDir.isDirectory())
+    {
+        auto found = syncRootDir.findChildFiles (juce::File::findDirectories, false, "*.lukedaw");
+        std::sort (found.begin(), found.end(), [] (const juce::File& a, const juce::File& b)
+        {
+            return a.getLastModificationTime() > b.getLastModificationTime();
+        });
+        for (const auto& d : found)
+            addUnique (d);
+    }
+
+    if (result.size() > 15)
+        result.resize (15);
+    return result;
+}
+
+void MainComponent::recordRecentSession (const juce::File& packageDir)
+{
+    if (! packageDir.isDirectory()) return;
+    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("TabLogicDAW");
+    dir.createDirectory();
+    auto recentFile = dir.getChildFile ("recent_sessions.txt");
+
+    juce::StringArray lines;
+    if (recentFile.existsAsFile())
+        lines.addLines (recentFile.loadFileAsString());
+    lines.removeEmptyStrings (true);
+    lines.removeString (packageDir.getFullPathName());
+    lines.insert (0, packageDir.getFullPathName());
+    while (lines.size() > 15)
+        lines.remove (lines.size() - 1);
+    recentFile.replaceWithText (lines.joinIntoString ("\n"));
+}
+
+void MainComponent::clearRecentSessions()
+{
+    auto recentFile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                          .getChildFile ("TabLogicDAW/recent_sessions.txt");
+    recentFile.deleteFile();
+    menuItemsChanged();
+}
+
+bool MainComponent::openSessionPackage (const juce::File& packageDir)
+{
+    if (! packageDir.isDirectory())
+        return false;
+
+    releaseAllMusicalTypingNotes();
+    if (edit != nullptr)
+        edit->getTransport().stop (false, false);
+
+    destroyWorkspaceViews();
     edit.reset();
+
+    currentSongName = packageDir.getFileNameWithoutExtension();
+    auto editFile = packageDir.getChildFile ("mac_project.tracktionedit");
+    const bool hadMacEdit = editFile.existsAsFile();
+    edit = hadMacEdit ? te::loadEditFromFile (engine, editFile)
+                      : te::createEmptyEdit (engine, editFile);
+
+    if (te::getAudioTracks (*edit).isEmpty())
+    {
+        SampleProject::populate (*edit);
+        if (! hadMacEdit && packageDir.getChildFile ("project.json").existsAsFile())
+        {
+            juce::String pullMsg;
+            SessionSync::pullTabletMixChanges (*edit, packageDir, pullMsg);
+        }
+    }
+
+    // Sync key signature metadata if present in project.json
+    auto pj = packageDir.getChildFile ("project.json");
+    if (pj.existsAsFile())
+    {
+        const auto parsed = juce::JSON::parse (pj);
+        const auto k = parsed.getProperty ("key", "").toString();
+        if (k.isNotEmpty()) currentMusicalKey = k;
+    }
+
+    const double bpm = juce::jmax (20.0, edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+    if (edit->getTransport().getLoopRange().getLength().inSeconds() < 0.1)
+        edit->getTransport().setLoopRange ({ te::TimePosition::fromSeconds (0.0),
+                                             te::TimePosition::fromSeconds (16.0 * (60.0 / bpm)) });
+    edit->getTransport().ensureContextAllocated();
+
+    buildWorkspaceViews();
+    recordRecentSession (packageDir);
+    selectTrack (0);
+    setBottomPane (activeBottomPane);
+    updateWindowTitle();
+    menuItemsChanged();
+    syncStatusLabel.setText ("Opened session: " + currentSongName + "  (" + packageDir.getFullPathName() + ")",
+                             juce::dontSendNotification);
+    return true;
+}
+
+void MainComponent::newProject (const juce::String& name)
+{
+    releaseAllMusicalTypingNotes();
+    if (edit != nullptr)
+        edit->getTransport().stop (false, false);
+
+    juce::String song = name.trim();
+    if (song.isEmpty())
+    {
+        int n = 1;
+        while (syncRootDir.getChildFile ("Untitled_" + juce::String (n) + ".lukedaw").exists())
+            ++n;
+        song = "Untitled_" + juce::String (n);
+    }
+
+    auto pkgDir = syncRootDir.getChildFile (SessionSync::sanitiseFileName (song) + ".lukedaw");
+    pkgDir.createDirectory();
+    auto editFile = pkgDir.getChildFile ("mac_project.tracktionedit");
+
+    destroyWorkspaceViews();
+    edit.reset();
+
+    currentSongName = song;
+    currentMusicalKey = "C major";
+    edit = te::createEmptyEdit (engine, editFile);
+    edit->tempoSequence.getTempo (0)->setBpm (120.0);
+
+    NewTrackSpec starter;
+    starter.kind = NewTrackSpec::Kind::SoftwareInstrument;
+    starter.count = 1;
+    starter.namePrefix = "Instrument";
+    TabLogicTrackFactory::createTracks (*edit, starter);
+
+    edit->getTransport().setLoopRange ({ te::TimePosition::fromSeconds (0.0),
+                                         te::TimePosition::fromSeconds (8.0) });
+    edit->getTransport().ensureContextAllocated();
+
+    buildWorkspaceViews();
+    recordRecentSession (pkgDir);
+    selectTrack (0);
+    setBottomPane (activeBottomPane);
+    updateWindowTitle();
+    menuItemsChanged();
+    syncStatusLabel.setText ("Created new project: " + currentSongName, juce::dontSendNotification);
+}
+
+void MainComponent::onOpenProject()
+{
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Open TabLogicDAW Project (.lukedaw)",
+        syncRootDir,
+        "*.lukedaw");
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr) return;
+            const auto chosen = fc.getResult();
+            if (chosen.isDirectory())
+                safeThis->openSessionPackage (chosen);
+        });
+}
+
+void MainComponent::onSaveProjectAs()
+{
+    auto* aw = new juce::AlertWindow ("Save Project As...",
+                                      "Enter a name for this .lukedaw project in iCloud Drive:",
+                                      juce::MessageBoxIconType::NoIcon);
+    aw->addTextEditor ("name", currentSongName, "Project Name:");
+    aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, aw] (int res)
+    {
+        if (safeThis != nullptr && res == 1)
+        {
+            const auto nm = aw->getTextEditorContents ("name").trim();
+            if (nm.isNotEmpty())
+            {
+                safeThis->currentSongName = nm;
+                safeThis->onSaveAndSync();
+                safeThis->updateWindowTitle();
+                safeThis->menuItemsChanged();
+            }
+        }
+    }), true);
+}
+
+void MainComponent::onRevertToSaved()
+{
+    auto pkgDir = syncRootDir.getChildFile (SessionSync::sanitiseFileName (currentSongName) + ".lukedaw");
+    if (pkgDir.isDirectory())
+        openSessionPackage (pkgDir);
 }
 
 //==============================================================================
@@ -299,15 +543,66 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     juce::PopupMenu m;
     if (menuName == "File")
     {
-        m.addItem (kFileNewTrack,      "New Track   Cmd+N");
-        m.addItem (kFileImportMedia,   "Import Audio / MIDI File...");
+        m.addItem (kFileNewProject,    "New Project   Shift+Cmd+N");
+        m.addItem (kFileNewTrack,      "New Track...   Cmd+N");
         m.addSeparator();
-        m.addItem (kFileBounceWav,     "Bounce Project Mix to WAV...   Cmd+B");
-        m.addItem (kFileSaveSync,      "Save & Sync (.lukedaw)   Cmd+S");
-        m.addItem (kFilePullMix,       "Pull Tablet Mix Changes");
-        m.addItem (kFileRevealSync,    "Reveal LukeDAW iCloud Folder in Finder");
+        m.addItem (kFileOpen,          "Open...   Cmd+O");
+
+        // Logic Pro Open Recent submenu (populated from MRU + iCloud Drive LukeDAW/*.lukedaw!)
+        cachedRecentSessions = getRecentSessions();
+        juce::PopupMenu recentMenu;
+        if (cachedRecentSessions.empty())
+        {
+            recentMenu.addItem (9999, "No Recent Projects", false, false);
+        }
+        else
+        {
+            for (size_t i = 0; i < cachedRecentSessions.size(); ++i)
+            {
+                const auto& pkg = cachedRecentSessions[i];
+                const auto songNm = pkg.getFileNameWithoutExtension();
+                juce::String label = songNm;
+                auto pj = pkg.getChildFile ("project.json");
+                if (pj.existsAsFile())
+                {
+                    const auto parsed = juce::JSON::parse (pj);
+                    const auto bpm = parsed.getProperty ("tempo", 0.0).toString();
+                    const auto key = parsed.getProperty ("key", "").toString();
+                    if (bpm.isNotEmpty() && bpm != "0")
+                        label += "   (" + bpm + " BPM" + (key.isNotEmpty() ? (" | " + key) : "") + ")";
+                }
+                const bool isCurrent = (songNm == SessionSync::sanitiseFileName (currentSongName)
+                                        || songNm == currentSongName);
+                recentMenu.addItem (kFileRecentBase + static_cast<int> (i), label, true, isCurrent);
+            }
+            recentMenu.addSeparator();
+            recentMenu.addItem (kFileClearRecent, "Clear Menu");
+        }
+        m.addSubMenu ("Open Recent", recentMenu);
+        m.addItem (kFileCloseProject,  "Close Project");
         m.addSeparator();
-        m.addItem (kFileAudioSettings, "Audio / MIDI Settings...");
+        m.addItem (kFileSaveSync,      "Save   Cmd+S");
+        m.addItem (kFileSaveAs,        "Save As...   Shift+Cmd+S");
+
+        juce::PopupMenu revertMenu;
+        revertMenu.addItem (kFileRevertSaved, "Saved Revision (Reload from Disk)");
+        revertMenu.addItem (kFilePullMix,     "Pull Tablet Mix Changes (.lukedaw)");
+        m.addSubMenu ("Revert To", revertMenu);
+
+        m.addSeparator();
+        juce::PopupMenu importMenu;
+        importMenu.addItem (kFileImportMedia, "Audio / MIDI File...");
+        importMenu.addItem (kFilePullMix,     "Tablet Mix Changes (.lukedaw)");
+        m.addSubMenu ("Import", importMenu);
+
+        juce::PopupMenu bounceMenu;
+        bounceMenu.addItem (kFileBounceWav, "Project or Section to WAV...   Cmd+B");
+        bounceMenu.addItem (kFileSaveSync,  "Sync Package for Tablet (.lukedaw)");
+        m.addSubMenu ("Bounce", bounceMenu);
+
+        m.addSeparator();
+        m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
+        m.addItem (kFileAudioSettings, "Audio / MIDI Settings...   Cmd+,");
     }
     else if (menuName == "Edit")
     {
@@ -404,7 +699,6 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewToggleMixer,         "Show Mixer Console   X",    true, activeBottomPane == BottomPane::Mixer);
         m.addItem (kViewTogglePlay,          "Show Chord Pads",          true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",      true, activeBottomPane == BottomPane::Plugins);
-        m.addItem (kViewToggleLibrary,       "Show Library   Y",         true, activeBottomPane == BottomPane::Library);
         m.addSeparator();
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A", true, timelineView->isAutomationVisible());
         m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead");
@@ -446,15 +740,29 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     te::AudioTrack* curTrack = tracks.isEmpty() ? nullptr : tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 
+    if (id >= kFileRecentBase && id < kFileRecentBase + 60)
+    {
+        const size_t idx = static_cast<size_t> (id - kFileRecentBase);
+        if (idx < cachedRecentSessions.size())
+            openSessionPackage (cachedRecentSessions[idx]);
+        return;
+    }
+
     switch (id)
     {
+        case kFileNewProject:     newProject(); break;
         case kFileNewTrack:       showNewTrackDialog(); break;
+        case kFileOpen:           onOpenProject(); break;
+        case kFileCloseProject:   newProject(); break;
+        case kFileSaveSync:       onSaveAndSync(); break;
+        case kFileSaveAs:         onSaveProjectAs(); break;
+        case kFileRevertSaved:    onRevertToSaved(); break;
         case kFileImportMedia:    onImportMediaFile(); break;
         case kFileBounceWav:      onBounceMixToWav(); break;
-        case kFileSaveSync:       onSaveAndSync(); break;
         case kFilePullMix:        onPullTabletMix(); break;
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
+        case kFileClearRecent:    clearRecentSessions(); break;
 
         case kEditUndo:             edit->getUndoManager().undo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
         case kEditRedo:             edit->getUndoManager().redo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
@@ -485,7 +793,6 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewToggleMixer:         toggleBottomPane (BottomPane::Mixer); break;
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
-        case kViewToggleLibrary:       toggleBottomPane (BottomPane::Library); break;
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
         case kViewAddMarker:           timelineView->addMarkerAtPlayhead(); break;
         case kViewToggleMusicalTyping: toggleMusicalTyping(); break;
@@ -913,7 +1220,6 @@ void MainComponent::setBottomPane (BottomPane pane)
     mixerView->setVisible (pane == BottomPane::Mixer);
     playView->setVisible (pane == BottomPane::Play);
     pluginHostView->setVisible (pane == BottomPane::Plugins);
-    libraryView->setVisible (pane == BottomPane::Library);
 
     const bool hasDock = (pane != BottomPane::None);
     dockSplitter.setVisible (hasDock);
@@ -922,7 +1228,6 @@ void MainComponent::setBottomPane (BottomPane pane)
 
     if (pane == BottomPane::SmartControls) smartControlsView->refreshTargets();
     if (pane == BottomPane::Mixer)         mixerView->rebuildStrips();
-    if (pane == BottomPane::Library)       libraryView->refresh();
 
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     const juce::String trackName = (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size())
@@ -936,7 +1241,6 @@ void MainComponent::setBottomPane (BottomPane pane)
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
         case BottomPane::Play:          dockTitleLabel.setText ("PLAY  //  Chord Pads -> " + trackName, juce::dontSendNotification); break;
         case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
-        case BottomPane::Library:       dockTitleLabel.setText ("LIBRARY  //  iCloud .lukedaw Packages", juce::dontSendNotification); break;
         case BottomPane::None:          break;
     }
 
@@ -1098,10 +1402,14 @@ void MainComponent::openEqWindow (int trackIdx)
 void MainComponent::onSaveAndSync()
 {
     auto res = SessionSync::saveAndAutoBounce (engine, *edit, syncRootDir, currentSongName, currentMusicalKey, 48000.0);
+    if (res.ok && res.packageDir.isDirectory())
+    {
+        te::EditFileOperations (*edit).saveAs (res.packageDir.getChildFile ("mac_project.tracktionedit"));
+        recordRecentSession (res.packageDir);
+        menuItemsChanged();
+    }
     syncStatusLabel.setText (res.message + "  ->  " + res.packageDir.getFullPathName(),
                              juce::dontSendNotification);
-    if (activeBottomPane == BottomPane::Library)
-        libraryView->refresh();
 }
 
 void MainComponent::onPullTabletMix()
@@ -1278,11 +1586,11 @@ void MainComponent::mouseDown (const juce::MouseEvent& e)
     // Logic Pro Bottom Dock Tab Strip clicks!
     if (activeBottomPane != BottomPane::None && dockHeaderBounds.contains (e.getPosition()))
     {
-        static const BottomPane kTabPanes[6] = {
+        static const BottomPane kTabPanes[5] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::Plugins, BottomPane::Library
+            BottomPane::Play, BottomPane::Plugins
         };
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             if (dockTabRects[static_cast<size_t> (i)].contains (e.getPosition()))
             {
@@ -1401,9 +1709,20 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             return true;
         }
         if (c == 'k') { toggleMusicalTyping(); return true; }
-        if (c == 's') { onSaveAndSync(); return true; }
+        if (c == 'o') { onOpenProject(); return true; }
+        if (c == 's')
+        {
+            if (key.getModifiers().isShiftDown()) onSaveProjectAs();
+            else                                  onSaveAndSync();
+            return true;
+        }
         if (c == 'b') { onBounceMixToWav(); return true; }
-        if (c == 'n') { showNewTrackDialog(); return true; }
+        if (c == 'n')
+        {
+            if (key.getModifiers().isShiftDown()) newProject();
+            else                                  showNewTrackDialog();
+            return true;
+        }
         if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
         if (c == 'g') { pluginHostView->openActivePluginGUI(); return true; }
@@ -1493,7 +1812,6 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'i') { toggleInspector(); return true; }
     if (c == 'e' || c == 'p') { toggleBottomPane (BottomPane::PianoRoll); return true; }
     if (c == 'x') { toggleBottomPane (BottomPane::Mixer); return true; }
-    if (c == 'y') { toggleBottomPane (BottomPane::Library); return true; }
     if (c == 'l') { return timelineView->toggleSelectedClipLoop(); }
     if (c == 't')
     {
@@ -1641,7 +1959,7 @@ void MainComponent::paint (juce::Graphics& g)
                     keyZone.withTrimmedTop (23), juce::Justification::centred, true);
     }
 
-    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | Play | Plugins | Library)
+    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | Play | Plugins)
     if (activeBottomPane != BottomPane::None && ! dockHeaderBounds.isEmpty())
     {
         auto db = dockHeaderBounds.toFloat();
@@ -1650,13 +1968,13 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutEdge);
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[6] = { "Piano Roll", "Smart Controls", "Mixer", "Play", "Plugins", "Library" };
-        static const BottomPane kTabPanes[6] = {
+        static const char* kTabLabels[5] = { "Piano Roll", "Smart Controls", "Mixer", "Play", "Plugins" };
+        static const BottomPane kTabPanes[5] = {
             BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::Plugins, BottomPane::Library
+            BottomPane::Play, BottomPane::Plugins
         };
 
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             const auto& r = dockTabRects[static_cast<size_t> (i)];
             const bool isAct = (activeBottomPane == kTabPanes[i]);
@@ -1746,9 +2064,9 @@ void MainComponent::resized()
         dockHideBtn.setBounds (dh.removeFromRight (26));
         dh.removeFromRight (6);
 
-        // Compute 6 sleek clickable tab bounds on left of dock header
-        static const int kTabWidths[6] = { 76, 98, 54, 46, 62, 58 };
-        for (int i = 0; i < 6; ++i)
+        // Compute 5 sleek clickable tab bounds on left of dock header
+        static const int kTabWidths[5] = { 76, 98, 54, 46, 62 };
+        for (int i = 0; i < 5; ++i)
         {
             dockTabRects[static_cast<size_t> (i)] = dh.removeFromLeft (kTabWidths[i]);
             dh.removeFromLeft (3);
@@ -1762,6 +2080,5 @@ void MainComponent::resized()
         mixerView->setBounds (dockArea);
         playView->setBounds (dockArea);
         pluginHostView->setBounds (dockArea);
-        libraryView->setBounds (dockArea);
     }
 }

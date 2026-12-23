@@ -710,8 +710,13 @@ namespace TabLogicSelfTest
         mainComp->setBottomPane (MainComponent::BottomPane::Mixer);
         mainComp->setBottomPane (MainComponent::BottomPane::Play);
         mainComp->setBottomPane (MainComponent::BottomPane::Plugins);
-        mainComp->setBottomPane (MainComponent::BottomPane::Library);
         mainComp->setBottomPane (MainComponent::BottomPane::None);
+
+        // Verify Logic Pro File menu includes Open Recent & project lifecycle helpers
+        const auto fileMenu = mainComp->getMenuForIndex (0, "File");
+        const bool hasOpenRecent = (fileMenu.getNumItems() >= 10 && ! mainComp->getRecentSessions().empty());
+        r.check (hasOpenRecent, "Logic Pro File menu exposes New/Open/Open Recent/Save As/Bounce cleanly",
+                 "recentSessions=" + juce::String (static_cast<int> (mainComp->getRecentSessions().size())));
         mainComp->toggleInspector();
         mainComp->setBounds (0, 0, 1024, 680);
         mainComp->resized();

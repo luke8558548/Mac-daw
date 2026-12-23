@@ -9,7 +9,6 @@
 #include "PianoRollView.h"
 #include "MixerView.h"
 #include "PluginHostView.h"
-#include "LibraryView.h"
 #include "SmartControlsView.h"
 #include "MidiFxPlugin.h"
 #include "NewTrackDialog.h"
@@ -28,7 +27,7 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    enum class BottomPane { None, PianoRoll, SmartControls, Mixer, Play, Plugins, Library };
+    enum class BottomPane { None, PianoRoll, SmartControls, Mixer, Play, Plugins };
 
     MainComponent();
     ~MainComponent() override;
@@ -64,6 +63,10 @@ public:
     double getBpm() const;
     void sendMidiPanic();
     bool captureRecentMidiNotes();
+    void newProject (const juce::String& name = {});
+    bool openSessionPackage (const juce::File& packageDir);
+    std::vector<juce::File> getRecentSessions() const;
+    juce::String getCurrentSongName() const noexcept { return currentSongName; }
     int  getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
     bool isInspectorVisible() const noexcept    { return showInspector; }
     bool isMusicalTypingEnabled() const noexcept{ return musicalTypingEnabled; }
@@ -267,10 +270,18 @@ private:
     void onRewindToStart();
     void onPlayToggle();
     void onRecordToggle();
+    void onOpenProject();
     void onSaveAndSync();
+    void onSaveProjectAs();
+    void onRevertToSaved();
     void onPullTabletMix();
     void onImportMediaFile();
     void onBounceMixToWav();
+    void buildWorkspaceViews();
+    void destroyWorkspaceViews();
+    void recordRecentSession (const juce::File& packageDir);
+    void clearRecentSessions();
+    void updateWindowTitle();
     void openEqWindow (int trackIdx);
     void showInlineBpmEditor();
     void showKeySignatureMenu();
@@ -302,9 +313,9 @@ private:
     TunerCard tunerCard;
     juce::TextButton saveSyncBtn { "Sync" };
 
-    // Logic Pro Bottom Dock Tab Strip
+    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | Play | Plugins)
     juce::Rectangle<int> dockHeaderBounds;
-    std::array<juce::Rectangle<int>, 6> dockTabRects;
+    std::array<juce::Rectangle<int>, 5> dockTabRects;
     juce::Label dockTitleLabel;
     juce::TextButton dockHideBtn { "X" };
     DockSplitter dockSplitter;
@@ -321,8 +332,8 @@ private:
     std::unique_ptr<MixerView>         mixerView;
     std::unique_ptr<PlayView>          playView;
     std::unique_ptr<PluginHostView>    pluginHostView;
-    std::unique_ptr<LibraryView>       libraryView;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
+    std::vector<juce::File>            cachedRecentSessions;
 
     // Musical Typing & Capture Recording state (Logic Pro Cmd+K & Shift+R)
     struct CapturedMidiNote { int note; int velocity; double timeSec; };
