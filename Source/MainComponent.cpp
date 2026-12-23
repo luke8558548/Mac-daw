@@ -56,7 +56,8 @@ namespace
         kTransBpmUp,
         kTransBpmDown,
         // Plugins
-        kPlugBrowse = 600,
+        kPlugQuickSearch = 600,
+        kPlugBrowse,
         kPlugScan,
         kPlugOpenGui,
         kPlugSaveState,
@@ -330,12 +331,13 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     }
     else if (menuName == "Plugins")
     {
-        m.addItem (kPlugBrowse,    "Open AU / VST3 Plugin Browser");
-        m.addItem (kPlugScan,      "Scan AU + VST3 Plugins...");
+        m.addItem (kPlugQuickSearch, "Quick Search Plug-ins...   Ctrl+Cmd+P");
+        m.addItem (kPlugBrowse,      "Open AU / VST3 Plugin Browser");
+        m.addItem (kPlugScan,        "Scan AU + VST3 Plugins...");
         m.addSeparator();
-        m.addItem (kPlugOpenGui,   "Open Track Plugin GUI");
-        m.addItem (kPlugSaveState, "Save Track Plugin State (.xml)");
-        m.addItem (kPlugLoadState, "Load Track Plugin State (.xml)");
+        m.addItem (kPlugOpenGui,     "Open Track Plugin GUI");
+        m.addItem (kPlugSaveState,   "Save Track Plugin State (.xml)");
+        m.addItem (kPlugLoadState,   "Load Track Plugin State (.xml)");
     }
     return m;
 }
@@ -392,6 +394,27 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTransBpmUp:    adjustBpm (1.0); break;
         case kTransBpmDown:  adjustBpm (-1.0); break;
 
+        case kPlugQuickSearch:
+            if (curTrack != nullptr)
+            {
+                TabLogicPluginSlots::showPluginSlotMenu (
+                    this, *edit, *curTrack, TabLogicPluginSlots::SlotKind::AudioFx, nullptr,
+                    [this] (TabLogicPluginSlots::SlotKind k)
+                    {
+                        pluginHostView->setCategoryFilter (k == TabLogicPluginSlots::SlotKind::Instrument
+                                                               ? PluginHostView::CategoryFilter::Instruments
+                                                               : PluginHostView::CategoryFilter::AudioFx);
+                        setBottomPane (BottomPane::Plugins);
+                    },
+                    [this]
+                    {
+                        inspectorView->refreshFromEdit();
+                        if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                        timelineView->repaint();
+                        routeMidiInputsToSelectedTrack();
+                    });
+            }
+            break;
         case kPlugBrowse:    setBottomPane (BottomPane::Plugins); break;
         case kPlugScan:      setBottomPane (BottomPane::Plugins); pluginHostView->triggerScan(); break;
         case kPlugOpenGui:   pluginHostView->openActivePluginGUI(); break;
@@ -755,6 +778,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             timelineView->repaint();
             pianoRollView->repaint();
             inspectorView->refreshFromEdit();
+            return true;
+        }
+        if (c == 'p' && key.getModifiers().isCtrlDown())
+        {
+            menuItemSelected (kPlugQuickSearch, 5);
             return true;
         }
         if (c == 'k') { toggleMusicalTyping(); return true; }

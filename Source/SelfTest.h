@@ -305,6 +305,19 @@ namespace TabLogicSelfTest
         const auto allTypes = engine.getPluginManager().knownPluginList.getTypes();
         r.check (allTypes.size() > 0, "Loaded cached plugin index", juce::String (allTypes.size()) + " plugins");
 
+        // Verify Logic Pro 11 multi-word search & smart category classification
+        {
+            juce::PluginDescription sampleFx;
+            sampleFx.name = "UADx 1176 FET Compressor";
+            sampleFx.manufacturerName = "Universal Audio";
+            sampleFx.pluginFormatName = "VST3";
+            sampleFx.isInstrument = false;
+            r.check (TabLogicPluginSlots::matchesMultiWordQuery (sampleFx, "uad 1176")
+                     && ! TabLogicPluginSlots::matchesMultiWordQuery (sampleFx, "keyscape")
+                     && TabLogicPluginSlots::classifyPluginCategory (sampleFx, TabLogicPluginSlots::SlotKind::AudioFx) == "Dynamics",
+                     "PluginPickerPopover multi-word search & category classification verified");
+        }
+
         // Test representative real plugins across AU & VST3 (Keyscape, UADx, Waves, Apple AU)
         struct Target { const char* needle; const char* format; };
         const Target targets[] = {
