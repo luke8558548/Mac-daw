@@ -87,10 +87,11 @@ public:
 
 private:
     enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
-                          MoveMarker, MoveWarpMarker, QuickSwipeTake,
-                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, EditAutomation };
+                          MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, MoveWarpMarker, QuickSwipeTake,
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeBadge, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
+    enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
 
     static constexpr float kTakeLaneH = 30.0f;
     float getTrackRowHeight (const te::AudioTrack& track) const;
@@ -106,7 +107,11 @@ private:
     {
         return { kHeaderW - 26.0f, getMarkerLaneY() + 3.0f, 18.0f, kMarkerH - 6.0f };
     }
-    int findMarkerAt (juce::Point<float> pos, float gridX, float gridW) const;
+    int findMarkerAt (juce::Point<float> pos, float gridX, float gridW, MarkerHitZone* outZone = nullptr) const;
+    juce::Rectangle<float> getHeaderPanKnobBounds (float rowY) const noexcept
+    {
+        return { 142.0f, rowY + 20.0f, 18.0f, 18.0f };
+    }
     void beginRenameMarker (int markerIdx);
     void commitMarkerRename (bool applyChange);
     void setCycleToMarkerSection (int markerIdx);
@@ -200,10 +205,18 @@ private:
     int renamingMarkerIdx = -1;
     int selectedMarkerIdx = -1;
     int hoveredMarkerIdx = -1;
+    MarkerHitZone hoveredMarkerZone = MarkerHitZone::None;
     int draggedMarkerIdx = -1;
+    int draggedMarkerOrigBar = 1;
+    int draggedMarkerOrigLen = 4;
     int draggedMarkerPreviewBar = -1;
+    int draggedMarkerPreviewLen = -1;
+    double draggedMarkerClickOffsetBars = 0.0;
     bool markerHasDragged = false;
     bool addMarkerBtnHovered = false;
+    int headerPanStartY = 0;
+    int headerPanStartX = 0;
+    float headerPanOrig = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

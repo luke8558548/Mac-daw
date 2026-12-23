@@ -163,22 +163,31 @@ InspectorView::InspectorView (te::Edit& editToUse)
     }
 
     // Creative Colour-Coded Bus Send Knobs directly BELOW Pan on the channel strip!
+    // Clicking any assigned Bus Knob switches the right side of the Inspector to that Aux Bus Strip!
     busKnobBank.onSendChanged = [this] { if (onMixChanged) onMixChanged(); };
-    busKnobBank.onAuxBusCreated = [this] { if (onMixChanged) onMixChanged(); };
+    busKnobBank.onAuxBusCreated = [this] { refreshFromEdit(); if (onMixChanged) onMixChanged(); };
+    busKnobBank.onBusSelected = [this] (int busIdx) { setFocusedAuxBus (busIdx); };
     addAndMakeVisible (busKnobBank);
 
     outputRow.onChanged    = [this] { if (onMixChanged) onMixChanged(); };
     outputRow.onAuxCreated = [this] { if (onMixChanged) onMixChanged(); };
     addAndMakeVisible (outputRow);
 
-    // Master Bus (Stereo Out) Audio FX insert slots (e.g. Ozone 12, UADx API 2500, Ampex!)
-    for (int s = 0; s < 2; ++s)
+    rightStripBackBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    rightStripBackBtn.setTooltip ("Return right channel strip to Stereo Out (Master)");
+    rightStripBackBtn.onClick = [this] { setFocusedAuxBus (-1); };
+    addChildComponent (rightStripBackBtn);
+
+    // Right Strip Audio FX insert slots (controls Stereo Out Master FX OR Clicked Aux Bus FX!)
+    for (int s = 0; s < 3; ++s)
     {
         auto& slot = masterFxSlots[static_cast<size_t> (s)];
         slot.kind = TabLogicPluginSlots::SlotKind::AudioFx;
         slot.onOpenGui = [this, s]
         {
-            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            auto fxs = (getFocusedAuxTrack() != nullptr)
+                           ? TabLogicPluginSlots::getTrackAudioFx (*getFocusedAuxTrack())
+                           : TabLogicPluginSlots::getMasterAudioFx (edit);
             if (s < fxs.size())
             {
                 fxs[s]->showWindowExplicitly();
@@ -188,7 +197,9 @@ InspectorView::InspectorView (te::Edit& editToUse)
         };
         slot.onToggleBypass = [this, s]
         {
-            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+            auto fxs = (getFocusedAuxTrack() != nullptr)
+                           ? TabLogicPluginSlots::getTrackAudioFx (*getFocusedAuxTrack())
+                           : TabLogicPluginSlots::getMasterAudioFx (edit);
             if (s < fxs.size())
             {
                 fxs[s]->setEnabled (! fxs[s]->isEnabled());
@@ -198,16 +209,49 @@ InspectorView::InspectorView (te::Edit& editToUse)
         };
         slot.onOpenMenu = [this, s, &slot]
         {
-            auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
-            auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
-            TabLogicPluginSlots::showMasterPluginSlotMenu (&slot, edit, existing, [this]
+            if (auto* auxTr = getFocusedAuxTrack())
             {
-                refreshFromEdit();
-                if (onMixChanged) onMixChanged();
-            });
+                auto fxs = TabLogicPluginSlots::getTrackAudioFx (*auxTr);
+                auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+                TabLogicPluginSlots::showPluginSlotMenu (
+                    &slot, edit, *auxTr, TabLogicPluginSlots::SlotKind::AudioFx, existing,
+                    [this] (TabLogicPluginSlots::SlotKind k) { if (onOpenPluginBrowser) onOpenPluginBrowser (selectedTrackIdx, k); },
+                    [this] { refreshFromEdit(); if (onMixChanged) onMixChanged(); });
+            }
+            else
+            {
+                auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+                auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+                TabLogicPluginSlots::showMasterPluginSlotMenu (&slot, edit, existing, [this]
+                {
+                    refreshFromEdit();
+                    if (onMixChanged) onMixChanged();
+                });
+            }
         };
         addAndMakeVisible (slot);
     }
+
+    auxPanWheel.onPanChanged = [this] (float pan)
+    {
+        if (isSyncingControls) return;
+        if (auto* auxTr = getFocusedAuxTrack())
+            if (auto* vp = auxTr->getVolumePlugin())
+                vp->setPan (pan);
+        if (onMixChanged) onMixChanged();
+    };
+    addChildComponent (auxPanWheel);
+
+    auxMuteBtn.setClickingTogglesState (true);
+    auxMuteBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.15f));
+    auxMuteBtn.onClick = [this] { if (auto* auxTr = getFocusedAuxTrack()) auxTr->setMute (auxMuteBtn.getToggleState()); if (onMixChanged) onMixChanged(); };
+    addChildComponent (auxMuteBtn);
+
+    auxSoloBtn.setClickingTogglesState (true);
+    auxSoloBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kPurplePlay);
+    auxSoloBtn.setTooltip ("Aux Solo (Solo-Safe enabled: stays audible when other tracks are soloed)");
+    auxSoloBtn.onClick = [this] { if (auto* auxTr = getFocusedAuxTrack()) auxTr->setSolo (auxSoloBtn.getToggleState()); if (onMixChanged) onMixChanged(); };
+    addChildComponent (auxSoloBtn);
 
     auto styleSmallLabel = [] (juce::Label& l)
     {
@@ -255,17 +299,15 @@ InspectorView::InspectorView (te::Edit& editToUse)
     masterFader.onValueChange = [this]
     {
         if (isSyncingControls) return;
-        auto masterFxs = TabLogicPluginSlots::getMasterAudioFx (edit);
-    for (int s = 0; s < 2; ++s)
-    {
-        auto& slot = masterFxSlots[static_cast<size_t> (s)];
-        if (s < masterFxs.size())
-            slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
-        else
-            slot.setSlotState ("+ Master FX", false, false);
-    }
-
-    if (auto mp = edit.getMasterVolumePlugin())
+        if (auto* auxTr = getFocusedAuxTrack())
+        {
+            if (auto* vp = auxTr->getVolumePlugin())
+                vp->setVolumeDb (static_cast<float> (masterFader.getValue()));
+            masterDbLabel.setText (formatDb (masterFader.getValue()), juce::dontSendNotification);
+            if (onMixChanged) onMixChanged();
+            return;
+        }
+        if (auto mp = edit.getMasterVolumePlugin())
             mp->setVolumeDb (static_cast<float> (masterFader.getValue()));
         masterDbLabel.setText (formatDb (masterFader.getValue()), juce::dontSendNotification);
     };
@@ -436,6 +478,31 @@ te::AudioTrack* InspectorView::getSelectedTrack() const
     return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 }
 
+te::AudioTrack* InspectorView::getFocusedAuxTrack() const
+{
+    if (focusedAuxBusIdx < 0)
+        return nullptr;
+    for (auto* t : TrackSendsState::getAuxBusTracks (edit))
+        if (TrackSendsState::getAuxBusIndex (*t) == focusedAuxBusIdx)
+            return t;
+    return nullptr;
+}
+
+void InspectorView::setFocusedAuxBus (int busIndex)
+{
+    if (busIndex >= 0 && busIndex < TrackSendsState::kNumBuses)
+    {
+        TrackSendsState::ensureAuxBusTrack (edit, busIndex);
+        focusedAuxBusIdx = busIndex;
+    }
+    else
+    {
+        focusedAuxBusIdx = -1;
+    }
+    busKnobBank.setFocusedBusIndex (focusedAuxBusIdx);
+    refreshFromEdit();
+}
+
 void InspectorView::setSelectedTrackIndex (int idx)
 {
     selectedTrackIdx = juce::jmax (0, idx);
@@ -462,6 +529,23 @@ void InspectorView::timerCallback()
             }
             muteBtn.setToggleState (t->isMuted (false), juce::dontSendNotification);
             soloBtn.setToggleState (t->isSolo (false), juce::dontSendNotification);
+        }
+        if (auto* auxTr = getFocusedAuxTrack())
+        {
+            if (auto* vp = auxTr->getVolumePlugin())
+            {
+                if (! masterFader.isMouseButtonDown())
+                {
+                    isSyncingControls = true;
+                    masterFader.setValue (vp->getVolumeDb(), juce::dontSendNotification);
+                    masterDbLabel.setText (formatDb (vp->getVolumeDb()), juce::dontSendNotification);
+                    isSyncingControls = false;
+                }
+                if (! auxPanWheel.isDragging())
+                    auxPanWheel.setPan (vp->getPan(), false);
+            }
+            auxMuteBtn.setToggleState (auxTr->isMuted (false), juce::dontSendNotification);
+            auxSoloBtn.setToggleState (auxTr->isSolo (false), juce::dontSendNotification);
         }
         repaint (eqThumbBounds);
     }
@@ -521,20 +605,64 @@ void InspectorView::refreshFromEdit()
             trackMeter.setMeasurer (nullptr);
     }
 
-    auto masterFxs = TabLogicPluginSlots::getMasterAudioFx (edit);
-    for (int s = 0; s < 2; ++s)
+    busKnobBank.setFocusedBusIndex (focusedAuxBusIdx);
+    if (auto* auxTr = getFocusedAuxTrack())
     {
-        auto& slot = masterFxSlots[static_cast<size_t> (s)];
-        if (s < masterFxs.size())
-            slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
-        else
-            slot.setSlotState ("+ Master FX", false, false);
-    }
+        const auto busCol = TrackSendsState::busColour (focusedAuxBusIdx);
+        masterStripTitle.setText ("AUX " + juce::String (focusedAuxBusIdx + 1) + ": " + auxTr->getName(),
+                                  juce::dontSendNotification);
+        masterStripTitle.setColour (juce::Label::textColourId, busCol.brighter (0.15f));
 
-    if (auto mp = edit.getMasterVolumePlugin())
+        auto auxFxs = TabLogicPluginSlots::getTrackAudioFx (*auxTr);
+        for (int s = 0; s < 3; ++s)
+        {
+            auto& slot = masterFxSlots[static_cast<size_t> (s)];
+            if (s < auxFxs.size())
+                slot.setSlotState (auxFxs[s]->getName(), true, ! auxFxs[s]->isEnabled());
+            else
+                slot.setSlotState ("+ Bus FX", false, false);
+        }
+
+        if (auto* vp = auxTr->getVolumePlugin())
+        {
+            auxPanWheel.setPan (vp->getPan(), false);
+            masterFader.setValue (vp->getVolumeDb(), juce::dontSendNotification);
+            masterDbLabel.setText (formatDb (vp->getVolumeDb()), juce::dontSendNotification);
+        }
+        auxMuteBtn.setToggleState (auxTr->isMuted (false), juce::dontSendNotification);
+        auxSoloBtn.setToggleState (auxTr->isSolo (false), juce::dontSendNotification);
+
+        if (auto* lm = auxTr->getLevelMeterPlugin())
+            masterMeter.setMeasurer (&lm->measurer);
+        else
+            masterMeter.setMeasurer (nullptr);
+    }
+    else
     {
-        masterFader.setValue (mp->getVolumeDb(), juce::dontSendNotification);
-        masterDbLabel.setText (formatDb (mp->getVolumeDb()), juce::dontSendNotification);
+        focusedAuxBusIdx = -1;
+        busKnobBank.setFocusedBusIndex (-1);
+        masterStripTitle.setText ("Stereo Out", juce::dontSendNotification);
+        masterStripTitle.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
+
+        auto masterFxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+        for (int s = 0; s < 3; ++s)
+        {
+            auto& slot = masterFxSlots[static_cast<size_t> (s)];
+            if (s < masterFxs.size())
+                slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
+            else
+                slot.setSlotState ("+ Master FX", false, false);
+        }
+
+        if (auto mp = edit.getMasterVolumePlugin())
+        {
+            masterFader.setValue (mp->getVolumeDb(), juce::dontSendNotification);
+            masterDbLabel.setText (formatDb (mp->getVolumeDb()), juce::dontSendNotification);
+        }
+        if (auto* lm = edit.getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
+            masterMeter.setMeasurer (&lm->measurer);
+        else
+            masterMeter.setMeasurer (nullptr);
     }
 
     isSyncingControls = false;
@@ -590,6 +718,19 @@ void InspectorView::paint (juce::Graphics& g)
                 g.drawText ("DYN", dynBadgeBounds, juce::Justification::centred);
             }
         }
+    }
+
+    // Subtle tinted backdrop + colour accent strip when right side is inspecting an Aux Bus!
+    if (focusedAuxBusIdx >= 0 && ! rightStripBounds.isEmpty())
+    {
+        const auto busCol = TrackSendsState::busColour (focusedAuxBusIdx);
+        auto rb = rightStripBounds.toFloat().expanded (3.0f, 2.0f);
+        g.setColour (busCol.darker (0.82f).withAlpha (0.45f));
+        g.fillRoundedRectangle (rb, 6.0f);
+        g.setColour (busCol.withAlpha (0.85f));
+        g.fillRoundedRectangle (rb.withHeight (3.0f), 1.5f);
+        g.setColour (busCol.withAlpha (0.38f));
+        g.drawRoundedRectangle (rb, 6.0f, 0.9f);
     }
 
     const int divX = getWidth() / 2 + 12;
@@ -675,20 +816,65 @@ void InspectorView::resized()
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 3));
     trackFader.setBounds (leftStrip);
 
-    masterStripTitle.setBounds (rightStrip.removeFromTop (14));
-    rightStrip.removeFromTop (3);
-    const int visMasterSlots = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
-    for (int s = 0; s < 2; ++s)
+    rightStripBounds = rightStrip;
+    const bool showingAux = (getFocusedAuxTrack() != nullptr);
+
+    if (showingAux)
     {
-        const bool show = (s < visMasterSlots);
-        masterFxSlots[static_cast<size_t> (s)].setVisible (show);
-        if (show)
+        rightStrip.removeFromTop (3);
+        masterStripTitle.setBounds (rightStrip.removeFromTop (14));
+        rightStrip.removeFromTop (2);
+        rightStripBackBtn.setVisible (true);
+        rightStripBackBtn.setBounds (rightStrip.removeFromTop (15));
+        rightStrip.removeFromTop (3);
+
+        const int visAuxSlots = juce::jlimit (1, 3, TabLogicPluginSlots::getTrackAudioFx (*getFocusedAuxTrack()).size() + 1);
+        for (int s = 0; s < 3; ++s)
         {
-            masterFxSlots[static_cast<size_t> (s)].setBounds (rightStrip.removeFromTop (16));
-            rightStrip.removeFromTop (2);
+            const bool show = (s < visAuxSlots);
+            masterFxSlots[static_cast<size_t> (s)].setVisible (show);
+            if (show)
+            {
+                masterFxSlots[static_cast<size_t> (s)].setBounds (rightStrip.removeFromTop (16));
+                rightStrip.removeFromTop (2);
+            }
         }
+        auxPanWheel.setVisible (true);
+        auxPanWheel.setBounds (rightStrip.removeFromTop (19));
+        rightStrip.removeFromTop (3);
+
+        auto auxMsRow = rightStrip.removeFromBottom (21);
+        const int abw = (auxMsRow.getWidth() - 4) / 2;
+        auxMuteBtn.setVisible (true);
+        auxSoloBtn.setVisible (true);
+        auxMuteBtn.setBounds (auxMsRow.removeFromLeft (abw));
+        auxMsRow.removeFromLeft (4);
+        auxSoloBtn.setBounds (auxMsRow);
+        rightStrip.removeFromBottom (3);
     }
-    rightStrip.removeFromBottom (24);
+    else
+    {
+        rightStripBackBtn.setVisible (false);
+        auxPanWheel.setVisible (false);
+        auxMuteBtn.setVisible (false);
+        auxSoloBtn.setVisible (false);
+
+        masterStripTitle.setBounds (rightStrip.removeFromTop (14));
+        rightStrip.removeFromTop (3);
+        const int visMasterSlots = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
+        for (int s = 0; s < 3; ++s)
+        {
+            const bool show = (s < visMasterSlots);
+            masterFxSlots[static_cast<size_t> (s)].setVisible (show);
+            if (show)
+            {
+                masterFxSlots[static_cast<size_t> (s)].setBounds (rightStrip.removeFromTop (16));
+                rightStrip.removeFromTop (2);
+            }
+        }
+        rightStrip.removeFromBottom (24);
+    }
+
     masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
     rightStrip.removeFromBottom (2);
     if (rightStrip.getHeight() > 260)

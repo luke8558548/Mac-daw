@@ -863,9 +863,10 @@ namespace TabLogicSelfTest
             const bool renamedMk = ArrangementMarkers::renameMarker (*edit, 1, "Verse 1");
             const int movedIdx = ArrangementMarkers::moveMarkerToBar (*edit, 1, 6);
             const bool colMk = ArrangementMarkers::setMarkerColour (*edit, movedIdx, "#4e89c9");
+            const bool resizedMk = ArrangementMarkers::resizeMarkerLength (*edit, 0, 5);
             const auto mkList = ArrangementMarkers::loadFromEdit (*edit);
             const int introEnd = ArrangementMarkers::getSectionEndBar (mkList, 0, 4);
-            const bool mkCrudOk = (renamedMk && colMk && mkList.size() == 3
+            const bool mkCrudOk = (renamedMk && colMk && resizedMk && mkList.size() == 3
                                    && mkList[1].name == "Verse 1" && mkList[1].bar == 6
                                    && mkList[1].colourHex == "#4e89c9" && introEnd == 6);
             ArrangementMarkers::deleteMarker (*edit, 2);
@@ -998,9 +999,13 @@ namespace TabLogicSelfTest
             InspectorView insp (*edit);
             insp.setBounds (0, 0, 244, 760);
             insp.applyChannelStripPreset (1);
+            insp.setFocusedAuxBus (0);
+            const bool auxFocusOk = (insp.getFocusedAuxBus() == 0);
+            insp.setFocusedAuxBus (-1);
+            const bool auxResetOk = (insp.getFocusedAuxBus() == -1);
             const auto presetSends = TrackSendsState::loadFromTrack (*TrackSendsState::getMusicalTracks (*edit).getFirst());
-            r.check (presetSends.slots[0].busIndex == 0 && presetSends.slots[0].enabled,
-                     "Inspector Channel Strip Setting preset activates EQ + Bus 1 Reverb Send",
+            r.check (presetSends.slots[0].busIndex == 0 && presetSends.slots[0].enabled && auxFocusOk && auxResetOk,
+                     "Inspector Channel Strip Setting preset + Right-Strip Aux Bus focus toggle verified",
                      "bus=" + presetSends.slots[0].busName + ", gain=" + juce::String (presetSends.slots[0].gainDb, 1) + "dB");
 
             PianoRollView pr (*edit);

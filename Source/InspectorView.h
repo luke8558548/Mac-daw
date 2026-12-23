@@ -30,6 +30,8 @@ public:
     ~InspectorView() override;
 
     void setSelectedTrackIndex (int idx);
+    void setFocusedAuxBus (int busIndex);
+    int  getFocusedAuxBus() const noexcept { return focusedAuxBusIdx; }
     void refreshFromEdit();
     void applyChannelStripPreset (int presetId);
 
@@ -46,9 +48,11 @@ private:
     void timerCallback() override;
     void openSettingPresetMenu();
     te::AudioTrack* getSelectedTrack() const;
+    te::AudioTrack* getFocusedAuxTrack() const;
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
+    int focusedAuxBusIdx = -1; // -1 = Stereo Out, 0..3 = Bus 1..4 Aux Strip!
     int visibleFxSlots = 1;
     bool isSyncingControls = false;
 
@@ -77,12 +81,17 @@ private:
     juce::TextButton armBtn  { "R" };
     juce::TextButton monBtn  { "I" };
 
-    // Stereo Out master strip (with 2 live Master Bus Audio FX insert slots!)
+    // Right strip: Stereo Out OR Clicked Aux Bus Strip (Logic Pro Dual Channel Strip Inspector!)
     juce::Label masterStripTitle { {}, "Stereo Out" };
-    std::array<TabLogicPluginSlots::SlotButton, 2> masterFxSlots;
+    juce::TextButton rightStripBackBtn { "St Out" };
+    std::array<TabLogicPluginSlots::SlotButton, 3> masterFxSlots;
+    TabLogicPanWheel auxPanWheel;
     juce::Slider masterFader;
     LevelMeterBar masterMeter { true };
     juce::Label masterDbLabel;
+    juce::TextButton auxMuteBtn { "M" };
+    juce::TextButton auxSoloBtn { "S*" };
+    juce::Rectangle<int> rightStripBounds;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InspectorView)
 };

@@ -976,6 +976,13 @@ public:
 
     std::function<void ()> onSendChanged;
     std::function<void ()> onAuxBusCreated;
+    std::function<void (int busIndex)> onBusSelected;
+
+    void setFocusedBusIndex (int busIndex)
+    {
+        focusedBusIndex = busIndex;
+        repaint();
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -1054,6 +1061,7 @@ public:
             dragStartY = e.y;
             dragStartDb = sl.gainDb;
             hasDragged = false;
+            if (onBusSelected) onBusSelected (sl.busIndex);
             repaint();
             return;
         }
@@ -1151,12 +1159,13 @@ private:
         {
             const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> ((sl.gainDb + 60.0) / 66.0));
             const float curAng = startAng + norm * (endAng - startAng);
+            const bool isFocused = (focusedBusIndex == sl.busIndex);
 
-            // Soft colour aura behind active Bus knob
-            if (sl.enabled && norm > 0.01f)
+            // Soft colour aura behind active Bus knob (brighter when inspecting this Bus!)
+            if ((sl.enabled && norm > 0.01f) || isFocused)
             {
-                g.setColour (busCol.withAlpha (isDrag ? 0.28f : 0.14f));
-                g.fillEllipse (cx - r - 1.5f, cy - r - 1.5f, (r + 1.5f) * 2.0f, (r + 1.5f) * 2.0f);
+                g.setColour (busCol.withAlpha (isFocused ? 0.34f : (isDrag ? 0.28f : 0.14f)));
+                g.fillEllipse (cx - r - 1.8f, cy - r - 1.8f, (r + 1.8f) * 2.0f, (r + 1.8f) * 2.0f);
             }
 
             // Machined dark metallic knob body
@@ -1356,6 +1365,8 @@ private:
 
             TrackSendsState::saveToTrack (*safeTrack, st);
             safeThis->refreshFromTrack();
+            if (safeThis->onBusSelected)
+                safeThis->onBusSelected (sl.busIndex);
             const bool auxChanged = (TrackSendsState::getAuxBusTracks (safeTrack->edit).size() != prevAuxCount)
                                     || (id >= 20 && id <= 24);
             if (auxChanged && safeThis->onAuxBusCreated)
@@ -1367,6 +1378,7 @@ private:
 
     te::AudioTrack* boundTrack = nullptr;
     TrackSendsState state;
+    int focusedBusIndex = -1;
     int hoveredSlot = -1;
     bool hoveredOverKnob = false;
     int draggingSlot = -1;

@@ -344,8 +344,9 @@ void TimelineView::addMarkerAtPlayhead()
     repaint();
 }
 
-int TimelineView::findMarkerAt (juce::Point<float> pos, float gridX, float gridW) const
+int TimelineView::findMarkerAt (juce::Point<float> pos, float gridX, float gridW, MarkerHitZone* outZone) const
 {
+    if (outZone != nullptr) *outZone = MarkerHitZone::None;
     const float markerY = getMarkerLaneY();
     const float tracksY = getTracksY();
     if (pos.x < gridX || pos.y < markerY || pos.y >= tracksY)
@@ -358,9 +359,21 @@ int TimelineView::findMarkerAt (juce::Point<float> pos, float gridX, float gridW
         const int endBar = ArrangementMarkers::getSectionEndBar (markers, i, 4);
         const float mx1 = timeToX (static_cast<double> (markers[static_cast<size_t> (i)].bar - 1) * secPerBar, gridX, gridW);
         const float mx2 = timeToX (static_cast<double> (endBar - 1) * secPerBar, gridX, gridW);
-        const float rightEdge = juce::jmax (mx1 + 42.0f, mx2);
-        if (pos.x >= mx1 && pos.x < rightEdge)
+        const float rightEdge = juce::jmax (mx1 + 36.0f, mx2);
+        if (pos.x >= mx1 - 4.0f && pos.x <= rightEdge + 5.0f)
+        {
+            if (outZone != nullptr)
+            {
+                const float edgeW = juce::jmin (10.0f, juce::jmax (6.0f, (rightEdge - mx1) * 0.22f));
+                if (pos.x >= rightEdge - edgeW)
+                    *outZone = MarkerHitZone::RightEdge;
+                else if (pos.x <= mx1 + edgeW)
+                    *outZone = MarkerHitZone::LeftEdge;
+                else
+                    *outZone = MarkerHitZone::Body;
+            }
             return i;
+        }
     }
     return -1;
 }
@@ -473,6 +486,13 @@ void TimelineView::showMarkerContextMenu (int markerIdx, int clickedBar)
         m.addSubMenu ("Marker Colour", colMenu);
 
         m.addSeparator();
+        juce::PopupMenu lenMenu;
+        static constexpr int kLens[5] = { 2, 4, 8, 12, 16 };
+        const int curLen = ArrangementMarkers::getSectionEndBar (markers, markerIdx, 4) - mk.bar;
+        for (int li = 0; li < 5; ++li)
+            lenMenu.addItem (250 + li, juce::String (kLens[li]) + " Bars", true, curLen == kLens[li]);
+        m.addSubMenu ("Section Length", lenMenu);
+
         m.addItem (2, "Loop This Section (Set Cycle)   Opt+Click");
         m.addItem (3, "Add Marker After Section (Bar " + juce::String (ArrangementMarkers::getSectionEndBar (markers, markerIdx, 4)) + ")");
         m.addSeparator();
@@ -536,6 +556,12 @@ void TimelineView::showMarkerContextMenu (int markerIdx, int clickedBar)
         else if (id >= 200 && id < 200 + ArrangementMarkers::kNumPaletteColours)
         {
             ArrangementMarkers::setMarkerColour (safeThis->edit, markerIdx, ArrangementMarkers::paletteHex (id - 200));
+            safeThis->repaint();
+        }
+        else if (id >= 250 && id < 255)
+        {
+            static constexpr int kLens[5] = { 2, 4, 8, 12, 16 };
+            ArrangementMarkers::resizeMarkerLength (safeThis->edit, markerIdx, kLens[id - 250]);
             safeThis->repaint();
         }
         else if (id >= 300 && id < 300 + ArrangementMarkers::kNumQuickSections)
@@ -1623,48 +1649,69 @@ void TimelineView::paint (juce::Graphics& g)
         for (int mi = 0; mi < static_cast<int> (markers.size()); ++mi)
         {
             const auto& mk = markers[static_cast<size_t> (mi)];
-            const int displayBar = (dragMode == DragMode::MoveMarker && draggedMarkerIdx == mi && draggedMarkerPreviewBar >= 1)
-                                       ? draggedMarkerPreviewBar
-                                       : mk.bar;
-            const int endBar = ArrangementMarkers::getSectionEndBar (markers, mi, 4);
+            const bool isActiveDrag = ((dragMode == DragMode::MoveMarker
+                                        || dragMode == DragMode::ResizeMarkerLeft
+                                        || dragMode == DragMode::ResizeMarkerRight)
+                                       && draggedMarkerIdx == mi);
+            const int displayBar = (isActiveDrag && draggedMarkerPreviewBar >= 1) ? draggedMarkerPreviewBar : mk.bar;
+            const int naturalEnd = ArrangementMarkers::getSectionEndBar (markers, mi, 4);
+            const int displayLen = (isActiveDrag && draggedMarkerPreviewLen >= 1)
+                                       ? draggedMarkerPreviewLen
+                                       : juce::jmax (1, naturalEnd - mk.bar);
+            const int displayEnd = displayBar + displayLen;
+
             const float mx1 = timeToX (static_cast<double> (displayBar - 1) * secPerBar, gridX, gridW);
-            const float mx2 = (dragMode == DragMode::MoveMarker && draggedMarkerIdx == mi)
-                                  ? (mx1 + juce::jmax (56.0f, timeToX (static_cast<double> (endBar - 1) * secPerBar, gridX, gridW)
-                                                              - timeToX (static_cast<double> (mk.bar - 1) * secPerBar, gridX, gridW)))
-                                  : timeToX (static_cast<double> (endBar - 1) * secPerBar, gridX, gridW);
-            const float blockW = juce::jmax (38.0f, mx2 - mx1);
+            const float mx2 = timeToX (static_cast<double> (displayEnd - 1) * secPerBar, gridX, gridW);
+            const float blockW = juce::jmax (36.0f, mx2 - mx1);
             if (mx1 + blockW < gridX || mx1 > bounds.getWidth())
                 continue;
 
             const auto col = ArrangementMarkers::colourFromHex (mk.colourHex);
             const bool isSel = (mi == selectedMarkerIdx);
             const bool isHov = (mi == hoveredMarkerIdx);
-            const bool isDrg = (dragMode == DragMode::MoveMarker && mi == draggedMarkerIdx);
 
             // Subtle vertical section guide line down through the Arrangement grid
-            g.setColour (col.withAlpha (isDrg ? 0.85f : 0.24f));
+            g.setColour (col.withAlpha (isActiveDrag ? 0.85f : 0.24f));
             g.drawVerticalLine (static_cast<int> (mx1), tracksY, bounds.getHeight());
+            if (isActiveDrag && dragMode == DragMode::ResizeMarkerRight)
+            {
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+                g.drawVerticalLine (static_cast<int> (mx2), tracksY, bounds.getHeight());
+            }
 
             juce::Rectangle<float> block (mx1 + 1.0f, markerY + 2.0f, blockW - 2.0f, kMarkerH - 4.0f);
-            g.setColour (col.withAlpha (isDrg ? 0.56f : (isSel ? 0.44f : (isHov ? 0.38f : 0.26f))));
+            g.setColour (col.withAlpha (isActiveDrag ? 0.56f : (isSel ? 0.44f : (isHov ? 0.38f : 0.26f))));
             g.fillRoundedRectangle (block, 3.5f);
 
-            // Crisp top accent bar + left start flag
+            // Crisp top accent bar + left start flag + hover resize edge grabbers!
             g.setColour (col.withAlpha (0.95f));
             g.fillRoundedRectangle (block.withHeight (2.5f), 1.5f);
             g.fillRect (block.getX(), block.getY(), 2.5f, block.getHeight());
 
-            g.setColour (isSel || isDrg ? TabLogicTheme::kAmberTape : col.withAlpha (0.62f));
-            g.drawRoundedRectangle (block, 3.5f, (isSel || isDrg) ? 1.2f : 0.75f);
+            if (isHov || isSel || isActiveDrag)
+            {
+                const bool hovR = (isHov && hoveredMarkerZone == MarkerHitZone::RightEdge) || (isActiveDrag && dragMode == DragMode::ResizeMarkerRight);
+                const bool hovL = (isHov && hoveredMarkerZone == MarkerHitZone::LeftEdge)  || (isActiveDrag && dragMode == DragMode::ResizeMarkerLeft);
+                g.setColour (hovR ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.55f));
+                g.fillRect (block.getRight() - 4.0f, block.getY() + 4.0f, 1.8f, block.getHeight() - 8.0f);
+                g.setColour (hovL ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.45f));
+                g.fillRect (block.getX() + 3.5f, block.getY() + 4.0f, 1.5f, block.getHeight() - 8.0f);
+            }
 
-            // Marker title + bar index badge
-            auto txtArea = block.toNearestInt().reduced (6, 0);
+            g.setColour (isSel || isActiveDrag ? TabLogicTheme::kAmberTape : col.withAlpha (0.62f));
+            g.drawRoundedRectangle (block, 3.5f, (isSel || isActiveDrag) ? 1.2f : 0.75f);
+
+            // Marker title + live bar/length badge
+            auto txtArea = block.toNearestInt().reduced (7, 0);
             if (block.getWidth() >= 76.0f)
             {
-                auto barBadge = txtArea.removeFromRight (24);
-                g.setColour (TabLogicTheme::kCreamText.withAlpha (0.58f));
+                auto barBadge = txtArea.removeFromRight (32);
+                g.setColour (isActiveDrag ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.62f));
                 g.setFont (TabLogicTheme::lcdFont (8.2f));
-                g.drawText ("B" + juce::String (displayBar), barBadge, juce::Justification::centredRight);
+                const juce::String badgeTxt = isActiveDrag
+                                                  ? (juce::String (displayLen) + "b")
+                                                  : ("B" + juce::String (displayBar) + " " + juce::String (displayLen) + "b");
+                g.drawText (badgeTxt, barBadge, juce::Justification::centredRight);
             }
             g.setColour (TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::uiFont (9.8f, true));
@@ -1749,7 +1796,57 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kMutedCream);
         g.setFont (TabLogicTheme::uiFont (9.8f, false));
         g.drawText (instLabel, 30, static_cast<int> (y) + 23,
-                    static_cast<int> (kHeaderW) - 38, 14, juce::Justification::centredLeft, true);
+                    108, 14, juce::Justification::centredLeft, true);
+
+        // Circular Pan Knob + LCD Readout right ABOVE the Volume Slider on the Grid Track Header!
+        {
+            float panVal = 0.0f;
+            if (auto* vp = track->getVolumePlugin())
+                panVal = vp->getPan();
+
+            auto pb = getHeaderPanKnobBounds (y).reduced (0.8f);
+            const float pr = juce::jmin (pb.getWidth(), pb.getHeight()) * 0.5f;
+            const float pcx = pb.getCentreX();
+            const float pcy = pb.getCentreY();
+            constexpr float centerAng = juce::MathConstants<float>::twoPi;
+            constexpr float maxSweep  = juce::MathConstants<float>::pi * 0.72f;
+            const float curAng = centerAng + panVal * maxSweep;
+            const bool panActive = (dragMode == DragMode::HeaderPan && draggedTrackIdx == i);
+
+            g.setColour (panActive ? TabLogicTheme::kHeaderBg.brighter (0.20f) : TabLogicTheme::kForestBg.darker (0.28f));
+            g.fillEllipse (pcx - pr, pcy - pr, pr * 2.0f, pr * 2.0f);
+
+            juce::Path bgArc;
+            bgArc.addCentredArc (pcx, pcy, pr - 1.1f, pr - 1.1f, 0.0f, centerAng - maxSweep, centerAng + maxSweep, true);
+            g.setColour (TabLogicTheme::kWalnutEdge);
+            g.strokePath (bgArc, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            if (std::abs (panVal) >= 0.02f)
+            {
+                juce::Path valArc;
+                valArc.addCentredArc (pcx, pcy, pr - 1.1f, pr - 1.1f, 0.0f,
+                                      juce::jmin (centerAng, curAng), juce::jmax (centerAng, curAng), true);
+                g.setColour (TabLogicTheme::kForestAccent.brighter (0.25f));
+                g.strokePath (valArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            const float npx = pcx + std::sin (curAng) * (pr - 2.0f);
+            const float npy = pcy - std::cos (curAng) * (pr - 2.0f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.drawLine (pcx, pcy, npx, npy, 1.4f);
+
+            juce::String panTxt = "PAN  C";
+            if (std::abs (panVal) >= 0.03f)
+            {
+                const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (panVal) * 100.0f));
+                panTxt = panVal < 0.0f ? ("PAN L" + juce::String (pct)) : ("PAN R" + juce::String (pct));
+            }
+            g.setColour (panActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberCenter);
+            g.setFont (TabLogicTheme::lcdFont (8.6f));
+            g.drawText (panTxt, static_cast<int> (pb.getRight()) + 4, static_cast<int> (pb.getY()),
+                        static_cast<int> (kHeaderW - pb.getRight()) - 10, static_cast<int> (pb.getHeight()),
+                        juce::Justification::centredRight);
+        }
 
         // Mini M / S / R buttons + horizontal volume bar
         const float btnY = y + 41.0f;
@@ -2397,11 +2494,13 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     }
 
     const bool overAddMk = getAddMarkerBtnBounds().contains (e.position);
-    const int hovMk = findMarkerAt (e.position, gridX, gridW);
-    if (overAddMk != addMarkerBtnHovered || hovMk != hoveredMarkerIdx)
+    MarkerHitZone mkZone = MarkerHitZone::None;
+    const int hovMk = findMarkerAt (e.position, gridX, gridW, &mkZone);
+    if (overAddMk != addMarkerBtnHovered || hovMk != hoveredMarkerIdx || mkZone != hoveredMarkerZone)
     {
         addMarkerBtnHovered = overAddMk;
         hoveredMarkerIdx = hovMk;
+        hoveredMarkerZone = mkZone;
         repaint();
     }
     if (overAddMk)
@@ -2411,11 +2510,27 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     }
     if (hovMk >= 0)
     {
-        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        setMouseCursor ((mkZone == MarkerHitZone::LeftEdge || mkZone == MarkerHitZone::RightEdge)
+                            ? juce::MouseCursor::LeftRightResizeCursor
+                            : juce::MouseCursor::DraggingHandCursor);
         return;
     }
 
     const float tracksY = getTracksY();
+    if (e.position.x < gridX && e.position.y >= tracksY)
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        const int ti = trackIndexAtY (e.position.y, tracks);
+        if (ti >= 0 && ti < tracks.size())
+        {
+            const float rowY = getTrackRowY (ti, tracks);
+            if (getHeaderPanKnobBounds (rowY).expanded (3.0f).contains (e.position))
+            {
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                return;
+            }
+        }
+    }
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
         const GridTool previewTool = e.mods.isCommandDown()
@@ -2506,12 +2621,15 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2.5. Dedicated Arrangement Markers Lane: Click to jump, Alt+Click to loop section, Drag to move, Right-Click full menu!
+    // 2.5. Dedicated Arrangement Markers Lane: Click to jump, Alt+Click to loop section, Drag body smoothly, Drag left/right edges to resize!
     if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < tracksY)
     {
         const double sec = xToTime (e.position.x, gridX, gridW);
-        const int clickedBar = juce::jmax (1, static_cast<int> (std::floor ((sec * (getBpm() / 60.0)) / 4.0)) + 1);
-        const int hitMk = findMarkerAt (e.position, gridX, gridW);
+        const double secPerBar = 4.0 * (60.0 / getBpm());
+        const double clickBarFloat = (sec / secPerBar) + 1.0;
+        const int clickedBar = juce::jmax (1, static_cast<int> (std::floor (clickBarFloat)));
+        MarkerHitZone mkZone = MarkerHitZone::None;
+        const int hitMk = findMarkerAt (e.position, gridX, gridW, &mkZone);
 
         if (e.mods.isPopupMenu())
         {
@@ -2533,13 +2651,30 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             const auto markers = ArrangementMarkers::loadFromEdit (edit);
             if (hitMk < static_cast<int> (markers.size()))
             {
-                const double secPerBar = 4.0 * (60.0 / getBpm());
-                edit.getTransport().setPosition (
-                    te::TimePosition::fromSeconds (static_cast<double> (markers[static_cast<size_t> (hitMk)].bar - 1) * secPerBar));
-                dragMode = DragMode::MoveMarker;
+                const auto& mk = markers[static_cast<size_t> (hitMk)];
+                const int endBar = ArrangementMarkers::getSectionEndBar (markers, hitMk, 4);
                 draggedMarkerIdx = hitMk;
-                draggedMarkerPreviewBar = markers[static_cast<size_t> (hitMk)].bar;
+                draggedMarkerOrigBar = mk.bar;
+                draggedMarkerOrigLen = juce::jmax (1, endBar - mk.bar);
+                draggedMarkerPreviewBar = mk.bar;
+                draggedMarkerPreviewLen = draggedMarkerOrigLen;
+                draggedMarkerClickOffsetBars = clickBarFloat - static_cast<double> (mk.bar);
                 markerHasDragged = false;
+
+                if (mkZone == MarkerHitZone::RightEdge)
+                {
+                    dragMode = DragMode::ResizeMarkerRight;
+                }
+                else if (mkZone == MarkerHitZone::LeftEdge)
+                {
+                    dragMode = DragMode::ResizeMarkerLeft;
+                }
+                else
+                {
+                    dragMode = DragMode::MoveMarker;
+                    edit.getTransport().setPosition (
+                        te::TimePosition::fromSeconds (static_cast<double> (mk.bar - 1) * secPerBar));
+                }
             }
             repaint();
             return;
@@ -2583,6 +2718,19 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             if (e.mods.isPopupMenu())
             {
                 showTrackHeaderContextMenu (ti);
+                return;
+            }
+
+            // Grid Track Header Pan Knob drag (right above Volume slider!)
+            if (getHeaderPanKnobBounds (rowY).expanded (4.0f, 3.0f).contains (e.position)
+                || (localY >= 20.0f && localY < 39.0f && e.position.x >= 140.0f))
+            {
+                dragMode = DragMode::HeaderPan;
+                draggedTrackIdx = ti;
+                headerPanStartY = e.y;
+                headerPanStartX = e.x;
+                headerPanOrig = (track->getVolumePlugin() != nullptr) ? track->getVolumePlugin()->getPan() : 0.0f;
+                repaint();
                 return;
             }
 
@@ -2909,11 +3057,39 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     else if (dragMode == DragMode::MoveMarker && draggedMarkerIdx >= 0)
     {
         const double secPerBar = secPerBeat * 4.0;
-        const int targetBar = juce::jmax (1, static_cast<int> (std::round (xToTime (e.position.x, gridX, gridW) / secPerBar)) + 1);
+        const double curBarFloat = (xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0;
+        const int targetBar = juce::jmax (1, static_cast<int> (std::round (curBarFloat - draggedMarkerClickOffsetBars)));
         if (targetBar != draggedMarkerPreviewBar)
         {
             markerHasDragged = true;
             draggedMarkerPreviewBar = targetBar;
+            repaint();
+        }
+    }
+    else if (dragMode == DragMode::ResizeMarkerRight && draggedMarkerIdx >= 0)
+    {
+        const double secPerBar = secPerBeat * 4.0;
+        const int targetEndBar = juce::jmax (draggedMarkerOrigBar + 1,
+                                             static_cast<int> (std::round ((xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0)));
+        const int newLen = juce::jlimit (1, 128, targetEndBar - draggedMarkerOrigBar);
+        if (newLen != draggedMarkerPreviewLen)
+        {
+            markerHasDragged = true;
+            draggedMarkerPreviewLen = newLen;
+            repaint();
+        }
+    }
+    else if (dragMode == DragMode::ResizeMarkerLeft && draggedMarkerIdx >= 0)
+    {
+        const double secPerBar = secPerBeat * 4.0;
+        const int origEndBar = draggedMarkerOrigBar + draggedMarkerOrigLen;
+        const int targetStart = juce::jlimit (1, juce::jmax (1, origEndBar - 1),
+                                              static_cast<int> (std::round ((xToTime (e.position.x, gridX, gridW) / secPerBar) + 1.0)));
+        if (targetStart != draggedMarkerPreviewBar)
+        {
+            markerHasDragged = true;
+            draggedMarkerPreviewBar = targetStart;
+            draggedMarkerPreviewLen = juce::jmax (1, origEndBar - targetStart);
             repaint();
         }
     }
@@ -2938,6 +3114,21 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         const double lenS   = swipedTakeClip->getPosition().getLength().inSeconds();
         swipeCurRelSec = juce::jlimit (0.0, lenS, xToTime (e.position.x, gridX, gridW) - startS);
         repaint();
+    }
+    else if (dragMode == DragMode::HeaderPan && draggedTrackIdx >= 0)
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        if (draggedTrackIdx < tracks.size())
+        {
+            const float delta = static_cast<float> ((headerPanStartY - e.y) + (e.x - headerPanStartX));
+            const float sens = e.mods.isShiftDown() ? 0.004f : 0.011f;
+            float next = juce::jlimit (-1.0f, 1.0f, headerPanOrig + delta * sens);
+            if (std::abs (next) < 0.03f) next = 0.0f;
+            if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
+                vp->setPan (next);
+            if (onMixChanged) onMixChanged();
+            repaint();
+        }
     }
     else if (dragMode == DragMode::HeaderVolume && draggedTrackIdx >= 0)
     {
@@ -3030,12 +3221,21 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
     draggedWarpClip = nullptr;
     draggedWarpMarkerIdx = -1;
 
-    if (dragMode == DragMode::MoveMarker && draggedMarkerIdx >= 0)
+    if ((dragMode == DragMode::MoveMarker || dragMode == DragMode::ResizeMarkerLeft || dragMode == DragMode::ResizeMarkerRight)
+        && draggedMarkerIdx >= 0)
     {
-        if (markerHasDragged && draggedMarkerPreviewBar >= 1)
-            selectedMarkerIdx = ArrangementMarkers::moveMarkerToBar (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
+        if (markerHasDragged)
+        {
+            if (dragMode == DragMode::MoveMarker && draggedMarkerPreviewBar >= 1)
+                selectedMarkerIdx = ArrangementMarkers::moveMarkerToBar (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
+            else if (dragMode == DragMode::ResizeMarkerRight && draggedMarkerPreviewLen >= 1)
+                ArrangementMarkers::resizeMarkerLength (edit, draggedMarkerIdx, draggedMarkerPreviewLen);
+            else if (dragMode == DragMode::ResizeMarkerLeft && draggedMarkerPreviewBar >= 1)
+                selectedMarkerIdx = ArrangementMarkers::trimMarkerStart (edit, draggedMarkerIdx, draggedMarkerPreviewBar);
+        }
         draggedMarkerIdx = -1;
         draggedMarkerPreviewBar = -1;
+        draggedMarkerPreviewLen = -1;
         markerHasDragged = false;
     }
 
@@ -3271,6 +3471,15 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
             const float localY = e.position.y - getTrackRowY (ti, tracks);
             if (localY >= trackHeight)
                 return;
+            // Pan Knob double-click -> snap cleanly to Center (0.0)!
+            if (localY >= 20.0f && localY < 39.0f && e.position.x >= 138.0f)
+            {
+                if (auto* vp = tracks[ti]->getVolumePlugin())
+                    vp->setPan (0.0f);
+                if (onMixChanged) onMixChanged();
+                repaint();
+                return;
+            }
             // Upper half of Track Header -> inline Logic Pro Track Rename!
             if (localY < 38.0f)
             {

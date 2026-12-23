@@ -18,7 +18,8 @@ struct ArrangementMarkers
     struct Marker
     {
         juce::String name;
-        int bar = 1; // 1-indexed
+        int bar = 1; // 1-indexed start bar
+        int lengthBars = 4; // explicit section duration in bars (resizable!)
         juce::String colourHex = "#4d8966";
     };
 
@@ -91,14 +92,15 @@ struct ArrangementMarkers
             {
                 auto c = tree.getChild (i);
                 Marker m;
-                m.name      = c.getProperty ("name", "Section").toString();
-                m.bar       = juce::jmax (1, static_cast<int> (c.getProperty ("bar", 1)));
-                m.colourHex = c.getProperty ("colour", "#4d8966").toString();
+                m.name       = c.getProperty ("name", "Section").toString();
+                m.bar        = juce::jmax (1, static_cast<int> (c.getProperty ("bar", 1)));
+                m.lengthBars = juce::jlimit (1, 128, static_cast<int> (c.getProperty ("lengthBars", 4)));
+                m.colourHex  = c.getProperty ("colour", "#4d8966").toString();
                 out.push_back (std::move (m));
             }
         }
         if (out.empty() && ! initialized)
-            out.push_back ({ "Intro", 1, "#4d8966" });
+            out.push_back ({ "Intro", 1, 4, "#4d8966" });
 
         std::sort (out.begin(), out.end(), [] (const Marker& a, const Marker& b) { return a.bar < b.bar; });
         return out;
@@ -115,9 +117,10 @@ struct ArrangementMarkers
         for (const auto& m : sorted)
         {
             juce::ValueTree c ("MARKER");
-            c.setProperty ("name",   m.name, nullptr);
-            c.setProperty ("bar",    juce::jmax (1, m.bar), nullptr);
-            c.setProperty ("colour", m.colourHex, nullptr);
+            c.setProperty ("name",       m.name, nullptr);
+            c.setProperty ("bar",        juce::jmax (1, m.bar), nullptr);
+            c.setProperty ("lengthBars", juce::jlimit (1, 128, m.lengthBars), nullptr);
+            c.setProperty ("colour",     m.colourHex, nullptr);
             tree.addChild (c, -1, nullptr);
         }
     }
@@ -126,10 +129,11 @@ struct ArrangementMarkers
     {
         if (markerIdx < 0 || markerIdx >= static_cast<int> (markers.size()))
             return 1 + defaultSectionBars;
+        const auto& mk = markers[static_cast<size_t> (markerIdx)];
+        int endBar = mk.bar + juce::jmax (1, mk.lengthBars);
         if (markerIdx + 1 < static_cast<int> (markers.size()))
-            return juce::jmax (markers[static_cast<size_t> (markerIdx)].bar + 1,
-                               markers[static_cast<size_t> (markerIdx + 1)].bar);
-        return markers[static_cast<size_t> (markerIdx)].bar + juce::jmax (1, defaultSectionBars);
+            endBar = juce::jmin (endBar, juce::jmax (mk.bar + 1, markers[static_cast<size_t> (markerIdx + 1)].bar));
+        return juce::jmax (mk.bar + 1, endBar);
     }
 
     static Marker addMarkerAtBar (te::Edit& edit,
@@ -174,10 +178,38 @@ struct ArrangementMarkers
             }
         }
 
-        Marker added { chosenName, targetBar, chosenHex };
+        Marker added { chosenName, targetBar, 4, chosenHex };
         list.push_back (added);
         saveToEdit (edit, list);
         return added;
+    }
+
+    static bool resizeMarkerLength (te::Edit& edit, int markerIdx, int newLengthBars)
+    {
+        auto list = loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (list.size()))
+            return false;
+        int maxLen = 128;
+        if (markerIdx + 1 < static_cast<int> (list.size()))
+            maxLen = juce::jmax (1, list[static_cast<size_t> (markerIdx + 1)].bar - list[static_cast<size_t> (markerIdx)].bar);
+        list[static_cast<size_t> (markerIdx)].lengthBars = juce::jlimit (1, maxLen, newLengthBars);
+        saveToEdit (edit, list);
+        return true;
+    }
+
+    static int trimMarkerStart (te::Edit& edit, int markerIdx, int newStartBar)
+    {
+        auto list = loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (list.size()))
+            return -1;
+        auto& mk = list[static_cast<size_t> (markerIdx)];
+        const int endBar = getSectionEndBar (list, markerIdx, 4);
+        const int minBar = (markerIdx > 0) ? getSectionEndBar (list, markerIdx - 1, 1) : 1;
+        const int clampedStart = juce::jlimit (minBar, juce::jmax (minBar, endBar - 1), newStartBar);
+        mk.bar = clampedStart;
+        mk.lengthBars = juce::jmax (1, endBar - clampedStart);
+        saveToEdit (edit, list);
+        return markerIdx;
     }
 
     static bool renameMarker (te::Edit& edit, int markerIdx, const juce::String& newName)
@@ -242,9 +274,10 @@ struct ArrangementMarkers
         for (const auto& m : loadFromEdit (edit))
         {
             auto* obj = new juce::DynamicObject();
-            obj->setProperty ("name",   m.name);
-            obj->setProperty ("bar",    m.bar);
-            obj->setProperty ("colour", m.colourHex);
+            obj->setProperty ("name",       m.name);
+            obj->setProperty ("bar",        m.bar);
+            obj->setProperty ("lengthBars", m.lengthBars);
+            obj->setProperty ("colour",     m.colourHex);
             arr.add (juce::var (obj));
         }
         return arr;
