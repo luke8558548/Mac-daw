@@ -910,6 +910,16 @@ namespace TabLogicSelfTest
                          "PianoRoll Quantize Strength % (50% partial 1.08->1.04, 100% full ->1.00) verified",
                          "half=" + juce::String (halfQBeat, 3) + ", full=" + juce::String (quantizedBeat, 3));
 
+                pr.setQuantizeGridId (9); // 1/8 Triplet (1/3 beat)
+                const bool tripletOk = std::abs (pr.getQuantizeGridBeats() - (1.0 / 3.0)) < 0.001;
+                pr.setQuantizeGridId (6); // 1/32 Note (1/8 beat)
+                const bool thirtySecondOk = std::abs (pr.getQuantizeGridBeats() - 0.125) < 0.001;
+                pr.setQuantizeGridId (13); // 1/8 Dotted (0.75 beat)
+                const bool dottedOk = std::abs (pr.getQuantizeGridBeats() - 0.75) < 0.001;
+                pr.setQuantizeGridId (5); // restore 1/16 Note
+                r.check (tripletOk && thirtySecondOk && dottedOk,
+                         "PianoRoll extended Time Quantize grid (1/1..1/64, Triplets, Dotted) verified");
+
                 pr.applyScaleQuantize(); // default scale is G Major -> C#4 (61) snaps to D4 (62) or C4 (60)
                 const int snappedPitch = oddNote->getNoteNumber();
                 r.check (snappedPitch == 62 || snappedPitch == 60,

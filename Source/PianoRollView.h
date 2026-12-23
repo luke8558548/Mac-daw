@@ -46,6 +46,8 @@ public:
     EditorTool getLeftTool() const noexcept  { return leftTool; }
     EditorTool getRightTool() const noexcept { return rightTool; }
     void   applyTimeQuantize();
+    void   setQuantizeGridId (int id);
+    double getQuantizeGridBeats() const;
     void   setQuantizeStrength (double percent);
     double getQuantizeStrength() const noexcept { return qStrengthSlider.getValue(); }
     void   setQuantizeSwing (double percent);

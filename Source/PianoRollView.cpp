@@ -163,11 +163,27 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     addAndMakeVisible (scaleTitleLabel);
     addAndMakeVisible (transTitleLabel);
 
-    qGridBox.addItem ("1/4 Note",    1);
-    qGridBox.addItem ("1/8 Note",    2);
-    qGridBox.addItem ("1/16 Note",   3);
-    qGridBox.addItem ("1/8 Triplet", 4);
-    qGridBox.setSelectedId (3, juce::dontSendNotification);
+    qGridBox.addSectionHeading ("Straight");
+    qGridBox.addItem ("1/1 Note (Whole)",  1);
+    qGridBox.addItem ("1/2 Note",          2);
+    qGridBox.addItem ("1/4 Note",          3);
+    qGridBox.addItem ("1/8 Note",          4);
+    qGridBox.addItem ("1/16 Note",         5);
+    qGridBox.addItem ("1/32 Note",         6);
+    qGridBox.addItem ("1/64 Note",         7);
+    qGridBox.addSeparator();
+    qGridBox.addSectionHeading ("Triplets");
+    qGridBox.addItem ("1/4 Triplet (1/4T)",  8);
+    qGridBox.addItem ("1/8 Triplet (1/8T)",  9);
+    qGridBox.addItem ("1/16 Triplet (1/16T)",10);
+    qGridBox.addItem ("1/32 Triplet (1/32T)",11);
+    qGridBox.addSeparator();
+    qGridBox.addSectionHeading ("Dotted");
+    qGridBox.addItem ("1/4 Dotted",        12);
+    qGridBox.addItem ("1/8 Dotted",        13);
+    qGridBox.addItem ("1/16 Dotted",       14);
+    qGridBox.setSelectedId (5, juce::dontSendNotification); // 1/16 Note default
+    qGridBox.setTooltip ("Time Quantize & Brush Tool Grid Division (Logic Pro)");
     addAndMakeVisible (qGridBox);
 
     qStrengthLabel.setFont (TabLogicTheme::uiFont (9.5f, false));
@@ -572,20 +588,39 @@ void PianoRollView::setQuantizeSwing (double percent)
     repaint();
 }
 
+void PianoRollView::setQuantizeGridId (int id)
+{
+    qGridBox.setSelectedId (juce::jlimit (1, 14, id), juce::dontSendNotification);
+}
+
+double PianoRollView::getQuantizeGridBeats() const
+{
+    switch (qGridBox.getSelectedId())
+    {
+        case 1:  return 4.0;         // 1/1 Whole
+        case 2:  return 2.0;         // 1/2
+        case 3:  return 1.0;         // 1/4
+        case 4:  return 0.5;         // 1/8
+        case 5:  return 0.25;        // 1/16
+        case 6:  return 0.125;       // 1/32
+        case 7:  return 0.0625;      // 1/64
+        case 8:  return 2.0 / 3.0;   // 1/4T
+        case 9:  return 1.0 / 3.0;   // 1/8T
+        case 10: return 1.0 / 6.0;   // 1/16T
+        case 11: return 1.0 / 12.0;  // 1/32T
+        case 12: return 1.5;         // 1/4 Dotted
+        case 13: return 0.75;        // 1/8 Dotted
+        case 14: return 0.375;       // 1/16 Dotted
+        default: return 0.25;
+    }
+}
+
 void PianoRollView::applyTimeQuantize()
 {
     auto* mc = getOrCreateMidiClip();
     if (mc == nullptr) return;
 
-    double gridBeats = 0.25;
-    switch (qGridBox.getSelectedId())
-    {
-        case 1: gridBeats = 1.0;        break; // 1/4
-        case 2: gridBeats = 0.5;        break; // 1/8
-        case 3: gridBeats = 0.25;       break; // 1/16
-        case 4: gridBeats = 1.0 / 3.0;  break; // 1/8T
-        default: gridBeats = 0.25;      break;
-    }
+    const double gridBeats = getQuantizeGridBeats();
 
     const double strength = juce::jlimit (0.0, 1.0, qStrengthSlider.getValue() / 100.0);
     // Logic Pro Q-Swing: 50% = straight, 66.7% = triplet swing on odd subdivisions
@@ -1567,7 +1602,7 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     if (activeTool == EditorTool::Brush)
     {
         const int clickedNote = yToNoteNumber (e.position.y);
-        const double snap = 0.25;
+        const double snap = getQuantizeGridBeats();
         const double clickedBeat = std::floor (xToBeat (e.position.x) / snap) * snap;
         if (hit == nullptr)
         {
@@ -1777,7 +1812,7 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
         if (auto* mc = getOrCreateMidiClip())
         {
             const int note = yToNoteNumber (e.position.y);
-            const double snap = 0.25;
+            const double snap = getQuantizeGridBeats();
             const double beat = std::floor (xToBeat (e.position.x) / snap) * snap;
             if (note != lastBrushNote || std::abs (beat - lastBrushBeat) > 0.01)
             {
