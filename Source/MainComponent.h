@@ -16,6 +16,7 @@
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 #include "AiAssistantView.h"
+#include "ClickSettings.h"
 
 #include <atomic>
 #include <set>
@@ -351,7 +352,7 @@ private:
     StudioIconButton recBtn     { "Record (R)",                                    StudioIconButton::Icon::Record,    TabLogicTheme::kRecordRed };
     StudioIconButton cycleBtn   { "Cycle / Loop (C)",                              StudioIconButton::Icon::Cycle,     TabLogicTheme::kAmberTape };
     StudioIconButton countInBtn { "Count-In 1234 (Shift+K, right-click for bars)", StudioIconButton::Icon::CountIn,   TabLogicTheme::kPlaySurfaceBdr };
-    StudioIconButton clickBtn   { "Metronome Click (K)",                           StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
+    StudioIconButton clickBtn   { "Metronome Click (K) - Right-click for Click Settings", StudioIconButton::Icon::Metronome, TabLogicTheme::kForestAccent };
     juce::Rectangle<int> leftTrayBounds, transportTrayBounds, lcdBounds;
     te::Edit::CountIn preferredCountIn = te::Edit::CountIn::oneBar;
 

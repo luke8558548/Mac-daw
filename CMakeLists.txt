@@ -51,6 +51,7 @@ target_sources(TabLogicDAW PRIVATE
     Source/MidiControllerView.h
     Source/ChannelStripPresets.h
     Source/AiAssistantView.h
+    Source/ClickSettings.h
     Source/PlayView.h
     Source/PlayView.cpp
     Source/PianoRollView.h
