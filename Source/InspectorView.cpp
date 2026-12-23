@@ -520,7 +520,8 @@ void InspectorView::resized()
     headerTitle.setBounds (topRow);
 
     a.removeFromTop (5);
-    eqThumbBounds = a.removeFromTop (36);
+    const int eqH = juce::jlimit (56, 84, getHeight() / 9);
+    eqThumbBounds = a.removeFromTop (eqH);
 
     // Only show MIDI FX slot if explicitly added from MIDI menu (keeps channel strip clean!)
     auto* curT = getSelectedTrack();
@@ -582,6 +583,9 @@ void InspectorView::resized()
     leftStrip.removeFromBottom (3);
     trackDbLabel.setBounds (leftStrip.removeFromBottom (14));
     leftStrip.removeFromBottom (2);
+    // Keep fader sleek & proportional like Logic Pro so the EQ graph above has generous room
+    if (leftStrip.getHeight() > 260)
+        leftStrip.removeFromTop (leftStrip.getHeight() - 260);
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 3));
     trackFader.setBounds (leftStrip);
 
@@ -590,6 +594,8 @@ void InspectorView::resized()
     rightStrip.removeFromBottom (24);
     masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
     rightStrip.removeFromBottom (2);
+    if (rightStrip.getHeight() > 260)
+        rightStrip.removeFromTop (rightStrip.getHeight() - 260);
     masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 3));
     masterFader.setBounds (rightStrip);
 }

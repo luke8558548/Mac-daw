@@ -426,10 +426,33 @@ namespace TabLogicProQ4
         return juce::jlimit (-30.0, 30.0, totalDb);
     }
 
+    /** Logic Channel EQ / FabFilter Pro-Q 4 frequency-zone spectral colour. */
+    inline juce::Colour spectralColourForNorm (float norm)
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, norm);
+        static const juce::Colour c0 (0xffeb675c); // Deep Lows (coral-red)
+        static const juce::Colour c1 (0xfff2a64b); // Low-Mids (warm amber)
+        static const juce::Colour c2 (0xff6fd47a); // Mids (luminous emerald)
+        static const juce::Colour c3 (0xff49cfe0); // Upper-Mids (studio teal-cyan)
+        static const juce::Colour c4 (0xff7ea8ff); // Air / Highs (crisp sky-blue)
+
+        if (t < 0.25f) return c0.interpolatedWith (c1, t / 0.25f);
+        if (t < 0.50f) return c1.interpolatedWith (c2, (t - 0.25f) / 0.25f);
+        if (t < 0.75f) return c2.interpolatedWith (c3, (t - 0.50f) / 0.25f);
+        return c3.interpolatedWith (c4, (t - 0.75f) / 0.25f);
+    }
+
+    inline juce::Colour spectralColourForHz (double hz)
+    {
+        const float norm = static_cast<float> (juce::jlimit (0.0, 1.0,
+            std::log10 (juce::jlimit (20.0, 20000.0, hz) / 20.0) / 3.0));
+        return spectralColourForNorm (norm);
+    }
+
     /**
-     * Unified Logic Pro–style EQ Thumbnail renderer shared by InspectorView and MixerView.
-     * When FabFilter Pro-Q 4 is loaded on the track, mirrors its live curve + active band dots!
-     * Otherwise renders the built-in 7-band Revamp EQ curve.
+     * Unified Logic Pro / FabFilter Pro-Q 4–style EQ Thumbnail renderer shared by InspectorView and MixerView.
+     * When FabFilter Pro-Q 4 is loaded on the track, mirrors its live curve, spectral gradient,
+     * per-band translucent fills, and colour-coded band node dots!
      */
     inline void drawEqThumbnail (juce::Graphics& g,
                                  juce::Rectangle<float> area,
@@ -437,31 +460,29 @@ namespace TabLogicProQ4
                                  te::ExternalPlugin* proQ4,
                                  bool detailed)
     {
-        const float corner = detailed ? 5.0f : 4.0f;
-        juce::ColourGradient bg (TabLogicTheme::kForestBg.darker (0.28f), area.getX(), area.getY(),
-                                 TabLogicTheme::kPanelDark, area.getX(), area.getBottom(), false);
+        const float corner = detailed ? 6.0f : 4.0f;
+
+        // Rich dark studio analyzer glass with subtle spectral tint at bottom
+        juce::ColourGradient bg (juce::Colour (0xff0f1412), area.getX(), area.getY(),
+                                 juce::Colour (0xff171f1c), area.getX(), area.getBottom(), false);
         g.setGradientFill (bg);
         g.fillRoundedRectangle (area, corner);
-
-        // Subtle studio frequency/0dB grid lines
-        const float midY = area.getCentreY();
-        g.setColour (TabLogicTheme::kGridSub.withAlpha (0.45f));
-        g.drawHorizontalLine (static_cast<int> (midY), area.getX() + 3.0f, area.getRight() - 3.0f);
-        if (detailed)
-        {
-            for (float f : { 0.25f, 0.5f, 0.75f })
-                g.drawVerticalLine (static_cast<int> (area.getX() + area.getWidth() * f), area.getY() + 3.0f, area.getBottom() - 3.0f);
-        }
 
         const bool hasProQ = (proQ4 != nullptr);
         const LiveSnapshot proQSnap = hasProQ ? readLiveSnapshot (proQ4) : LiveSnapshot {};
         const bool proQActive = (hasProQ && proQSnap.available && ! proQSnap.globalBypassed);
+        const bool anyActive  = proQActive || (! hasProQ && revampEq.enabled);
 
-        constexpr double kDisplayRangeDb = 18.0; // ±18 dB makes ±3..±12 dB curves crisp & readable like Logic!
-        const int steps = detailed ? 64 : 40;
-        const float padX = detailed ? 4.0f : 3.0f;
+        const float padX = detailed ? 5.0f : 3.0f;
+        const float padTop = detailed ? 14.0f : 2.0f;
+        const float padBot = detailed ? 11.0f : 2.0f;
+        const float plotTop = area.getY() + padTop;
+        const float plotBot = area.getBottom() - padBot;
+        const float midY = (plotTop + plotBot) * 0.5f;
+        const float halfH = juce::jmax (6.0f, (plotBot - plotTop) * 0.46f);
         const float innerW = juce::jmax (4.0f, area.getWidth() - padX * 2.0f);
-        const float halfH  = area.getHeight() * 0.43f;
+
+        constexpr double kDisplayRangeDb = 18.0; // +/-18 dB for crisp readability
 
         auto freqToX = [&] (double hz) -> float
         {
@@ -474,6 +495,57 @@ namespace TabLogicProQ4
             return midY - static_cast<float> (clamped / kDisplayRangeDb) * halfH;
         };
 
+        // Subtle studio frequency/dB grid lines
+        if (detailed)
+        {
+            // +/- 9 dB faint horizontal reference lines
+            g.setColour (juce::Colours::white.withAlpha (0.055f));
+            g.drawHorizontalLine (static_cast<int> (dbToY (9.0)),  area.getX() + padX, area.getRight() - padX);
+            g.drawHorizontalLine (static_cast<int> (dbToY (-9.0)), area.getX() + padX, area.getRight() - padX);
+
+            // Decade frequency grid lines: 100 Hz, 1 kHz, 10 kHz
+            static constexpr double kFreqTicks[3] = { 100.0, 1000.0, 10000.0 };
+            static const char* kFreqLabels[3]     = { "100", "1k", "10k" };
+            g.setFont (TabLogicTheme::lcdFont (7.6f));
+            for (int i = 0; i < 3; ++i)
+            {
+                const float gx = freqToX (kFreqTicks[i]);
+                g.setColour (juce::Colours::white.withAlpha (0.075f));
+                g.drawVerticalLine (static_cast<int> (gx), plotTop, plotBot);
+                g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.48f));
+                g.drawText (kFreqLabels[i], static_cast<int> (gx - 12.0f), static_cast<int> (plotBot),
+                            24, 10, juce::Justification::centred);
+            }
+        }
+
+        // 0 dB center line
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.drawHorizontalLine (static_cast<int> (midY), area.getX() + padX, area.getRight() - padX);
+
+        const int steps = detailed ? 72 : 40;
+
+        // Per-band translucent spectral ribbons in detailed Inspector view (FabFilter Pro-Q 4 vibe!)
+        if (detailed && proQActive && ! proQSnap.activeBands.empty())
+        {
+            for (const auto& band : proQSnap.activeBands)
+            {
+                juce::Path bFill;
+                bFill.startNewSubPath (area.getX() + padX, midY);
+                for (int s = 0; s <= 48; ++s)
+                {
+                    const double norm = static_cast<double> (s) / 48.0;
+                    const double freq = 20.0 * std::pow (1000.0, norm);
+                    const double bDb  = detail::evalBandDb (band, freq, proQSnap.gainScale);
+                    bFill.lineTo (area.getX() + padX + static_cast<float> (norm) * innerW, dbToY (bDb));
+                }
+                bFill.lineTo (area.getRight() - padX, midY);
+                bFill.closeSubPath();
+                g.setColour (spectralColourForHz (band.frequencyHz).withAlpha (0.15f));
+                g.fillPath (bFill);
+            }
+        }
+
+        // Combined master EQ response curve + fill path
         juce::Path curve, fill;
         fill.startNewSubPath (area.getX() + padX, midY);
 
@@ -515,26 +587,62 @@ namespace TabLogicProQ4
         fill.lineTo (area.getRight() - padX, midY);
         fill.closeSubPath();
 
-        const juce::Colour lineCol = proQActive ? TabLogicTheme::kAmberTape
-                                   : (hasProQ   ? TabLogicTheme::kMutedCream.withAlpha (0.42f)
-                                   : (revampEq.enabled ? juce::Colour (0xff7ac74f) : TabLogicTheme::kMutedCream.withAlpha (0.38f)));
+        if (anyActive)
+        {
+            // Horizontal multi-stop spectral gradient (coral-amber lows -> emerald mids -> sky-cyan highs!)
+            juce::ColourGradient specFill (spectralColourForNorm (0.0f).withAlpha (0.28f), area.getX() + padX, midY,
+                                           spectralColourForNorm (1.0f).withAlpha (0.28f), area.getRight() - padX, midY, false);
+            specFill.addColour (0.25, spectralColourForNorm (0.25f).withAlpha (0.28f));
+            specFill.addColour (0.50, spectralColourForNorm (0.50f).withAlpha (0.28f));
+            specFill.addColour (0.75, spectralColourForNorm (0.75f).withAlpha (0.28f));
+            g.setGradientFill (specFill);
+            g.fillPath (fill);
 
-        g.setColour (lineCol.withAlpha (proQActive ? 0.22f : 0.14f));
-        g.fillPath (fill);
-        g.setColour (lineCol);
-        g.strokePath (curve, juce::PathStrokeType (detailed ? 1.75f : 1.5f));
+            // Soft luminous outer bloom stroke
+            juce::ColourGradient specGlow (spectralColourForNorm (0.0f).withAlpha (0.30f), area.getX() + padX, midY,
+                                           spectralColourForNorm (1.0f).withAlpha (0.30f), area.getRight() - padX, midY, false);
+            specGlow.addColour (0.25, spectralColourForNorm (0.25f).withAlpha (0.30f));
+            specGlow.addColour (0.50, spectralColourForNorm (0.50f).withAlpha (0.30f));
+            specGlow.addColour (0.75, spectralColourForNorm (0.75f).withAlpha (0.30f));
+            g.setGradientFill (specGlow);
+            g.strokePath (curve, juce::PathStrokeType (detailed ? 4.2f : 3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Draw crisp amber band node dots mirroring Pro-Q 4's active EQ points!
+            // Crisp bright spectral core curve
+            juce::ColourGradient specLine (spectralColourForNorm (0.0f).brighter (0.15f), area.getX() + padX, midY,
+                                           spectralColourForNorm (1.0f).brighter (0.15f), area.getRight() - padX, midY, false);
+            specLine.addColour (0.25, spectralColourForNorm (0.25f).brighter (0.15f));
+            specLine.addColour (0.50, spectralColourForNorm (0.50f).brighter (0.15f));
+            specLine.addColour (0.75, spectralColourForNorm (0.75f).brighter (0.15f));
+            g.setGradientFill (specLine);
+            g.strokePath (curve, juce::PathStrokeType (detailed ? 1.95f : 1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            const juce::Colour muted = TabLogicTheme::kMutedCream.withAlpha (0.38f);
+            g.setColour (muted.withAlpha (0.12f));
+            g.fillPath (fill);
+            g.setColour (muted);
+            g.strokePath (curve, juce::PathStrokeType (detailed ? 1.5f : 1.25f));
+        }
+
+        // Draw vibrant colour-coded band node dots mirroring Pro-Q 4's active EQ points!
         if (hasProQ && proQSnap.available && ! proQSnap.activeBands.empty())
         {
-            const float dotR = detailed ? 2.4f : 1.8f;
+            const float dotR = detailed ? 3.2f : 2.0f;
             for (const auto& b : proQSnap.activeBands)
             {
                 const float bx = freqToX (b.frequencyHz);
                 const float by = dbToY (evaluateSnapshotDb (proQSnap, b.frequencyHz));
-                g.setColour (TabLogicTheme::kForestBg);
-                g.fillEllipse (bx - dotR - 0.8f, by - dotR - 0.8f, (dotR + 0.8f) * 2.0f, (dotR + 0.8f) * 2.0f);
-                g.setColour (proQActive ? TabLogicTheme::kAmberCenter : TabLogicTheme::kMutedCream.withAlpha (0.5f));
+                const juce::Colour dotCol = proQActive ? spectralColourForHz (b.frequencyHz)
+                                                       : TabLogicTheme::kMutedCream.withAlpha (0.5f);
+                if (proQActive && detailed)
+                {
+                    g.setColour (dotCol.withAlpha (0.32f));
+                    g.fillEllipse (bx - dotR - 2.2f, by - dotR - 2.2f, (dotR + 2.2f) * 2.0f, (dotR + 2.2f) * 2.0f);
+                }
+                g.setColour (juce::Colour (0xff0f1412));
+                g.fillEllipse (bx - dotR - 0.9f, by - dotR - 0.9f, (dotR + 0.9f) * 2.0f, (dotR + 0.9f) * 2.0f);
+                g.setColour (dotCol.brighter (0.22f));
                 g.fillEllipse (bx - dotR, by - dotR, dotR * 2.0f, dotR * 2.0f);
             }
         }
@@ -560,11 +668,14 @@ namespace TabLogicProQ4
             badge = detailed ? "EQ / Pro-Q 4" : "EQ";
         }
 
-        g.setColour (proQActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.78f));
+        g.setColour (proQActive ? TabLogicTheme::kAmberTape.brighter (0.12f)
+                                : (anyActive ? juce::Colour (0xff6fd47a) : TabLogicTheme::kMutedCream.withAlpha (0.78f)));
         g.setFont (TabLogicTheme::uiFont (detailed ? 8.8f : 7.8f, true));
         g.drawText (badge, area.toNearestInt().reduced (detailed ? 6 : 4, detailed ? 2 : 1), juce::Justification::topLeft);
 
-        g.setColour (proQActive ? TabLogicTheme::kAmberTape.withAlpha (0.58f) : TabLogicTheme::kWalnutEdge);
+        // Subtle spectral border accent when Pro-Q 4 is active
+        g.setColour (proQActive ? TabLogicTheme::kAmberTape.withAlpha (0.62f)
+                                : (anyActive ? juce::Colour (0xff6fd47a).withAlpha (0.45f) : TabLogicTheme::kWalnutEdge));
         g.drawRoundedRectangle (area.reduced (0.5f), corner, detailed ? 1.0f : 0.9f);
     }
 }
