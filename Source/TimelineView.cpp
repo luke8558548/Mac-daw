@@ -1496,6 +1496,12 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             setSelectedTrackIndex (ti);
             if (onTrackSelected) onTrackSelected (ti);
 
+            if (e.mods.isPopupMenu())
+            {
+                showTrackHeaderContextMenu (ti);
+                return;
+            }
+
             auto* track = tracks[ti];
             const float localY = e.position.y - (tracksY + static_cast<float> (ti) * trackHeight);
             if (localY >= 38.0f && localY <= 64.0f)
@@ -1822,21 +1828,165 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
     repaint();
 }
 
+bool TimelineView::renameTrack (int trackIdx, const juce::String& newName)
+{
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+    if (trackIdx < 0 || trackIdx >= tracks.size())
+        return false;
+
+    const auto cleaned = newName.trim();
+    if (cleaned.isEmpty())
+        return false;
+
+    tracks[trackIdx]->setName (cleaned);
+    if (onMixChanged)
+        onMixChanged();
+    repaint();
+    return true;
+}
+
+void TimelineView::beginRenameTrack (int trackIdx)
+{
+    commitInlineRename (false);
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+    if (trackIdx < 0 || trackIdx >= tracks.size())
+        return;
+
+    renamingTrackIdx = trackIdx;
+    const float tracksY = kToolBarH + kCycleH + kRulerH;
+    const float rowY = tracksY + static_cast<float> (trackIdx) * trackHeight;
+
+    renameEditor = std::make_unique<juce::TextEditor>();
+    renameEditor->setFont (TabLogicTheme::uiFont (12.0f, true));
+    renameEditor->setColour (juce::TextEditor::backgroundColourId, TabLogicTheme::kForestBg.darker (0.25f));
+    renameEditor->setColour (juce::TextEditor::textColourId, TabLogicTheme::kCreamText);
+    renameEditor->setColour (juce::TextEditor::outlineColourId, TabLogicTheme::kAmberTape);
+    renameEditor->setColour (juce::TextEditor::focusedOutlineColourId, TabLogicTheme::kAmberTape);
+    renameEditor->setColour (juce::TextEditor::highlightColourId, TabLogicTheme::kAmberTape.withAlpha (0.35f));
+    renameEditor->setJustification (juce::Justification::centredLeft);
+    renameEditor->setText (tracks[trackIdx]->getName(), false);
+    renameEditor->selectAll();
+    renameEditor->setBounds (28, static_cast<int> (rowY) + 4, static_cast<int> (kHeaderW) - 36, 22);
+
+    renameEditor->onReturnKey = [this] { commitInlineRename (true); };
+    renameEditor->onEscapeKey = [this] { commitInlineRename (false); };
+    renameEditor->onFocusLost = [this] { commitInlineRename (true); };
+
+    addAndMakeVisible (*renameEditor);
+    renameEditor->grabKeyboardFocus();
+}
+
+void TimelineView::commitInlineRename (bool applyChange)
+{
+    if (renameEditor == nullptr)
+        return;
+
+    const int idx = renamingTrackIdx;
+    const juce::String text = renameEditor->getText();
+    renamingTrackIdx = -1;
+
+    // Detach callbacks before destroying so focus loss doesn't re-enter
+    renameEditor->onReturnKey = nullptr;
+    renameEditor->onEscapeKey = nullptr;
+    renameEditor->onFocusLost = nullptr;
+    renameEditor.reset();
+
+    if (applyChange && idx >= 0)
+        renameTrack (idx, text);
+    else
+        repaint();
+}
+
+void TimelineView::showTrackHeaderContextMenu (int trackIdx)
+{
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+    if (trackIdx < 0 || trackIdx >= tracks.size())
+        return;
+
+    auto* track = tracks[trackIdx];
+    juce::PopupMenu m;
+    m.addSectionHeader (track->getName());
+    m.addItem (1, "Rename Track...   Shift+Return");
+    m.addItem (2, "Reset Volume to 0.0 dB");
+    m.addSeparator();
+    m.addItem (3, track->isMuted (false) ? "Unmute Track" : "Mute Track");
+    m.addItem (4, track->isSolo (false)  ? "Unsolo Track" : "Solo Track");
+    if (tracks.size() > 1)
+    {
+        m.addSeparator();
+        m.addItem (5, "Delete Track");
+    }
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, trackIdx] (int id)
+    {
+        if (safeThis == nullptr || id == 0)
+            return;
+        auto curTracks = TrackSendsState::getMusicalTracks (safeThis->edit);
+        if (trackIdx < 0 || trackIdx >= curTracks.size())
+            return;
+        auto* tr = curTracks[trackIdx];
+
+        if (id == 1)
+        {
+            safeThis->beginRenameTrack (trackIdx);
+        }
+        else if (id == 2)
+        {
+            if (auto* vp = tr->getVolumePlugin())
+                vp->setVolumeDb (0.0f);
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            safeThis->repaint();
+        }
+        else if (id == 3)
+        {
+            tr->setMute (! tr->isMuted (false));
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            safeThis->repaint();
+        }
+        else if (id == 4)
+        {
+            tr->setSolo (! tr->isSolo (false));
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            safeThis->repaint();
+        }
+        else if (id == 5 && curTracks.size() > 1)
+        {
+            safeThis->edit.deleteTrack (tr);
+            const int nextIdx = juce::jlimit (0, TrackSendsState::getMusicalTracks (safeThis->edit).size() - 1, trackIdx);
+            safeThis->setSelectedTrackIndex (nextIdx);
+            if (safeThis->onTrackSelected) safeThis->onTrackSelected (nextIdx);
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            safeThis->repaint();
+        }
+    });
+}
+
 void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    // Double-click track header volume slider -> snap cleanly to 0.0 dB unity!
     const float tracksY = kToolBarH + kCycleH + kRulerH;
-    if (e.position.x >= 84.0f && e.position.x < kHeaderW && e.position.y >= tracksY)
+    if (e.position.x < kHeaderW && e.position.y >= tracksY)
     {
         auto tracks = TrackSendsState::getMusicalTracks (edit);
         const int ti = static_cast<int> ((e.position.y - tracksY) / trackHeight);
         if (ti >= 0 && ti < tracks.size())
         {
-            if (auto* vp = tracks[ti]->getVolumePlugin())
-                vp->setVolumeDb (0.0f);
-            if (onMixChanged) onMixChanged();
-            repaint();
-            return;
+            const float localY = e.position.y - (tracksY + static_cast<float> (ti) * trackHeight);
+            // Upper half of Track Header -> inline Logic Pro Track Rename!
+            if (localY < 38.0f)
+            {
+                beginRenameTrack (ti);
+                return;
+            }
+            // Lower half over volume slider -> snap cleanly to 0.0 dB unity!
+            if (e.position.x >= 84.0f)
+            {
+                if (auto* vp = tracks[ti]->getVolumePlugin())
+                    vp->setVolumeDb (0.0f);
+                if (onMixChanged) onMixChanged();
+                repaint();
+                return;
+            }
         }
     }
 

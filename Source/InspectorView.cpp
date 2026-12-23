@@ -95,6 +95,34 @@ InspectorView::InspectorView (te::Edit& editToUse)
 {
     headerTitle.setFont (TabLogicTheme::uiFont (12.5f, true));
     headerTitle.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
+    headerTitle.setColour (juce::Label::outlineWhenEditingColourId, TabLogicTheme::kAmberTape);
+    headerTitle.setColour (juce::Label::backgroundWhenEditingColourId, TabLogicTheme::kForestBg.darker (0.25f));
+    headerTitle.setEditable (false, true, false);
+    headerTitle.setTooltip ("Double-click to rename track");
+    headerTitle.onEditorShow = [this]
+    {
+        if (auto* t = getSelectedTrack())
+            if (auto* ed = headerTitle.getCurrentTextEditor())
+            {
+                ed->setText (t->getName(), false);
+                ed->selectAll();
+            }
+    };
+    headerTitle.onTextChange = [this]
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            const auto cleaned = headerTitle.getText().trim();
+            if (cleaned.isNotEmpty() && cleaned != t->getName())
+            {
+                t->setName (cleaned);
+                trackStripTitle.setText (cleaned, juce::dontSendNotification);
+                if (onMixChanged) onMixChanged();
+            }
+            headerTitle.setText ("T" + juce::String (selectedTrackIdx + 1) + "  " + t->getName(),
+                                 juce::dontSendNotification);
+        }
+    };
     addAndMakeVisible (headerTitle);
 
     // Logic Pro Channel Strip "Setting" preset menu
@@ -476,9 +504,11 @@ void InspectorView::refreshFromEdit()
     auto* t = getSelectedTrack();
     if (t != nullptr)
     {
-        headerTitle.setText ("T" + juce::String (selectedTrackIdx + 1) + "  " + t->getName(),
-                             juce::dontSendNotification);
-        trackStripTitle.setText (t->getName(), juce::dontSendNotification);
+        if (! headerTitle.isBeingEdited())
+            headerTitle.setText ("T" + juce::String (selectedTrackIdx + 1) + "  " + t->getName(),
+                                 juce::dontSendNotification);
+        if (! trackStripTitle.isBeingEdited())
+            trackStripTitle.setText (t->getName(), juce::dontSendNotification);
 
         if (auto* mfx = TabLogicMidiFx::getTrackMidiFx (*t))
             midiFxSlot.setSlotState (mfx->getShortLabel(), true, ! mfx->isEnabled());

@@ -48,6 +48,8 @@ public:
     GridTool getRightTool() const noexcept { return rightTool; }
 
     // Media import & clip helpers (also used by native File menu & SelfTest)
+    void beginRenameTrack (int trackIdx);
+    bool renameTrack (int trackIdx, const juce::String& newName);
     bool importMediaFile (const juce::File& file, int trackIdx, double startSec);
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
@@ -87,6 +89,8 @@ private:
     void showCycleContextMenu();
     void showToolPickerMenu (bool forRightClick, juce::Component* anchor);
     bool applyGridToolAt (GridTool tool, const juce::MouseEvent& e, float gridX, float gridW, float tracksY);
+    void commitInlineRename (bool applyChange);
+    void showTrackHeaderContextMenu (int trackIdx);
 
     void timerCallback() override;
     double getBpm() const;
@@ -269,6 +273,10 @@ private:
     // Fast cached peak bins per audio file (256 bins per file)
     juce::AudioFormatManager waveformFormatMgr;
     std::map<juce::String, std::vector<float>> waveformPeaksCache;
+
+    // Inline track rename editor (Logic Pro double-click or Shift+Return)
+    std::unique_ptr<juce::TextEditor> renameEditor;
+    int renamingTrackIdx = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

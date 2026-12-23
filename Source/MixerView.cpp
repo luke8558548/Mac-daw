@@ -83,7 +83,35 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     nameLabel.setJustificationType (juce::Justification::centred);
     nameLabel.setFont (TabLogicTheme::uiFont (11.0f, true));
     nameLabel.setColour (juce::Label::textColourId, isAuxBus ? accent : TabLogicTheme::kCreamText);
-    nameLabel.setInterceptsMouseClicks (false, false);
+    nameLabel.setColour (juce::Label::outlineWhenEditingColourId, TabLogicTheme::kAmberTape);
+    nameLabel.setColour (juce::Label::backgroundWhenEditingColourId, TabLogicTheme::kForestBg.darker (0.25f));
+    nameLabel.setEditable (false, true, false);
+    nameLabel.setTooltip ("Double-click to rename track");
+    nameLabel.onEditorShow = [this]
+    {
+        if (auto* ed = nameLabel.getCurrentTextEditor())
+        {
+            ed->setText (track->getName(), false);
+            ed->selectAll();
+        }
+    };
+    nameLabel.onTextChange = [this]
+    {
+        const auto cleaned = nameLabel.getText().trim();
+        if (cleaned.isNotEmpty() && cleaned != track->getName())
+        {
+            track->setName (cleaned);
+            if (isAuxBus)
+                nameLabel.setText ("AUX " + juce::String (auxBusIdx + 1) + " • " + cleaned, juce::dontSendNotification);
+            if (onChange) onChange();
+        }
+        else
+        {
+            nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + " • " + track->getName())
+                                        : track->getName(),
+                               juce::dontSendNotification);
+        }
+    };
     addAndMakeVisible (nameLabel);
 
     auxInputBadge.setText ("In: Bus " + juce::String (auxBusIdx + 1), juce::dontSendNotification);

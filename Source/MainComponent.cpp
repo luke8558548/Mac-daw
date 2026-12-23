@@ -32,6 +32,7 @@ namespace
         kEditTransposeDown,
         // Track
         kTrackNew = 300,
+        kTrackRename,
         kTrackToggleMute,
         kTrackToggleSolo,
         kTrackLoopClip,
@@ -161,19 +162,19 @@ MainComponent::MainComponent()
     inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
     inspectorView->onOpenPluginBrowser = openFilteredPlugins;
     inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
-    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
+    inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
-    timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); };
+    timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
 
     smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
 
     mixerView->onTrackSelected         = [this] (int idx) { selectTrack (idx); };
     mixerView->onOpenEqForTrack        = [this] (int idx) { openEqWindow (idx); };
     mixerView->onOpenPluginBrowser     = openFilteredPlugins;
-    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); };
+    mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
 
     pluginHostView->onPluginChanged    = [this]
     {
@@ -327,7 +328,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     }
     else if (menuName == "Track")
     {
-        m.addItem (kTrackNew,           "New Audio / MIDI Track");
+        m.addItem (kTrackNew,           "New Audio / MIDI Track   Cmd+N");
+        m.addItem (kTrackRename,        "Rename Track...   Shift+Return");
         m.addSeparator();
         m.addItem (kTrackToggleMute,    "Toggle Track Mute");
         m.addItem (kTrackToggleSolo,    "Toggle Track Solo");
@@ -467,6 +469,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kEditTransposeDown:    pianoRollView->transposeSelection (-12); break;
 
         case kTrackNew:           showNewTrackDialog(); break;
+        case kTrackRename:        timelineView->beginRenameTrack (selectedTrackIdx); break;
         case kTrackToggleMute:    if (curTrack) { curTrack->setMute (! curTrack->isMuted (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackToggleSolo:    if (curTrack) { curTrack->setSolo (! curTrack->isSolo (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackLoopClip:      timelineView->toggleSelectedClipLoop(); break;
@@ -1479,6 +1482,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     }
 
     if (key == juce::KeyPress::spaceKey)  { onPlayToggle(); return true; }
+    if (key == juce::KeyPress::returnKey && key.getModifiers().isShiftDown()) { timelineView->beginRenameTrack (selectedTrackIdx); return true; }
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
     if (c == 'r' && key.getModifiers().isShiftDown()) { captureRecentMidiNotes(); return true; }
     if (c == 'r') { onRecordToggle(); return true; }

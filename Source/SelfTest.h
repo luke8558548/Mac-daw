@@ -776,6 +776,10 @@ namespace TabLogicSelfTest
                      && tl.getRightTool() == TimelineView::GridTool::Eraser,
                      "Timeline Left-Click & Right-Click Logic Tool selectors verified");
 
+            const bool renamedOk = tl.renameTrack (0, "Grand Keyscape")
+                                   && TrackSendsState::getMusicalTracks (*edit)[0]->getName() == "Grand Keyscape";
+            r.check (renamedOk, "Timeline inline Track Rename updates track name cleanly");
+
             NewTrackSpec audioSpec;
             audioSpec.kind = NewTrackSpec::Kind::Audio;
             audioSpec.count = 3;
