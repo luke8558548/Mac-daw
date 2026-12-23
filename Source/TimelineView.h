@@ -44,6 +44,9 @@ public:
     void setAutomationParam (AutomationParam p);
     void toggleFlexView();
     bool isFlexViewEnabled() const noexcept { return showFlexView; }
+    void toggleTempoTrack();
+    bool isTempoTrackVisible() const noexcept { return showTempoTrack; }
+    void addTempoPointAtPlayhead (double bpmOverride = -1.0);
     void addMarkerAtPlayhead();
     void setLeftTool (GridTool t);
     void setRightTool (GridTool t);
@@ -87,7 +90,7 @@ public:
 
 private:
     enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
-                          MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, MoveWarpMarker, QuickSwipeTake,
+                          MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake,
                           MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeBadge, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
@@ -102,11 +105,22 @@ private:
     void  showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx);
 
     float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
-    float getTracksY()     const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
+    float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
+    float getTracksY()     const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH + (showTempoTrack ? kTempoLaneH : 0.0f); }
     juce::Rectangle<float> getAddMarkerBtnBounds() const noexcept
     {
         return { kHeaderW - 26.0f, getMarkerLaneY() + 3.0f, 18.0f, kMarkerH - 6.0f };
     }
+    juce::Rectangle<float> getAddTempoBtnBounds() const noexcept
+    {
+        return { kHeaderW - 26.0f, getTempoLaneY() + 5.0f, 18.0f, 16.0f };
+    }
+    float  bpmToTempoLaneY (double bpm) const noexcept;
+    double tempoLaneYToBpm (float y) const noexcept;
+    int    findTempoNodeAt (juce::Point<float> pos, float gridX, float gridW) const;
+    void   beginEditTempoNodeBpm (int tempoIdx);
+    void   commitTempoBpmEdit (bool applyChange);
+    void   showTempoContextMenu (int tempoIdx, double clickedSec, double clickedBpm);
     int findMarkerAt (juce::Point<float> pos, float gridX, float gridW, MarkerHitZone* outZone = nullptr) const;
     juce::Rectangle<float> getHeaderPanKnobBounds (float rowY) const noexcept
     {
@@ -141,12 +155,14 @@ private:
     float trackHeight = 68.0f;
     bool showAutomation = false;
     bool showFlexView = false;
+    bool showTempoTrack = false;
     AutomationParam autoParam = AutomationParam::Volume;
 
     static constexpr float kToolBarH    = 30.0f;
     static constexpr float kCycleH      = 18.0f;
     static constexpr float kRulerH      = 22.0f;
     static constexpr float kMarkerH     = 22.0f;
+    static constexpr float kTempoLaneH  = 54.0f;
     static constexpr float kHeaderW     = 242.0f;
 
     GridTool leftTool  = GridTool::Pointer;
@@ -156,6 +172,7 @@ private:
     juce::TextButton  autoBtn      { "Auto" };
     juce::TextButton  autoModeBtn  { "Vol" };
     juce::TextButton  flexBtn      { "Flex" };
+    juce::TextButton  tempoBtn     { "Tempo" };
     LogicToolSelector toolSelector;
     juce::Label       hZoomLabel   { {}, "H" };
     juce::Slider hZoomSlider;
@@ -203,6 +220,15 @@ private:
     int renamingTrackIdx = -1;
     std::unique_ptr<juce::TextEditor> markerRenameEditor;
     int renamingMarkerIdx = -1;
+    std::unique_ptr<juce::TextEditor> tempoBpmEditor;
+    int editingTempoIdx = -1;
+    int selectedTempoIdx = -1;
+    int hoveredTempoIdx = -1;
+    int draggedTempoIdx = -1;
+    double draggedTempoOrigBpm = 120.0;
+    double draggedTempoOrigBeat = 0.0;
+    int draggedTempoStartY = 0;
+    bool addTempoBtnHovered = false;
     int selectedMarkerIdx = -1;
     int hoveredMarkerIdx = -1;
     MarkerHitZone hoveredMarkerZone = MarkerHitZone::None;

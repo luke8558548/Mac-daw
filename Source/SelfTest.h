@@ -917,6 +917,27 @@ namespace TabLogicSelfTest
                      "Arrangement Markers full CRUD (add, rename, move bar, colour, section bounds, delete all) verified",
                      "count=" + juce::String (static_cast<int> (mkList.size())) + ", introEnd=" + juce::String (introEnd));
 
+            // Verify Logic Pro Global Tempo Track (multi-point tempo changes + smooth accelerando ramp!)
+            {
+                tl.toggleTempoTrack();
+                const bool tempoVis = tl.isTempoTrackVisible();
+                edit->tempoSequence.getTempo (0)->setBpm (100.0);
+                edit->tempoSequence.getTempo (0)->setCurve (0.0f); // smooth ramp from Bar 1 to Bar 5!
+                edit->tempoSequence.insertTempo (te::BeatPosition::fromBeats (16.0), 140.0, 1.0f); // 140 BPM at Bar 5
+                const double midBpm = edit->tempoSequence.getBpmAt (edit->tempoSequence.toTime (te::BeatPosition::fromBeats (8.0)));
+                const double endBpm = edit->tempoSequence.getBpmAt (edit->tempoSequence.toTime (te::BeatPosition::fromBeats (20.0)));
+                const bool tempoTrackOk = (tempoVis && edit->tempoSequence.getNumTempos() == 2
+                                           && midBpm > 105.0 && midBpm < 135.0 && std::abs (endBpm - 140.0) < 0.2);
+                while (edit->tempoSequence.getNumTempos() > 1)
+                    edit->tempoSequence.removeTempo (edit->tempoSequence.getNumTempos() - 1, false);
+                edit->tempoSequence.getTempo (0)->setBpm (120.0);
+                edit->tempoSequence.getTempo (0)->setCurve (1.0f);
+                tl.toggleTempoTrack();
+                r.check (tempoTrackOk,
+                         "Global Tempo Track (multi-point tempo changes & smooth accelerando ramp) verified",
+                         "midRamp=" + juce::String (midBpm, 1) + "BPM, bar6=" + juce::String (endBpm, 1) + "BPM");
+            }
+
             // Verify Signalsmith Stretch Flex Time, Transient Detection, Warp Markers & Audio Rhythm Quantize!
             if (wc != nullptr)
             {

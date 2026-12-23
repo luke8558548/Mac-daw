@@ -60,6 +60,7 @@ namespace
         kViewTogglePlugins,
         kViewToggleAutomation,
         kViewToggleFlex,
+        kViewToggleTempoTrack,
         kViewAddMarker,
         kViewToggleMusicalTyping,
         kViewToggleCatchPlayhead,
@@ -767,6 +768,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSeparator();
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A", true, timelineView->isAutomationVisible());
         m.addItem (kViewToggleFlex,          "Show Flex Time & Warp Markers   Cmd+F", true, timelineView->isFlexViewEnabled());
+        m.addItem (kViewToggleTempoTrack,    "Show Global Tempo Track   G", true, timelineView->isTempoTrackVisible());
         m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead   M");
         m.addItem (kViewToggleMusicalTyping, "Musical Typing Keyboard   Cmd+K", true, musicalTypingEnabled);
         m.addItem (kViewToggleCatchPlayhead, "Catch Playhead in Editor", true, pianoRollView->isCatchEnabled());
@@ -884,6 +886,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
         case kViewToggleFlex:          timelineView->toggleFlexView(); break;
+        case kViewToggleTempoTrack:    timelineView->toggleTempoTrack(); menuItemsChanged(); break;
         case kViewAddMarker:           timelineView->addMarkerAtPlayhead(); break;
         case kViewToggleMusicalTyping: toggleMusicalTyping(); break;
         case kViewToggleCatchPlayhead: pianoRollView->setCatchEnabled (! pianoRollView->isCatchEnabled()); break;
@@ -1444,12 +1447,14 @@ void MainComponent::toggleLowLatencyMode()
 
 double MainComponent::getBpm() const
 {
-    return juce::jmax (20.0, edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+    const auto pos = edit->getTransport().getPosition();
+    return juce::jmax (20.0, edit->tempoSequence.getBpmAt (pos));
 }
 
 void MainComponent::setBpm (double newBpm)
 {
-    auto& tempo = edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0));
+    const auto pos = edit->getTransport().getPosition();
+    auto& tempo = edit->tempoSequence.getTempoAt (pos);
     tempo.setBpm (juce::jlimit (40.0, 240.0, newBpm));
     repaint (lcdBounds);
     timelineView->repaint();
@@ -2042,6 +2047,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'r' && key.getModifiers().isShiftDown()) { captureRecentMidiNotes(); return true; }
     if (c == 'r') { onRecordToggle(); return true; }
     if (c == 'a') { timelineView->toggleAutomation(); menuItemsChanged(); return true; }
+    if (c == 'g') { timelineView->toggleTempoTrack(); menuItemsChanged(); return true; }
     if (c == 'b') { toggleBottomPane (BottomPane::SmartControls); return true; }
     if (c == 'c') { toggleCycle(); return true; }
     if (c == 'k' && key.getModifiers().isShiftDown()) { toggleCountIn(); return true; }

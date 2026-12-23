@@ -50,6 +50,10 @@ TimelineView::TimelineView (te::Edit& editToUse)
     flexBtn.onClick = [this] { toggleFlexView(); };
     addAndMakeVisible (flexBtn);
 
+    tempoBtn.setTooltip ("Show Global Tempo Track (G) - Add tempo changes & ramps throughout the song");
+    tempoBtn.onClick = [this] { toggleTempoTrack(); };
+    addAndMakeVisible (tempoBtn);
+
     // Authentic Logic Pro Joined Dual-Slot Tool Selector (Primary | Cmd/Right-Click)
     toolSelector.setOptions ({
         { 1, TabLogicTools::ToolIcon::Pointer,     "Pointer Tool",  "T", false },
@@ -183,6 +187,224 @@ void TimelineView::toggleFlexView()
                         TabLogicFlexWarp::enableFlex (*wc, true);
     }
     repaint();
+}
+
+void TimelineView::toggleTempoTrack()
+{
+    showTempoTrack = ! showTempoTrack;
+    tempoBtn.setColour (juce::TextButton::buttonColourId,
+                        showTempoTrack ? juce::Colour (0xff4e89c9).darker (0.18f) : TabLogicTheme::kPanelBg);
+    commitTempoBpmEdit (false);
+    repaint();
+}
+
+float TimelineView::bpmToTempoLaneY (double bpm) const noexcept
+{
+    const float top = getTempoLaneY() + 7.0f;
+    const float h   = kTempoLaneH - 14.0f;
+    const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> ((bpm - 50.0) / 160.0)); // 50 .. 210 BPM
+    return top + (1.0f - norm) * h;
+}
+
+double TimelineView::tempoLaneYToBpm (float y) const noexcept
+{
+    const float top = getTempoLaneY() + 7.0f;
+    const float h   = kTempoLaneH - 14.0f;
+    const float norm = juce::jlimit (0.0f, 1.0f, 1.0f - (y - top) / juce::jmax (1.0f, h));
+    return juce::jlimit (40.0, 240.0, std::round ((50.0 + static_cast<double> (norm) * 160.0) * 2.0) * 0.5);
+}
+
+void TimelineView::addTempoPointAtPlayhead (double bpmOverride)
+{
+    if (! showTempoTrack)
+        toggleTempoTrack();
+
+    const auto playPos = edit.getTransport().getPosition();
+    double targetBeat = std::round (edit.tempoSequence.toBeats (playPos).inBeats());
+    const double curBpm = bpmOverride > 0.0 ? bpmOverride : edit.tempoSequence.getBpmAt (playPos);
+
+    // Avoid overwriting an existing node at the exact same beat: advance +4 beats (1 bar) if occupied
+    const auto& tempos = edit.tempoSequence.getTempos();
+    bool occupied = false;
+    double maxBeat = 0.0;
+    for (auto* ts : tempos)
+    {
+        if (std::abs (ts->getStartBeat().inBeats() - targetBeat) < 0.25) occupied = true;
+        maxBeat = juce::jmax (maxBeat, ts->getStartBeat().inBeats());
+    }
+    if (occupied)
+        targetBeat = std::floor (maxBeat / 4.0) * 4.0 + 4.0;
+
+    if (auto inserted = edit.tempoSequence.insertTempo (te::BeatPosition::fromBeats (juce::jmax (0.0, targetBeat)),
+                                                        juce::jlimit (40.0, 240.0, curBpm), 1.0f))
+    {
+        selectedTempoIdx = edit.tempoSequence.indexOfTempo (inserted.get());
+        if (onStatusMessage)
+            onStatusMessage ("Added Tempo point at Bar " + juce::String (static_cast<int> (targetBeat / 4.0) + 1)
+                             + " (" + juce::String (curBpm, 1) + " BPM)");
+    }
+    repaint();
+}
+
+int TimelineView::findTempoNodeAt (juce::Point<float> pos, float gridX, float gridW) const
+{
+    if (! showTempoTrack) return -1;
+    const float ty = getTempoLaneY();
+    if (pos.x < gridX - 6.0f || pos.y < ty || pos.y >= ty + kTempoLaneH)
+        return -1;
+
+    const auto& tempos = edit.tempoSequence.getTempos();
+    for (int i = tempos.size(); --i >= 0;)
+    {
+        const float nx = timeToX (tempos[i]->getStartTime().inSeconds(), gridX, gridW);
+        const float ny = bpmToTempoLaneY (tempos[i]->getBpm());
+        if (pos.getDistanceFrom ({ nx, ny }) <= 10.5f)
+            return i;
+    }
+    return -1;
+}
+
+void TimelineView::beginEditTempoNodeBpm (int tempoIdx)
+{
+    commitTempoBpmEdit (false);
+    auto* ts = edit.tempoSequence.getTempo (tempoIdx);
+    if (ts == nullptr || ! showTempoTrack) return;
+
+    editingTempoIdx = tempoIdx;
+    selectedTempoIdx = tempoIdx;
+    const float gridX = kHeaderW;
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float nx = juce::jlimit (gridX + 2.0f, gridX + gridW - 64.0f, timeToX (ts->getStartTime().inSeconds(), gridX, gridW));
+    const float ny = juce::jlimit (getTempoLaneY() + 2.0f, getTempoLaneY() + kTempoLaneH - 22.0f, bpmToTempoLaneY (ts->getBpm()) - 10.0f);
+
+    tempoBpmEditor = std::make_unique<juce::TextEditor>();
+    tempoBpmEditor->setFont (TabLogicTheme::lcdFont (10.5f));
+    tempoBpmEditor->setColour (juce::TextEditor::backgroundColourId, TabLogicTheme::kForestBg.darker (0.28f));
+    tempoBpmEditor->setColour (juce::TextEditor::textColourId, juce::Colour (0xff7ac4ff));
+    tempoBpmEditor->setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff4e89c9));
+    tempoBpmEditor->setColour (juce::TextEditor::focusedOutlineColourId, TabLogicTheme::kAmberTape);
+    tempoBpmEditor->setInputRestrictions (6, "0123456789.");
+    tempoBpmEditor->setText (juce::String (ts->getBpm(), 1), false);
+    tempoBpmEditor->selectAll();
+    tempoBpmEditor->setBounds (static_cast<int> (nx), static_cast<int> (ny), 62, 20);
+
+    tempoBpmEditor->onReturnKey = [this] { commitTempoBpmEdit (true); };
+    tempoBpmEditor->onEscapeKey = [this] { commitTempoBpmEdit (false); };
+    tempoBpmEditor->onFocusLost = [this] { commitTempoBpmEdit (true); };
+
+    addAndMakeVisible (*tempoBpmEditor);
+    tempoBpmEditor->grabKeyboardFocus();
+}
+
+void TimelineView::commitTempoBpmEdit (bool applyChange)
+{
+    if (tempoBpmEditor == nullptr) return;
+    const int idx = editingTempoIdx;
+    const double val = tempoBpmEditor->getText().getDoubleValue();
+    editingTempoIdx = -1;
+
+    tempoBpmEditor->onReturnKey = nullptr;
+    tempoBpmEditor->onEscapeKey = nullptr;
+    tempoBpmEditor->onFocusLost = nullptr;
+    tempoBpmEditor.reset();
+
+    if (applyChange && idx >= 0 && val >= 40.0 && val <= 240.0)
+    {
+        if (auto* ts = edit.tempoSequence.getTempo (idx))
+            ts->setBpm (val);
+    }
+    repaint();
+}
+
+void TimelineView::showTempoContextMenu (int tempoIdx, double clickedSec, double clickedBpm)
+{
+    juce::PopupMenu m;
+    auto* ts = (tempoIdx >= 0) ? edit.tempoSequence.getTempo (tempoIdx) : nullptr;
+
+    if (ts != nullptr)
+    {
+        const int bar = static_cast<int> (std::floor (ts->getStartBeat().inBeats() / 4.0)) + 1;
+        const bool isRamp = (ts->getCurve() < 0.5f);
+        m.addSectionHeader ("TEMPO POINT  (Bar " + juce::String (bar) + "  |  " + juce::String (ts->getBpm(), 1) + " BPM)");
+        m.addItem (1, "Type Exact BPM...   (Double-Click)");
+        m.addSeparator();
+        m.addItem (2, "Step Change (Instant)",              true, ! isRamp);
+        m.addItem (3, "Smooth Ramp (Accelerando / Ritard)", true, isRamp);
+        m.addSeparator();
+        m.addItem (4, "+2 BPM  (Subtle Chorus Lift)");
+        m.addItem (5, "+5 BPM");
+        m.addItem (6, "-5 BPM");
+        m.addItem (7, "Half Tempo  (0.5x)");
+        m.addItem (8, "Double Tempo  (2.0x)");
+        if (tempoIdx > 0)
+        {
+            m.addSeparator();
+            m.addItem (9, "Delete Tempo Point   Backspace");
+        }
+    }
+    else
+    {
+        const double beat = std::round (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (clickedSec)).inBeats());
+        const int bar = static_cast<int> (std::floor (beat / 4.0)) + 1;
+        m.addSectionHeader ("GLOBAL TEMPO TRACK");
+        m.addItem (20, "Add Tempo Change at Bar " + juce::String (bar) + " (" + juce::String (clickedBpm, 1) + " BPM)");
+        m.addItem (21, "Add +4 BPM Lift at Bar " + juce::String (bar));
+        m.addItem (22, "Add Smooth Ramp to " + juce::String (clickedBpm, 1) + " BPM at Bar " + juce::String (bar));
+        if (edit.tempoSequence.getNumTempos() > 1)
+        {
+            m.addSeparator();
+            m.addItem (23, "Reset to Single Constant Tempo");
+        }
+    }
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, tempoIdx, clickedSec, clickedBpm] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        auto* node = (tempoIdx >= 0) ? safeThis->edit.tempoSequence.getTempo (tempoIdx) : nullptr;
+
+        switch (id)
+        {
+            case 1: safeThis->beginEditTempoNodeBpm (tempoIdx); break;
+            case 2: if (node) node->setCurve (1.0f); break;
+            case 3: if (node) node->setCurve (0.0f); break;
+            case 4: if (node) node->setBpm (juce::jlimit (40.0, 240.0, node->getBpm() + 2.0)); break;
+            case 5: if (node) node->setBpm (juce::jlimit (40.0, 240.0, node->getBpm() + 5.0)); break;
+            case 6: if (node) node->setBpm (juce::jlimit (40.0, 240.0, node->getBpm() - 5.0)); break;
+            case 7: if (node) node->setBpm (juce::jlimit (40.0, 240.0, node->getBpm() * 0.5)); break;
+            case 8: if (node) node->setBpm (juce::jlimit (40.0, 240.0, node->getBpm() * 2.0)); break;
+            case 9:
+                if (tempoIdx > 0)
+                {
+                    safeThis->edit.tempoSequence.removeTempo (tempoIdx, false);
+                    safeThis->selectedTempoIdx = -1;
+                }
+                break;
+            case 20:
+            case 21:
+            case 22:
+            {
+                const double beat = std::round (safeThis->edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (clickedSec)).inBeats());
+                const double curBpm = safeThis->edit.tempoSequence.getBpmAt (te::TimePosition::fromSeconds (clickedSec));
+                const double newBpm = (id == 21) ? juce::jlimit (40.0, 240.0, curBpm + 4.0) : clickedBpm;
+                if (id == 22)
+                {
+                    const int prevIdx = safeThis->edit.tempoSequence.indexOfTempoAt (te::TimePosition::fromSeconds (clickedSec));
+                    if (auto* prev = safeThis->edit.tempoSequence.getTempo (prevIdx))
+                        prev->setCurve (0.0f); // smooth ramp into new node!
+                }
+                safeThis->edit.tempoSequence.insertTempo (te::BeatPosition::fromBeats (juce::jmax (0.0, beat)), newBpm, 1.0f);
+                break;
+            }
+            case 23:
+                while (safeThis->edit.tempoSequence.getNumTempos() > 1)
+                    safeThis->edit.tempoSequence.removeTempo (safeThis->edit.tempoSequence.getNumTempos() - 1, false);
+                safeThis->selectedTempoIdx = -1;
+                break;
+            default: break;
+        }
+        safeThis->repaint();
+    });
 }
 
 te::WaveAudioClip* TimelineView::getExpandedTakeClip (const te::AudioTrack& track) const
@@ -1603,12 +1825,12 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
-    // Crisp white grid lines + bar numbers
-    const int firstBeat = juce::jmax (0, static_cast<int> (std::floor (scrollSec / secPerBeat)));
-    const int lastBeat  = static_cast<int> (std::ceil ((scrollSec + getViewLengthSec()) / secPerBeat));
+    // Crisp white grid lines + bar numbers (follows real TempoSequence changes & ramps!)
+    const int firstBeat = juce::jmax (0, static_cast<int> (std::floor (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (scrollSec)).inBeats())));
+    const int lastBeat  = static_cast<int> (std::ceil (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (scrollSec + getViewLengthSec())).inBeats())) + 4;
     for (int b = firstBeat; b <= lastBeat; ++b)
     {
-        const double sec = b * secPerBeat;
+        const double sec = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (static_cast<double> (b))).inSeconds();
         const float x = timeToX (sec, gridX, gridW);
         if (x < gridX - 2.0f || x > bounds.getWidth() + 2.0f) continue;
         const bool isBar = (b % 4 == 0);
@@ -1732,6 +1954,152 @@ void TimelineView::paint (juce::Graphics& g)
             g.setFont (TabLogicTheme::uiFont (9.8f, true));
             g.drawText (mk.name, txtArea, juce::Justification::centredLeft, true);
         }
+    }
+
+    // Collapsible Logic Pro Global Tempo Track Lane (step changes + smooth ramps!)
+    if (showTempoTrack)
+    {
+        const float ty = getTempoLaneY();
+        const juce::Colour tempoBlue (0xff4e89c9);
+        const juce::Colour tempoCyan (0xff7ac4ff);
+
+        // Left Tempo Header
+        g.setColour (TabLogicTheme::kPanelDark.brighter (0.03f));
+        g.fillRect (0.0f, ty, kHeaderW - 1.0f, kTempoLaneH);
+        g.setColour (tempoBlue);
+        g.fillRect (0.0f, ty, 4.0f, kTempoLaneH);
+
+        g.setColour (tempoCyan);
+        g.setFont (TabLogicTheme::uiFont (9.5f, true));
+        g.drawText ("TEMPO TRACK", 10, static_cast<int> (ty) + 4, 108, 16, juce::Justification::centredLeft);
+
+        const double livePlayBpm = edit.tempoSequence.getBpmAt (transport.getPosition());
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::lcdFont (11.5f));
+        g.drawText (juce::String (livePlayBpm, 1) + " BPM", 10, static_cast<int> (ty) + 22, 110, 18, juce::Justification::centredLeft);
+
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.6f));
+        g.setFont (TabLogicTheme::uiFont (8.2f, false));
+        g.drawText ("Click lane to add | Right-click ramp", 10, static_cast<int> (ty) + 39, 175, 12, juce::Justification::centredLeft);
+
+        // '+' Add Tempo Point button
+        {
+            const auto addR = getAddTempoBtnBounds();
+            g.setColour (addTempoBtnHovered ? tempoBlue.brighter (0.18f) : tempoBlue.darker (0.15f));
+            g.fillRoundedRectangle (addR, 3.5f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (11.0f, true));
+            g.drawText ("+", addR.toNearestInt(), juce::Justification::centred);
+        }
+
+        // Right-aligned BPM scale ticks (180 / 120 / 60)
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.55f));
+        g.setFont (TabLogicTheme::lcdFont (7.8f));
+        for (int refBpm : { 180, 120, 60 })
+        {
+            const float ry = bpmToTempoLaneY (static_cast<double> (refBpm));
+            g.drawText (juce::String (refBpm), static_cast<int> (kHeaderW) - 34, static_cast<int> (ry) - 5, 28, 10, juce::Justification::centredRight);
+        }
+
+        // Right Tempo Automation Lane Background & Reference Guides
+        g.setColour (juce::Colour (0xff121922));
+        g.fillRect (gridX, ty, gridW, kTempoLaneH);
+
+        for (int refBpm : { 180, 120, 60 })
+        {
+            const float ry = bpmToTempoLaneY (static_cast<double> (refBpm));
+            g.setColour (tempoBlue.withAlpha (refBpm == 120 ? 0.24f : 0.12f));
+            g.drawHorizontalLine (static_cast<int> (ry), gridX, gridX + gridW);
+        }
+
+        // Draw real TempoSequence curve (steps AND smooth ramps!) + draggable nodes
+        {
+            juce::Graphics::ScopedSaveState tpSs (g);
+            g.reduceClipRegion (static_cast<int> (gridX), static_cast<int> (ty),
+                                static_cast<int> (gridW + 2.0f), static_cast<int> (kTempoLaneH));
+
+            const auto& tempos = edit.tempoSequence.getTempos();
+            if (! tempos.isEmpty())
+            {
+                juce::Path lineP, fillP;
+                const float laneBot = ty + kTempoLaneH;
+                const float firstX = timeToX (tempos[0]->getStartTime().inSeconds(), gridX, gridW);
+                const float firstY = bpmToTempoLaneY (tempos[0]->getBpm());
+
+                lineP.startNewSubPath (juce::jmin (gridX, firstX), firstY);
+                fillP.startNewSubPath (juce::jmin (gridX, firstX), laneBot);
+                fillP.lineTo (juce::jmin (gridX, firstX), firstY);
+
+                for (int ti = 0; ti < tempos.size(); ++ti)
+                {
+                    const float nx = timeToX (tempos[ti]->getStartTime().inSeconds(), gridX, gridW);
+                    const float ny = bpmToTempoLaneY (tempos[ti]->getBpm());
+
+                    if (ti > 0)
+                    {
+                        const bool prevStep = (tempos[ti - 1]->getCurve() >= 0.5f);
+                        const float prevY = bpmToTempoLaneY (tempos[ti - 1]->getBpm());
+                        if (prevStep)
+                        {
+                            lineP.lineTo (nx, prevY);
+                            fillP.lineTo (nx, prevY);
+                        }
+                        lineP.lineTo (nx, ny);
+                        fillP.lineTo (nx, ny);
+                    }
+                    else
+                    {
+                        lineP.lineTo (nx, ny);
+                        fillP.lineTo (nx, ny);
+                    }
+                }
+
+                const float lastY = bpmToTempoLaneY (tempos.getLast()->getBpm());
+                lineP.lineTo (gridX + gridW + 2.0f, lastY);
+                fillP.lineTo (gridX + gridW + 2.0f, lastY);
+                fillP.lineTo (gridX + gridW + 2.0f, laneBot);
+                fillP.closeSubPath();
+
+                juce::ColourGradient fillGrad (tempoBlue.withAlpha (0.34f), gridX, ty,
+                                               tempoBlue.withAlpha (0.04f), gridX, laneBot, false);
+                g.setGradientFill (fillGrad);
+                g.fillPath (fillP);
+
+                g.setColour (tempoCyan);
+                g.strokePath (lineP, juce::PathStrokeType (2.0f));
+
+                // Draw Tempo Nodes + crisp BPM readout pills
+                for (int ti = 0; ti < tempos.size(); ++ti)
+                {
+                    const float nx = timeToX (tempos[ti]->getStartTime().inSeconds(), gridX, gridW);
+                    const float ny = bpmToTempoLaneY (tempos[ti]->getBpm());
+                    if (nx < gridX - 30.0f || nx > gridX + gridW + 30.0f) continue;
+
+                    const bool isSel = (ti == selectedTempoIdx || ti == draggedTempoIdx);
+                    const bool isHov = (ti == hoveredTempoIdx);
+                    const bool isRamp = (tempos[ti]->getCurve() < 0.5f);
+
+                    g.setColour (isSel ? TabLogicTheme::kAmberTape : (isHov ? TabLogicTheme::kCreamText : tempoCyan));
+                    g.fillEllipse (nx - 4.5f, ny - 4.5f, 9.0f, 9.0f);
+                    g.setColour (TabLogicTheme::kForestBg);
+                    g.drawEllipse (nx - 4.5f, ny - 4.5f, 9.0f, 9.0f, 1.3f);
+
+                    // BPM badge beside node
+                    const juce::String bTxt = juce::String (tempos[ti]->getBpm(), 1) + (isRamp ? " /" : "");
+                    const float lblX = juce::jlimit (gridX + 4.0f, gridX + gridW - 44.0f, nx + 7.0f);
+                    const float lblY = juce::jlimit (ty + 2.0f, ty + kTempoLaneH - 15.0f, ny - 13.0f);
+                    juce::Rectangle<float> pill (lblX, lblY, 40.0f, 13.0f);
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.82f));
+                    g.fillRoundedRectangle (pill, 3.0f);
+                    g.setColour (isSel ? TabLogicTheme::kAmberTape : tempoCyan);
+                    g.setFont (TabLogicTheme::lcdFont (8.2f));
+                    g.drawText (bTxt, pill.toNearestInt(), juce::Justification::centred);
+                }
+            }
+        }
+
+        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.drawHorizontalLine (static_cast<int> (ty + kTempoLaneH - 1.0f), 0.0f, bounds.getWidth());
     }
 
     // Track rows & Logic Pro headers + MIDI/Audio Regions + Expandable Take Folder Lanes
@@ -2475,6 +2843,8 @@ void TimelineView::resized()
         bar.removeFromLeft (4);
     }
     flexBtn.setBounds (bar.removeFromLeft (44));
+    bar.removeFromLeft (4);
+    tempoBtn.setBounds (bar.removeFromLeft (50));
     bar.removeFromLeft (6);
 
     // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
@@ -2532,6 +2902,32 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     }
 
     const float tracksY = getTracksY();
+    if (showTempoTrack)
+    {
+        const bool overAddTp = getAddTempoBtnBounds().contains (e.position);
+        const int hovTp = findTempoNodeAt (e.position, gridX, gridW);
+        if (overAddTp != addTempoBtnHovered || hovTp != hoveredTempoIdx)
+        {
+            addTempoBtnHovered = overAddTp;
+            hoveredTempoIdx = hovTp;
+            repaint();
+        }
+        if (overAddTp)
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            return;
+        }
+        if (hovTp >= 0)
+        {
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            return;
+        }
+        if (e.position.x >= gridX && e.position.y >= getTempoLaneY() && e.position.y < tracksY)
+        {
+            setMouseCursor (juce::MouseCursor::CrosshairCursor);
+            return;
+        }
+    }
     if (e.position.x < gridX && e.position.y >= tracksY)
     {
         auto tracks = TrackSendsState::getMusicalTracks (edit);
@@ -2589,10 +2985,15 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     const float gridX   = kHeaderW;
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
 
-    // 0. '+' Add Marker button in Arrangement Markers header
+    // 0. '+' Add Marker button in Arrangement Markers header & '+' Add Tempo button in Tempo Track header
     if (getAddMarkerBtnBounds().contains (e.position))
     {
         addMarkerAtPlayhead();
+        return;
+    }
+    if (showTempoTrack && getAddTempoBtnBounds().contains (e.position))
+    {
+        addTempoPointAtPlayhead();
         return;
     }
 
@@ -2637,7 +3038,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     }
 
     // 2.5. Dedicated Arrangement Markers Lane: Click to jump, Alt+Click to loop section, Drag body smoothly, Drag left/right edges to resize!
-    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < tracksY)
+    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
         const double sec = xToTime (e.position.x, gridX, gridW);
         const double secPerBar = 4.0 * (60.0 / getBpm());
@@ -2698,6 +3099,52 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         selectedMarkerIdx = -1;
         edit.getTransport().setPosition (te::TimePosition::fromSeconds (sec));
         repaint();
+        return;
+    }
+
+    // 2.8. Global Tempo Track Lane: click to insert/drag node, right-click for Step/Ramp & BPM presets!
+    if (showTempoTrack && e.position.x >= gridX && e.position.y >= getTempoLaneY() && e.position.y < tracksY)
+    {
+        const double clickSec = xToTime (e.position.x, gridX, gridW);
+        const double clickBpm = tempoLaneYToBpm (e.position.y);
+        const int hitTp = findTempoNodeAt (e.position, gridX, gridW);
+
+        if (e.mods.isPopupMenu())
+        {
+            selectedTempoIdx = hitTp;
+            showTempoContextMenu (hitTp, clickSec, clickBpm);
+            repaint();
+            return;
+        }
+
+        if (hitTp >= 0)
+        {
+            auto* ts = edit.tempoSequence.getTempo (hitTp);
+            selectedTempoIdx = hitTp;
+            selectedClip = nullptr;
+            selectedMarkerIdx = -1;
+            draggedTempoIdx = hitTp;
+            draggedTempoOrigBpm = ts != nullptr ? ts->getBpm() : 120.0;
+            draggedTempoOrigBeat = ts != nullptr ? ts->getStartBeat().inBeats() : 0.0;
+            draggedTempoStartY = e.y;
+            dragMode = DragMode::EditTempoNode;
+            repaint();
+            return;
+        }
+
+        // Click anywhere on the Tempo Lane -> drop a new Tempo Node snapped to nearest beat & drag immediately!
+        const double snappedBeat = juce::jmax (0.0, std::round (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (clickSec)).inBeats()));
+        if (auto inserted = edit.tempoSequence.insertTempo (te::BeatPosition::fromBeats (snappedBeat), clickBpm, 1.0f))
+        {
+            const int newIdx = edit.tempoSequence.indexOfTempo (inserted.get());
+            selectedTempoIdx = newIdx;
+            draggedTempoIdx = newIdx;
+            draggedTempoOrigBpm = clickBpm;
+            draggedTempoOrigBeat = snappedBeat;
+            draggedTempoStartY = e.y;
+            dragMode = DragMode::EditTempoNode;
+            repaint();
+        }
         return;
     }
 
@@ -3116,6 +3563,29 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
             repaint();
         }
     }
+    else if (dragMode == DragMode::EditTempoNode && draggedTempoIdx >= 0)
+    {
+        if (auto* ts = edit.tempoSequence.getTempo (draggedTempoIdx))
+        {
+            const double newBpm = e.mods.isShiftDown()
+                                      ? juce::jlimit (40.0, 240.0, draggedTempoOrigBpm + static_cast<double> (draggedTempoStartY - e.y) * 0.2)
+                                      : tempoLaneYToBpm (e.position.y);
+            ts->setBpm (newBpm);
+
+            if (draggedTempoIdx > 0)
+            {
+                const double curBeat = std::round (edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (xToTime (e.position.x, gridX, gridW))).inBeats());
+                const double minBeat = (draggedTempoIdx > 0 && edit.tempoSequence.getTempo (draggedTempoIdx - 1) != nullptr)
+                                           ? (edit.tempoSequence.getTempo (draggedTempoIdx - 1)->getStartBeat().inBeats() + 1.0)
+                                           : 1.0;
+                const double targetBeat = juce::jmax (minBeat, curBeat);
+                const double delta = targetBeat - ts->getStartBeat().inBeats();
+                if (std::abs (delta) >= 0.5)
+                    edit.tempoSequence.moveTempoStart (draggedTempoIdx, te::BeatDuration::fromBeats (delta), true);
+            }
+            repaint();
+        }
+    }
     else if (dragMode == DragMode::MoveWarpMarker && draggedWarpClip != nullptr && draggedWarpMarkerIdx > 0)
     {
         const double startS = draggedWarpClip->getPosition().getStart().inSeconds();
@@ -3243,6 +3713,7 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
 
     draggedWarpClip = nullptr;
     draggedWarpMarkerIdx = -1;
+    draggedTempoIdx = -1;
 
     if ((dragMode == DragMode::MoveMarker || dragMode == DragMode::ResizeMarkerLeft || dragMode == DragMode::ResizeMarkerRight)
         && draggedMarkerIdx >= 0)
@@ -3467,7 +3938,7 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
 
     // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar!
-    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < tracksY)
+    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
         const int hitMk = findMarkerAt (e.position, gridX, gridW);
         if (hitMk >= 0)
@@ -3482,6 +3953,15 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
         for (int i = 0; i < static_cast<int> (markers.size()); ++i)
             if (markers[static_cast<size_t> (i)].bar == bar) { selectedMarkerIdx = i; break; }
         repaint();
+        return;
+    }
+
+    // Double-click Tempo Node -> type exact BPM inline!
+    if (showTempoTrack && e.position.x >= gridX && e.position.y >= getTempoLaneY() && e.position.y < tracksY)
+    {
+        const int hitTp = findTempoNodeAt (e.position, gridX, gridW);
+        if (hitTp >= 0)
+            beginEditTempoNodeBpm (hitTp);
         return;
     }
 
@@ -3609,6 +4089,13 @@ bool TimelineView::keyPressed (const juce::KeyPress& key)
     {
         if (selectedClip != nullptr)
             return deleteSelectedClip();
+        if (selectedTempoIdx > 0 && selectedTempoIdx < edit.tempoSequence.getNumTempos())
+        {
+            edit.tempoSequence.removeTempo (selectedTempoIdx, false);
+            selectedTempoIdx = -1;
+            repaint();
+            return true;
+        }
         if (selectedMarkerIdx >= 0)
         {
             ArrangementMarkers::deleteMarker (edit, selectedMarkerIdx);
