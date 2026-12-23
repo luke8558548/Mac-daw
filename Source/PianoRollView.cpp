@@ -158,10 +158,8 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     };
     styleSectionTitle (qTitleLabel);
     styleSectionTitle (scaleTitleLabel);
-    styleSectionTitle (transTitleLabel);
     addAndMakeVisible (qTitleLabel);
     addAndMakeVisible (scaleTitleLabel);
-    addAndMakeVisible (transTitleLabel);
 
     qGridBox.addSectionHeading ("Straight");
     qGridBox.addItem ("1/1 Note (Whole)",  1);
@@ -255,11 +253,6 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
 
     scaleApplyBtn.onClick = [this] { applyScaleQuantize(); };
     addAndMakeVisible (scaleApplyBtn);
-
-    octDownBtn.onClick = [this] { transposeSelection (-12); };
-    octUpBtn.onClick   = [this] { transposeSelection (12); };
-    addAndMakeVisible (octDownBtn);
-    addAndMakeVisible (octUpBtn);
 
     noteInfoLabel.setFont (TabLogicTheme::lcdFont (9.5f));
     noteInfoLabel.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
@@ -1371,8 +1364,7 @@ void PianoRollView::resized()
              &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthValLabel, &qStrengthSlider,
              &qStr25Btn, &qStr50Btn, &qStr75Btn, &qStr100Btn,
              &qSwingLabel, &qSwingValLabel, &qSwingSlider, &qApplyBtn,
-             &scaleTitleLabel, &scaleBox, &scaleApplyBtn,
-             &transTitleLabel, &octDownBtn, &octUpBtn, &noteInfoLabel })
+             &scaleTitleLabel, &scaleBox, &scaleApplyBtn, &noteInfoLabel })
     {
         c->setVisible (showLocalInspector);
     }
@@ -1420,15 +1412,7 @@ void PianoRollView::resized()
         insp.removeFromTop (3);
         scaleApplyBtn.setBounds (insp.removeFromTop (21));
 
-        insp.removeFromTop (6);
-        transTitleLabel.setBounds (insp.removeFromTop (13));
-        insp.removeFromTop (2);
-        auto octRow = insp.removeFromTop (21);
-        octDownBtn.setBounds (octRow.removeFromLeft (octRow.getWidth() / 2 - 2));
-        octRow.removeFromLeft (4);
-        octUpBtn.setBounds (octRow);
-
-        insp.removeFromTop (4);
+        insp.removeFromTop (8);
         noteInfoLabel.setBounds (insp);
     }
 }
@@ -1956,17 +1940,34 @@ void PianoRollView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
 
 bool PianoRollView::keyPressed (const juce::KeyPress& key)
 {
-    if (key.getModifiers().isCommandDown())
+    const auto mods = key.getModifiers();
+    const int kc = key.getKeyCode();
+
+    // Logic Pro Transpose Shortcuts:
+    //  - Cmd+Shift+Up/Down (or Option+Shift+Up/Down) -> Transpose +/-1 Octave (+/-12)
+    //  - Option+Up/Down                              -> Transpose +/-1 Semitone (+/-1)
+    if ((mods.isCommandDown() || mods.isAltDown()) && mods.isShiftDown())
+    {
+        if (kc == juce::KeyPress::upKey)   { transposeSelection (12);  return true; }
+        if (kc == juce::KeyPress::downKey) { transposeSelection (-12); return true; }
+    }
+    if (mods.isAltDown() && ! mods.isCommandDown() && ! mods.isShiftDown())
+    {
+        if (kc == juce::KeyPress::upKey)   { transposeSelection (1);  return true; }
+        if (kc == juce::KeyPress::downKey) { transposeSelection (-1); return true; }
+    }
+
+    if (mods.isCommandDown())
     {
         if (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()) == 'a')
         {
             selectAllNotes();
             return true;
         }
-        if (key == juce::KeyPress::rightKey) { setHorizontalZoom (pixelsPerBeat * 1.25); return true; }
-        if (key == juce::KeyPress::leftKey)  { setHorizontalZoom (pixelsPerBeat / 1.25); return true; }
-        if (key == juce::KeyPress::upKey)    { setVerticalZoom (rowHeightPx + 2.0f);     return true; }
-        if (key == juce::KeyPress::downKey)  { setVerticalZoom (rowHeightPx - 2.0f);     return true; }
+        if (kc == juce::KeyPress::rightKey) { setHorizontalZoom (pixelsPerBeat * 1.25); return true; }
+        if (kc == juce::KeyPress::leftKey)  { setHorizontalZoom (pixelsPerBeat / 1.25); return true; }
+        if (kc == juce::KeyPress::upKey)    { setVerticalZoom (rowHeightPx + 2.0f);     return true; }
+        if (kc == juce::KeyPress::downKey)  { setVerticalZoom (rowHeightPx - 2.0f);     return true; }
     }
 
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());

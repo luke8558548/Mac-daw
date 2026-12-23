@@ -926,10 +926,16 @@ namespace TabLogicSelfTest
                          "PianoRoll Scale Quantize snaps C#4 into G Major",
                          "got MIDI " + juce::String (snappedPitch));
 
-                pr.transposeSelection (12);
-                r.check (oddNote->getNoteNumber() == snappedPitch + 12,
-                         "PianoRoll Octave Transpose (+12) verified",
-                         "got MIDI " + juce::String (oddNote->getNoteNumber()));
+                pr.keyPressed (juce::KeyPress (juce::KeyPress::upKey,
+                                               juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0));
+                const int upOct = oddNote->getNoteNumber();
+                pr.keyPressed (juce::KeyPress (juce::KeyPress::downKey,
+                                               juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0));
+                const int backOrig = oddNote->getNoteNumber();
+                pr.keyPressed (juce::KeyPress (juce::KeyPress::upKey, juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0));
+                r.check (upOct == snappedPitch + 12 && backOrig == snappedPitch && oddNote->getNoteNumber() == snappedPitch + 12,
+                         "PianoRoll Cmd+Shift+Up / Cmd+Shift+Down Octave Transpose verified",
+                         "up=" + juce::String (upOct) + ", back=" + juce::String (backOrig));
 
                 pr.selectAllNotes();
                 const int selCount = pr.getSelectedNoteCount();

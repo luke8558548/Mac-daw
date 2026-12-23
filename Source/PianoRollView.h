@@ -182,9 +182,6 @@ private:
     juce::ComboBox   scaleBox;
     juce::TextButton scaleApplyBtn   { "Snap Scale" };
 
-    juce::Label      transTitleLabel { {}, "TRANSPOSE" };
-    juce::TextButton octDownBtn      { "-12" };
-    juce::TextButton octUpBtn        { "+12" };
     juce::Label      noteInfoLabel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRollView)

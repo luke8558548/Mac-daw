@@ -618,8 +618,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kEditForceLegato,     "Force Legato (Connect Notes)");
         m.addItem (kEditHumanizeVelocity,"Humanize Note Velocities");
         m.addSeparator();
-        m.addItem (kEditTransposeUp,     "Transpose Up +1 Octave (+12)");
-        m.addItem (kEditTransposeDown,   "Transpose Down -1 Octave (-12)");
+        m.addItem (kEditTransposeUp,     "Transpose Up +1 Octave   Cmd+Shift+Up");
+        m.addItem (kEditTransposeDown,   "Transpose Down -1 Octave   Cmd+Shift+Down");
     }
     else if (menuName == "Track")
     {
@@ -679,10 +679,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         xform.addItem (kMidiReverse,          "Reverse Notes");
         xform.addItem (kMidiInvert,           "Invert Pitch");
         xform.addSeparator();
-        xform.addItem (kMidiTranspSemiUp,     "Transpose +1 Semitone");
-        xform.addItem (kMidiTranspSemiDown,   "Transpose -1 Semitone");
-        xform.addItem (kEditTransposeUp,      "Transpose +12 (+1 Octave)");
-        xform.addItem (kEditTransposeDown,    "Transpose -12 (-1 Octave)");
+        xform.addItem (kMidiTranspSemiUp,     "Transpose +1 Semitone   Opt+Up");
+        xform.addItem (kMidiTranspSemiDown,   "Transpose -1 Semitone   Opt+Down");
+        xform.addItem (kEditTransposeUp,      "Transpose +1 Octave   Cmd+Shift+Up");
+        xform.addItem (kEditTransposeDown,    "Transpose -1 Octave   Cmd+Shift+Down");
         m.addSubMenu ("MIDI Transform", xform);
 
         m.addSeparator();
@@ -1733,8 +1733,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
         if (activeBottomPane == BottomPane::PianoRoll)
             return pianoRollView->keyPressed (key);
-        if (key == juce::KeyPress::rightKey) { timelineView->setVisibleBars (8.0);  return true; }
-        if (key == juce::KeyPress::leftKey)  { timelineView->setVisibleBars (16.0); return true; }
+        if (key.getKeyCode() == juce::KeyPress::rightKey) { timelineView->setVisibleBars (8.0);  return true; }
+        if (key.getKeyCode() == juce::KeyPress::leftKey)  { timelineView->setVisibleBars (16.0); return true; }
+    }
+
+    // Forward Option+Up/Down (semitone/octave transpose) directly to Piano Roll!
+    if (key.getModifiers().isAltDown() && activeBottomPane == BottomPane::PianoRoll
+        && (key.getKeyCode() == juce::KeyPress::upKey || key.getKeyCode() == juce::KeyPress::downKey))
+    {
+        return pianoRollView->keyPressed (key);
     }
 
     // Logic Pro Musical Typing mode (A-P plays loaded VST3/AU live, Z/X shifts octave, C/V velocity!)
@@ -1801,7 +1808,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     }
 
     if (key == juce::KeyPress::spaceKey)  { onPlayToggle(); return true; }
-    if (key == juce::KeyPress::returnKey && key.getModifiers().isShiftDown()) { timelineView->beginRenameTrack (selectedTrackIdx); return true; }
+    if (key.getKeyCode() == juce::KeyPress::returnKey && key.getModifiers().isShiftDown()) { timelineView->beginRenameTrack (selectedTrackIdx); return true; }
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
     if (c == 'r' && key.getModifiers().isShiftDown()) { captureRecentMidiNotes(); return true; }
     if (c == 'r') { onRecordToggle(); return true; }
