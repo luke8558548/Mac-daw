@@ -24,7 +24,7 @@ class LiveHardwareControllerMapView : public juce::Component,
                                       private juce::Timer
 {
 public:
-    enum class ControllerTab { LaunchControlXL3 = 0, RolandJunoDS88 = 1, NektarKeys = 2 };
+    enum class ControllerTab { LaunchControlXL3 = 0, RolandJunoDS88 = 1, NektarKeys = 2, KorgNanoKontrol2 = 3, ArturiaKeyLab = 4 };
 
     struct ControlSpec
     {
@@ -53,6 +53,8 @@ public:
         styleTab (tabXl3Btn,    ControllerTab::LaunchControlXL3);
         styleTab (tabJunoBtn,   ControllerTab::RolandJunoDS88);
         styleTab (tabNektarBtn, ControllerTab::NektarKeys);
+        styleTab (tabNanoBtn,   ControllerTab::KorgNanoKontrol2);
+        styleTab (tabKeylabBtn, ControllerTab::ArturiaKeyLab);
 
         applyPresetBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent.darker (0.15f));
         applyPresetBtn.onClick = [this] { applyCurrentHardwareDefaultsToMapper(); };
@@ -93,12 +95,16 @@ public:
         mark (tabXl3Btn,    tab == ControllerTab::LaunchControlXL3, juce::Colour (0xff275d73));
         mark (tabJunoBtn,   tab == ControllerTab::RolandJunoDS88,   juce::Colour (0xff9c3028));
         mark (tabNektarBtn, tab == ControllerTab::NektarKeys,       TabLogicTheme::kAmberTape.darker (0.25f));
+        mark (tabNanoBtn,   tab == ControllerTab::KorgNanoKontrol2, juce::Colour (0xff366e56));
+        mark (tabKeylabBtn, tab == ControllerTab::ArturiaKeyLab,    juce::Colour (0xff67468c));
 
         componentsBtn.setVisible (tab == ControllerTab::LaunchControlXL3);
         junoBankBtn.setVisible   (tab == ControllerTab::RolandJunoDS88);
-        applyPresetBtn.setButtonText (tab == ControllerTab::LaunchControlXL3 ? "Apply XL 3 Stage Map"
+        applyPresetBtn.setButtonText (tab == ControllerTab::LaunchControlXL3 ? "Apply XL 3 Map"
                                     : (tab == ControllerTab::RolandJunoDS88  ? "Apply JUNO-DS88 Map"
-                                                                             : "Apply Nektar Map"));
+                                    : (tab == ControllerTab::KorgNanoKontrol2 ? "Apply nanoKONTROL2"
+                                    : (tab == ControllerTab::ArturiaKeyLab    ? "Apply KeyLab Map"
+                                                                              : "Apply Nektar Map"))));
         rebuildLayout();
         repaint();
     }
@@ -125,13 +131,15 @@ public:
 
     void resized() override
     {
-        auto top = getLocalBounds().removeFromTop (44).reduced (12, 8);
-        tabXl3Btn.setBounds    (top.removeFromLeft (206)); top.removeFromLeft (6);
-        tabJunoBtn.setBounds   (top.removeFromLeft (180)); top.removeFromLeft (6);
-        tabNektarBtn.setBounds (top.removeFromLeft (130));
+        auto top = getLocalBounds().removeFromTop (44).reduced (10, 8);
+        tabXl3Btn.setBounds    (top.removeFromLeft (158)); top.removeFromLeft (4);
+        tabJunoBtn.setBounds   (top.removeFromLeft (134)); top.removeFromLeft (4);
+        tabNektarBtn.setBounds (top.removeFromLeft (98));  top.removeFromLeft (4);
+        tabNanoBtn.setBounds   (top.removeFromLeft (124)); top.removeFromLeft (4);
+        tabKeylabBtn.setBounds (top.removeFromLeft (120));
 
-        applyPresetBtn.setBounds (top.removeFromRight (166)); top.removeFromRight (6);
-        componentsBtn.setBounds  (top.removeFromRight (172));
+        applyPresetBtn.setBounds (top.removeFromRight (146)); top.removeFromRight (5);
+        componentsBtn.setBounds  (top.removeFromRight (156));
         junoBankBtn.setBounds    (componentsBtn.getBounds());
 
         rebuildLayout();
@@ -146,6 +154,10 @@ public:
             paintLaunchControlXL3Chassis (g, chassis);
         else if (activeTab == ControllerTab::RolandJunoDS88)
             paintJunoDS88Chassis (g, chassis);
+        else if (activeTab == ControllerTab::KorgNanoKontrol2)
+            paintNanoKontrol2Chassis (g, chassis);
+        else if (activeTab == ControllerTab::ArturiaKeyLab)
+            paintArturiaKeyLabChassis (g, chassis);
         else
             paintNektarChassis (g, chassis);
 
@@ -175,10 +187,14 @@ public:
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
         g.setFont (TabLogicTheme::uiFont (9.8f, false));
         const juce::String tip = (activeTab == ControllerTab::LaunchControlXL3)
-            ? "Drag any knob/fader to test live | Right-click (or click any label) to remap CC | Put XL 3 in Custom Mode 1 (Novation Components)"
+            ? "Drag any knob/fader to test live | Right-click to remap CC (incl. all 12 FX knobs!) | Put XL 3 in Custom Mode 1 (Novation Components)"
             : (activeTab == ControllerTab::RolandJunoDS88
-                   ? "Press [DAW CONTROL] on JUNO-DS88 (or use Patch/Assign CCs) | Drag sliders/knobs to test | Right-click any control to remap"
-                   : "Drag faders/pots to test live | Right-click any control to remap to any Prosody Stage target");
+                   ? "Press [DAW CONTROL] on JUNO-DS88 (or Patch/Assign CCs) | Drag sliders/knobs to test | Right-click any control to remap"
+            : (activeTab == ControllerTab::KorgNanoKontrol2
+                   ? "Korg nanoKONTROL2 Standard CC Mode (Knobs CC16-23, Faders CC0-7, S/M CC32-47) | Drag to test | Right-click to remap"
+            : (activeTab == ControllerTab::ArturiaKeyLab
+                   ? "Arturia KeyLab Mk3 / Essential User Mode | 9 Encoders mapped to FX Knobs + Drone Filter, 9 Faders to Layers & FX | Right-click to remap"
+                   : "Drag any Nektar fader/knob/pedal to test live | Right-click any control to remap to any Stage FX knob, macro, or layer")));
         g.drawText (tip, hint, juce::Justification::centredLeft, true);
     }
 
@@ -307,7 +323,9 @@ private:
                 mm.setMapping (c.cc, c.defaultTarget, c.defaultName);
         oledLine1 = "APPLIED " + (activeTab == ControllerTab::LaunchControlXL3 ? juce::String ("XL 3 MAP")
                                  : (activeTab == ControllerTab::RolandJunoDS88 ? juce::String ("JUNO-DS88 MAP")
-                                                                               : juce::String ("NEKTAR MAP")));
+                                 : (activeTab == ControllerTab::KorgNanoKontrol2 ? juce::String ("nanoKONTROL2 MAP")
+                                 : (activeTab == ControllerTab::ArturiaKeyLab    ? juce::String ("ARTURIA KEYLAB MAP")
+                                                                                 : juce::String ("NEKTAR MAP")))));
         oledLine2 = juce::String (static_cast<int> (mm.getAllMappings().size())) + " CONTROLS MAPPED LIVE";
         if (onMappingsChanged) onMappingsChanged();
         repaint();
@@ -315,29 +333,45 @@ private:
 
     void openRemapMenu (const ControlSpec& c)
     {
-        struct Opt { const char* target; const char* label; bool toggle; };
+        struct Opt { const char* target; const char* label; int group; };
+        // group: 0=Layers/Scenes, 1=Macros/Drone, 2=FX Knobs (all 12!), 3=FX ON/OFF Switches
         static const Opt kTargets[] = {
-            { "lvol:0", "L1 Piano Vol", false }, { "lvol:1", "L2 Pad Vol", false },
-            { "lvol:2", "L3 Lead Vol",  false }, { "lvol:3", "L4 Bass Vol", false },
-            { "macro:0", "Macro 1: Bright", false }, { "macro:1", "Macro 2: Swell", false },
-            { "macro:2", "Macro 3: Warmth", false }, { "macro:3", "Macro 4: Drive", false },
-            { "macro:4", "Macro 5: Mod",    false }, { "macro:5", "Macro 6: Delay", false },
-            { "macro:6", "Macro 7: Reverb", false }, { "macro:7", "Macro 8: Drone", false },
-            { "droneFilter", "Drone Filter Cutoff", false }, { "droneVol", "Drone Volume", false },
-            { "layer:0", "L1 Piano ON/M", true }, { "layer:1", "L2 Pad ON/M", true },
-            { "layer:2", "L3 Lead ON/M",  true }, { "layer:3", "L4 Bass ON/M", true },
-            { "scene:0", "Scene A", true }, { "scene:2", "BOTH A + B", true }, { "scene:1", "Scene B", true },
-            { "droneToggle", "Drone ON/OFF", true },
-            { "fxon:0", "Mod FX ON", true }, { "fxon:1", "Drive FX ON", true },
-            { "fxon:3", "Delay FX ON", true }, { "fxon:4", "Reverb FX ON", true }
+            { "lvol:0", "L1 Piano Vol", 0 }, { "lvol:1", "L2 Pad Vol", 0 },
+            { "lvol:2", "L3 Lead Vol",  0 }, { "lvol:3", "L4 Bass Vol", 0 },
+            { "layer:0", "L1 Piano ON/M", 0 }, { "layer:1", "L2 Pad ON/M", 0 },
+            { "layer:2", "L3 Lead ON/M",  0 }, { "layer:3", "L4 Bass ON/M", 0 },
+            { "scene:0", "Scene A", 0 }, { "scene:2", "BOTH A + B", 0 }, { "scene:1", "Scene B", 0 },
+            { "macro:0", "Macro 1: Bright", 1 }, { "macro:1", "Macro 2: Swell", 1 },
+            { "macro:2", "Macro 3: Warmth", 1 }, { "macro:3", "Macro 4: Drive", 1 },
+            { "macro:4", "Macro 5: Mod",    1 }, { "macro:5", "Macro 6: Delay", 1 },
+            { "macro:6", "Macro 7: Reverb", 1 }, { "macro:7", "Macro 8: Drone", 1 },
+            { "droneToggle", "Drone ON/OFF", 1 }, { "droneFilter", "Drone Filter Cutoff", 1 }, { "droneVol", "Drone Volume", 1 },
+            { "fxval:0",  "FX: Mod Rate", 2 },     { "fxval:1",  "FX: Mod Depth", 2 },
+            { "fxval:2",  "FX: Amp Drive", 2 },    { "fxval:3",  "FX: Amp Tone", 2 },
+            { "fxval:4",  "FX: EQ Low", 2 },       { "fxval:5",  "FX: EQ Mid", 2 },
+            { "fxval:6",  "FX: EQ High", 2 },      { "fxval:7",  "FX: Delay Feedback", 2 },
+            { "fxval:8",  "FX: Delay Mix", 2 },    { "fxval:9",  "FX: Reverb Decay", 2 },
+            { "fxval:10", "FX: Reverb Mix", 2 },   { "fxval:11", "FX: Comp Amount", 2 },
+            { "fxon:0", "Mod FX ON/OFF", 3 },      { "fxon:1", "Drive FX ON/OFF", 3 },
+            { "fxon:2", "Stage EQ ON/OFF", 3 },    { "fxon:3", "Delay FX ON/OFF", 3 },
+            { "fxon:4", "Reverb FX ON/OFF", 3 },   { "fxon:5", "Comp FX ON/OFF", 3 }
         };
 
-        juce::PopupMenu m;
+        juce::PopupMenu m, subLayers, subMacros, subFxKnobs, subFxOn;
         m.addSectionHeader ("REMAP " + c.hwLabel + "  (CC " + juce::String (c.cc) + ")");
         const auto curT = resolveTargetId (c);
-        int idx = 1;
-        for (const auto& opt : kTargets)
-            m.addItem (idx++, opt.label, true, curT == opt.target);
+        const int numT = static_cast<int> (sizeof (kTargets) / sizeof (kTargets[0]));
+        for (int i = 0; i < numT; ++i)
+        {
+            auto& dst = (kTargets[i].group == 0) ? subLayers
+                      : (kTargets[i].group == 1) ? subMacros
+                      : (kTargets[i].group == 2) ? subFxKnobs : subFxOn;
+            dst.addItem (i + 1, kTargets[i].label, true, curT == kTargets[i].target);
+        }
+        m.addSubMenu ("FX Knobs (Mod / Drive / EQ / Delay / Reverb / Comp)", subFxKnobs);
+        m.addSubMenu ("Macros & Tonic Drone", subMacros);
+        m.addSubMenu ("Layers & Nord Scenes", subLayers);
+        m.addSubMenu ("FX Power Switches (ON/OFF)", subFxOn);
         m.addSeparator();
         m.addItem (900, "MIDI Learn Physical CC for '" + resolveDisplayLabel (c) + "'...");
 
@@ -357,7 +391,6 @@ private:
                 return;
             }
             const int ti = res - 1;
-            const int numT = static_cast<int> (sizeof (kTargets) / sizeof (kTargets[0]));
             if (ti >= 0 && ti < numT)
             {
                 StageMidiMapper::instance().setMapping (ccNum, kTargets[ti].target, kTargets[ti].label);
@@ -385,12 +418,12 @@ private:
             auto mainGrid = inner.withTrimmedRight (126.0f);
             const float colW = mainGrid.getWidth() / 8.0f;
 
-            // 3 Rows of 8 Endless Encoders (24 total!)
+            // 3 Rows of 8 Endless Encoders (24 total: Row 1 = 8 Macros, Row 2 & 3 = ALL 12 Direct FX Knobs + Drone!)
             static const char* kRow1Names[8] = { "BRIGHT", "SWELL", "WARMTH", "DRIVE", "MOD", "DELAY", "REVERB", "DRONE" };
             static const char* kRow2Names[8] = { "MOD RT", "MOD DP", "AMP DRV", "EQ LOW", "EQ MID", "EQ HI", "DLY MIX", "DRN FLT" };
-            static const char* kRow3Names[8] = { "REV DCY", "REV MIX", "COMP", "DLY FB", "TONE", "DRN VOL", "L1 PAN", "L2 PAN" };
-            static const char* kRow2Tgts[8]  = { "macro:4", "macro:4", "macro:3", "macro:2", "macro:0", "macro:0", "macro:5", "droneFilter" };
-            static const char* kRow3Tgts[8]  = { "macro:6", "macro:6", "macro:3", "macro:5", "macro:2", "droneVol", "macro:0", "macro:1" };
+            static const char* kRow3Names[8] = { "REV DCY", "REV MIX", "COMP", "DLY FB", "TONE", "DRN VOL", "SWELL", "BRIGHT" };
+            static const char* kRow2Tgts[8]  = { "fxval:0", "fxval:1", "fxval:2", "fxval:4", "fxval:5", "fxval:6", "fxval:8", "droneFilter" };
+            static const char* kRow3Tgts[8]  = { "fxval:9", "fxval:10", "fxval:11", "fxval:7", "fxval:3", "droneVol", "macro:1", "macro:0" };
             static const juce::uint32 kRowCols[3] = { 0xffcfac77, 0xff46b5d8, 0xff9b66e0 };
 
             const float encRowH = 66.0f;
@@ -470,9 +503,9 @@ private:
                 { "MOD",    "DELAY",  "DRN FLT", "DRN VOL" }
             };
             static const char* kJunoTgts[3][4] = {
-                { "macro:0", "macro:2", "macro:1", "macro:6" },
-                { "macro:2", "macro:0", "macro:0", "macro:3" },
-                { "macro:4", "macro:5", "droneFilter", "droneVol" }
+                { "macro:0", "macro:2", "macro:1", "fxval:10" },
+                { "fxval:4", "fxval:5", "fxval:6", "fxval:2" },
+                { "fxval:1", "fxval:8", "droneFilter", "droneVol" }
             };
             static const char* kJunoHw[4] = { "KNOB 1", "KNOB 2", "KNOB 3", "KNOB 4" };
             for (int i = 0; i < 4; ++i)
@@ -518,6 +551,102 @@ private:
                                           "PAD " + juce::String (pi + 1), kPadTgts[pi], kPadNames[pi],
                                           juce::Colour (kPadCols[pi]) });
                 }
+            }
+        }
+        else if (activeTab == ControllerTab::KorgNanoKontrol2)
+        {
+            // Authentic Korg nanoKONTROL2 Slim Live Worship/Stage Mixer!
+            auto inner = chassis.reduced (18.0f, 16.0f);
+            inner.removeFromTop (44.0f);
+
+            // Left Transport & Scene Strip
+            auto leftCol = inner.removeFromLeft (158.0f);
+            inner.removeFromLeft (12.0f);
+            static const char* kTrNames[6] = { "SCENE A", "A + B", "SCENE B", "DRONE ON", "CLICK", "PLAY" };
+            static const char* kTrTgts[6]  = { "scene:0", "scene:2", "scene:1", "droneToggle", "click", "play" };
+            static const int   kTrCcs[6]   = { 58, 59, 60, 61, 46, 41 };
+            static const juce::uint32 kTrCols[6] = { 0xff46b5d8, 0xffcfac77, 0xffe05b4b, 0xff36c9b8, 0xff46c77c, 0xff60ae29 };
+            const float th = leftCol.getHeight() / 6.0f;
+            for (int t = 0; t < 6; ++t)
+                controls.push_back ({ ControlSpec::Shape::Button, leftCol.removeFromTop (th).reduced (4.0f, 5.0f),
+                                      kTrCcs[t], false, "TR " + juce::String (t + 1), kTrTgts[t], kTrNames[t], juce::Colour (kTrCols[t]) });
+
+            // 8 Channel Strips: Top 8 Knobs (CC 16..23 -> FX Knobs!) + 8 Faders (CC 0..7) + 2x8 S/M Buttons (CC 32..47)
+            const float cw = inner.getWidth() / 8.0f;
+            static const char* kNkKnobs[8]  = { "MOD DP", "DRIVE", "EQ LOW", "EQ HI", "DLY MIX", "REV DCY", "REV MIX", "DRN FLT" };
+            static const char* kNkKTgts[8]  = { "fxval:1", "fxval:2", "fxval:4", "fxval:6", "fxval:8", "fxval:9", "fxval:10", "droneFilter" };
+            static const char* kNkFaders[8] = { "L1 PIANO", "L2 PAD", "L3 LEAD", "L4 BASS", "MOD FX", "DELAY", "REVERB", "DRONE" };
+            static const char* kNkFTgts[8]  = { "lvol:0", "lvol:1", "lvol:2", "lvol:3", "fxval:1", "fxval:8", "fxval:10", "droneVol" };
+            static const juce::uint32 kNkCols[8] = { 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c, 0xff46b5d8, 0xff46c77c, 0xffb56ef5, 0xff36c9b8 };
+
+            auto knobRow = inner.removeFromTop (80.0f);
+            inner.removeFromTop (8.0f);
+            auto faderRow = inner.removeFromTop (juce::jmax (140.0f, inner.getHeight() - 88.0f));
+            inner.removeFromTop (8.0f);
+            auto btnRow1 = inner.removeFromTop (36.0f);
+            auto btnRow2 = inner.removeFromTop (36.0f);
+
+            for (int c = 0; c < 8; ++c)
+            {
+                controls.push_back ({ ControlSpec::Shape::Encoder, knobRow.removeFromLeft (cw).reduced (4.0f, 2.0f),
+                                      16 + c, false, "KNOB " + juce::String (c + 1), kNkKTgts[c], kNkKnobs[c], TabLogicTheme::kAmberTape });
+                controls.push_back ({ ControlSpec::Shape::Fader, faderRow.removeFromLeft (cw).reduced (6.0f, 2.0f),
+                                      c, false, "FADER " + juce::String (c + 1), kNkFTgts[c], kNkFaders[c], juce::Colour (kNkCols[c]) });
+                controls.push_back ({ ControlSpec::Shape::Button, btnRow1.removeFromLeft (cw).reduced (5.0f, 3.0f),
+                                      32 + c, false, "S " + juce::String (c + 1),
+                                      c < 4 ? ("layer:" + juce::String (c)) : ("fxon:" + juce::String (c - 4)),
+                                      c < 4 ? ("L" + juce::String (c + 1) + " ON") : ("FX" + juce::String (c - 3)),
+                                      juce::Colour (kNkCols[c]) });
+                controls.push_back ({ ControlSpec::Shape::Button, btnRow2.removeFromLeft (cw).reduced (5.0f, 3.0f),
+                                      48 + c, false, "M " + juce::String (c + 1),
+                                      c < 4 ? ("layer:" + juce::String (c)) : ("fxon:" + juce::String (c - 2)),
+                                      c < 4 ? ("L" + juce::String (c + 1) + " MUTE") : (c == 4 ? "EQ ON" : (c == 5 ? "DLY ON" : (c == 6 ? "REV ON" : "CMP ON"))),
+                                      TabLogicTheme::kAmberTape });
+            }
+        }
+        else if (activeTab == ControllerTab::ArturiaKeyLab)
+        {
+            // Authentic Arturia KeyLab Mk3 / Essential Stage Deck (9 Encoders + 9 Faders + 8 RGB Pads!)
+            auto inner = chassis.reduced (18.0f, 16.0f);
+            inner.removeFromTop (48.0f);
+
+            // Left: 8 RGB Performance Pads (2x4)
+            auto padArea = inner.removeFromLeft (inner.getWidth() * 0.30f);
+            inner.removeFromLeft (14.0f);
+            static const char* kKlPads[8] = { "SCENE A", "BOTH A+B", "SCENE B", "DRONE", "L1 ON/M", "L2 ON/M", "L3 ON/M", "L4 ON/M" };
+            static const char* kKlPTgt[8] = { "scene:0", "scene:2", "scene:1", "droneToggle", "layer:0", "layer:1", "layer:2", "layer:3" };
+            static const juce::uint32 kKlPCol[8] = { 0xff46b5d8, 0xffcfac77, 0xffe05b4b, 0xff36c9b8, 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c };
+            const float pw = padArea.getWidth() / 2.0f;
+            const float ph = padArea.getHeight() / 4.0f;
+            for (int r = 0; r < 4; ++r)
+            {
+                auto rr = padArea.removeFromTop (ph);
+                for (int c = 0; c < 2; ++c)
+                {
+                    const int pi = r * 2 + c;
+                    controls.push_back ({ ControlSpec::Shape::Button, rr.removeFromLeft (pw).reduced (5.0f, 6.0f),
+                                          20 + pi, false, "PAD " + juce::String (pi + 1), kKlPTgt[pi], kKlPads[pi], juce::Colour (kKlPCol[pi]) });
+                }
+            }
+
+            // Right: 9 Endless Encoders (top) + 9 Faders (bottom)!
+            const float cw = inner.getWidth() / 9.0f;
+            auto encRow = inner.removeFromTop (96.0f);
+            inner.removeFromTop (14.0f);
+            auto fadRow = inner;
+            static const char* kKlEnc[9]  = { "MOD RT", "MOD DP", "DRIVE", "EQ LOW", "EQ MID", "EQ HI", "DLY FB", "REV DCY", "DRN FLT" };
+            static const char* kKlETgt[9] = { "fxval:0", "fxval:1", "fxval:2", "fxval:4", "fxval:5", "fxval:6", "fxval:7", "fxval:9", "droneFilter" };
+            static const char* kKlFad[9]  = { "L1 PIANO", "L2 PAD", "L3 LEAD", "L4 BASS", "MOD", "DELAY", "REVERB", "COMP", "DRONE" };
+            static const char* kKlFTgt[9] = { "lvol:0", "lvol:1", "lvol:2", "lvol:3", "fxval:1", "fxval:8", "fxval:10", "fxval:11", "droneVol" };
+            static const int   kKlECc[9]  = { 74, 71, 76, 77, 93, 18, 19, 16, 17 };
+            static const int   kKlFCc[9]  = { 73, 75, 79, 72, 80, 81, 82, 83, 85 };
+            static const juce::uint32 kKlFCol[9] = { 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c, 0xff46b5d8, 0xff46c77c, 0xffb56ef5, 0xffe5c14b, 0xff36c9b8 };
+            for (int c = 0; c < 9; ++c)
+            {
+                controls.push_back ({ ControlSpec::Shape::Encoder, encRow.removeFromLeft (cw).reduced (3.0f, 4.0f),
+                                      kKlECc[c], false, "ENC " + juce::String (c + 1), kKlETgt[c], kKlEnc[c], TabLogicTheme::kAmberTape });
+                controls.push_back ({ ControlSpec::Shape::Fader, fadRow.removeFromLeft (cw).reduced (4.0f, 4.0f),
+                                      kKlFCc[c], false, "FADER " + juce::String (c + 1), kKlFTgt[c], kKlFad[c], juce::Colour (kKlFCol[c]) });
             }
         }
         else // Nektar Keys + Pedals
@@ -665,6 +794,58 @@ private:
         }
     }
 
+    void paintNanoKontrol2Chassis (juce::Graphics& g, juce::Rectangle<float> r)
+    {
+        juce::ColourGradient cg (juce::Colour (0xff1d2221), r.getX(), r.getY(),
+                                 juce::Colour (0xff101413), r.getX(), r.getBottom(), false);
+        g.setGradientFill (cg);
+        g.fillRoundedRectangle (r, 12.0f);
+        g.setColour (juce::Colour (0xff46c77c).withAlpha (0.72f));
+        g.fillRect (r.getX() + 14.0f, r.getY() + 10.0f, r.getWidth() - 28.0f, 2.5f);
+        g.setColour (TabLogicTheme::kWalnutRail);
+        g.drawRoundedRectangle (r, 12.0f, 1.5f);
+
+        auto hdr = r.reduced (20.0f, 14.0f).removeFromTop (34.0f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::uiFont (14.5f, true));
+        g.drawText ("KORG  nanoKONTROL2   (8-CHANNEL STAGE MIXER)", hdr.removeFromLeft (420.0f).toNearestInt(), juce::Justification::centredLeft);
+        g.setColour (TabLogicTheme::kAmberTape);
+        g.setFont (TabLogicTheme::lcdFont (10.0f));
+        g.drawText (oledLine1 + "  |  " + oledLine2, hdr.toNearestInt(), juce::Justification::centredRight, true);
+    }
+
+    void paintArturiaKeyLabChassis (juce::Graphics& g, juce::Rectangle<float> r)
+    {
+        // Boutique Arturia brushed titanium-slate chassis with signature oiled walnut wood end-cheeks!
+        juce::ColourGradient cg (juce::Colour (0xff272b2d), r.getX(), r.getY(),
+                                 juce::Colour (0xff171a1c), r.getX(), r.getBottom(), false);
+        g.setGradientFill (cg);
+        g.fillRoundedRectangle (r, 12.0f);
+        // Oiled Walnut end-cheeks
+        g.setColour (TabLogicTheme::kWalnutRail);
+        g.fillRoundedRectangle (r.getX(), r.getY(), 11.0f, r.getHeight(), 6.0f);
+        g.fillRoundedRectangle (r.getRight() - 11.0f, r.getY(), 11.0f, r.getHeight(), 6.0f);
+        g.setColour (TabLogicTheme::kWalnutHighlight.withAlpha (0.65f));
+        g.drawRoundedRectangle (r, 12.0f, 1.4f);
+
+        auto hdr = r.reduced (22.0f, 14.0f).removeFromTop (36.0f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::uiFont (14.5f, true));
+        g.drawText ("ARTURIA  KEYLAB  Mk3 / ESSENTIAL", hdr.removeFromLeft (310.0f).toNearestInt(), juce::Justification::centredLeft);
+
+        auto oled = hdr.removeFromLeft (300.0f).reduced (0.0f, 1.0f);
+        g.setColour (juce::Colour (0xff0b0e12));
+        g.fillRoundedRectangle (oled, 5.0f);
+        g.setColour (juce::Colour (0xff9b66e0).withAlpha (0.80f));
+        g.drawRoundedRectangle (oled, 5.0f, 1.1f);
+        g.setColour (TabLogicTheme::kLcdText);
+        g.setFont (TabLogicTheme::lcdFont (10.2f));
+        g.drawText (oledLine1, oled.removeFromTop (17.0f).reduced (8.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        g.setColour (juce::Colour (0xffb99cf5));
+        g.setFont (TabLogicTheme::lcdFont (9.0f));
+        g.drawText (oledLine2, oled.reduced (8.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, true);
+    }
+
     void paintNektarChassis (juce::Graphics& g, juce::Rectangle<float> r)
     {
         g.setColour (juce::Colour (0xff1c2120));
@@ -773,9 +954,11 @@ private:
 
     ControllerTab activeTab = ControllerTab::LaunchControlXL3;
     int junoKnobBank = 0; // 0=Patch, 1=EQ/FX, 2=Assign 1-4
-    juce::TextButton tabXl3Btn    { "Novation Launch Control XL 3" };
+    juce::TextButton tabXl3Btn    { "Launch Control XL 3" };
     juce::TextButton tabJunoBtn   { "Roland JUNO-DS88" };
     juce::TextButton tabNektarBtn { "Nektar Keys" };
+    juce::TextButton tabNanoBtn   { "Korg nanoKONTROL2" };
+    juce::TextButton tabKeylabBtn { "Arturia KeyLab" };
     juce::TextButton componentsBtn  { "Novation Components..." };
     juce::TextButton junoBankBtn    { "Knob Bank: PATCH" };
     juce::TextButton applyPresetBtn { "Apply XL 3 Stage Map" };

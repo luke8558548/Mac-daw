@@ -694,8 +694,10 @@ public:
         controllerBox.onChange = [this] { applySelectedControllerProfile (true); };
         addAndMakeVisible (controllerBox);
 
-        hwViewBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff244752));
-        hwViewBtn.setTooltip ("Open Visual Hardware Controller Replica Window (Novation Launch Control XL 3, Roland JUNO-DS88, Nektar)");
+        hwViewBtn.setClickingTogglesState (true);
+        hwViewBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        hwViewBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
+        hwViewBtn.setTooltip ("Click to open or close Interactive Hardware Controller Replica (XL 3, JUNO-DS88, Nektar, nanoKONTROL2, KeyLab)");
         hwViewBtn.onClick = [this] { openHardwareControllerWindow(); };
         addAndMakeVisible (hwViewBtn);
 
@@ -994,7 +996,7 @@ public:
         addAndMakeVisible (droneMoreBtn);
 
         droneToggleBtn.setTooltip ("Smoothly fade the Tonic Drone ON or OFF using your configured Fade-In / Fade-Out times");
-        hwViewBtn.setTooltip ("Open Interactive Hardware Controller Replica Window (Launch Control XL 3, Roland JUNO-DS88, Nektar)");
+        hwViewBtn.setTooltip ("Click to open or close Interactive Hardware Controller Replica (XL 3, JUNO-DS88, Nektar, nanoKONTROL2, KeyLab)");
         ctrlInfoBtn.setTooltip ("Ableton-Style MIDI Map Mode (Cmd+M): Click any control on stage then twist a hardware knob/fader to map");
         tapTempoBtn.setTooltip ("Tap Tempo: click repeatedly in time to set song BPM");
         panicBtn.setTooltip ("All Notes Off + Stop Drone immediately");
@@ -1970,6 +1972,28 @@ private:
             static const char* kFxLbls[6] = { "Mod FX", "Drive FX", "EQ FX", "Delay FX", "Reverb FX", "Comp FX" };
             for (int m = 0; m < 6; ++m)
                 addComp (owner.fxOnBtns[static_cast<size_t> (m)], "fxon:" + juce::String (m), juce::String (kFxLbls[m]) + " ON/OFF");
+
+            // All 12 Nord / External FX Knobs — click any FX knob in MIDI Map mode to bind to a hardware knob/slider!
+            NordRotaryKnob* fxKnobs[12] = {
+                owner.fxModRateK.get(), owner.fxModDepthK.get(),
+                owner.fxDriveAmtK.get(), owner.fxToneTiltK.get(),
+                owner.fxEqLowK.get(), owner.fxEqMidK.get(), owner.fxEqHighK.get(),
+                owner.fxDelayFdbkK.get(), owner.fxDelayMixK.get(),
+                owner.fxRevDecayK.get(), owner.fxRevMixK.get(),
+                owner.fxCompAmtK.get()
+            };
+            static const char* kFxKnobLbls[12] = {
+                "FX: Mod Rate", "FX: Mod Depth",
+                "FX: Amp Drive", "FX: Amp Tone",
+                "FX: EQ Low", "FX: EQ Mid", "FX: EQ High",
+                "FX: Delay Fdbk", "FX: Delay Mix",
+                "FX: Reverb Decay", "FX: Reverb Mix",
+                "FX: Comp Amount"
+            };
+            for (int k = 0; k < 12; ++k)
+                if (fxKnobs[k] != nullptr)
+                    addComp (*fxKnobs[k], "fxval:" + juce::String (k), kFxKnobLbls[k]);
+
             addComp (owner.sceneABtn, "scene:0", "Scene A");
             addComp (owner.sceneBothBtn, "scene:2", "BOTH A + B");
             addComp (owner.sceneBBtn, "scene:1", "Scene B");
@@ -2373,6 +2397,14 @@ private:
 
     void openHardwareControllerWindow()
     {
+        // Clicking Rig View while open cleanly closes/hides it!
+        if (hwControllerWindow != nullptr && hwControllerWindow->isVisible())
+        {
+            hwControllerWindow->setVisible (false);
+            hwViewBtn.setToggleState (false, juce::dontSendNotification);
+            return;
+        }
+
         const int sel = controllerBox.getSelectedId();
         const auto tab = (sel == 4) ? LiveHardwareControllerMapView::ControllerTab::RolandJunoDS88
                        : (sel == 1) ? LiveHardwareControllerMapView::ControllerTab::NektarKeys
@@ -2383,18 +2415,24 @@ private:
             hwControllerView->setActiveTab (tab);
             hwControllerWindow->setVisible (true);
             hwControllerWindow->toFront (true);
+            hwViewBtn.setToggleState (true, juce::dontSendNotification);
             return;
         }
 
         struct HwMapWin : public juce::DocumentWindow
         {
+            std::function<void ()> onClosed;
             HwMapWin() : juce::DocumentWindow ("Prosody Stage - Hardware Controller Visual Map",
                                                TabLogicTheme::kForestBg, juce::DocumentWindow::allButtons)
             {
                 setUsingNativeTitleBar (true);
                 setResizable (true, true);
             }
-            void closeButtonPressed() override { setVisible (false); }
+            void closeButtonPressed() override
+            {
+                setVisible (false);
+                if (onClosed) onClosed();
+            }
         };
 
         auto* view = new LiveHardwareControllerMapView (tab);
@@ -2407,10 +2445,13 @@ private:
         view->onMappingsChanged = [this] { repaint(); };
         hwControllerView = view;
 
-        hwControllerWindow = std::make_unique<HwMapWin>();
+        auto win = std::make_unique<HwMapWin>();
+        win->onClosed = [this] { hwViewBtn.setToggleState (false, juce::dontSendNotification); };
+        hwControllerWindow = std::move (win);
         hwControllerWindow->setContentOwned (view, true);
-        hwControllerWindow->centreWithSize (1040, 620);
+        hwControllerWindow->centreWithSize (1060, 630);
         hwControllerWindow->setVisible (true);
+        hwViewBtn.setToggleState (true, juce::dontSendNotification);
     }
 
     void applyMappedMidiTarget (const StageMidiMapping& m, float norm)
@@ -2435,8 +2476,28 @@ private:
             keysLayers[static_cast<size_t> (idx)].enableBtn.triggerClick();
         else if (cmd == "fxon" && idx >= 0 && idx < 6 && norm >= 0.5f)
             fxOnBtns[static_cast<size_t> (idx)].triggerClick();
+        else if (cmd == "fxval" && idx >= 0 && idx < 12)
+        {
+            NordRotaryKnob* fxKnobs[12] = {
+                fxModRateK.get(), fxModDepthK.get(),
+                fxDriveAmtK.get(), fxToneTiltK.get(),
+                fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(),
+                fxDelayFdbkK.get(), fxDelayMixK.get(),
+                fxRevDecayK.get(), fxRevMixK.get(),
+                fxCompAmtK.get()
+            };
+            if (fxKnobs[idx] != nullptr)
+            {
+                fxKnobs[idx]->setValue (norm, true);
+                fxKnobs[idx]->pulseActivity();
+            }
+        }
         else if (cmd == "scene" && norm >= 0.5f)
             recallSceneMode (idx);
+        else if (cmd == "click" && norm >= 0.5f)
+            clickBtn.triggerClick();
+        else if (cmd == "play" && norm >= 0.5f)
+            togglePlay();
         else if (cmd == "droneToggle" && norm >= 0.5f)
             droneToggleBtn.triggerClick();
         else if (cmd == "droneFilter" && droneFilterKnob != nullptr)

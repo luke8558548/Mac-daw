@@ -378,8 +378,15 @@ public:
             { "macro:6", "Macro: REVERB" },  { "macro:7", "Macro: DRONE" },
             { "fxon:0",  "FX: Mod ON/OFF" }, { "fxon:1",  "FX: Drive ON/OFF" },
             { "fxon:3",  "FX: Delay ON/OFF"},{ "fxon:4",  "FX: Reverb ON/OFF" },
+            { "fxval:0", "FX: Mod Rate" },   { "fxval:1", "FX: Mod Depth" },
+            { "fxval:2", "FX: Amp Drive" },  { "fxval:3", "FX: Amp Tone" },
+            { "fxval:4", "FX: EQ Low" },     { "fxval:5", "FX: EQ Mid" },
+            { "fxval:6", "FX: EQ High" },    { "fxval:7", "FX: Delay Fdbk" },
+            { "fxval:8", "FX: Delay Mix" },  { "fxval:9", "FX: Reverb Decay" },
+            { "fxval:10","FX: Reverb Mix" }, { "fxval:11","FX: Comp Amt" },
             { "scene:0", "Scene A" },        { "scene:2", "BOTH A + B" },
-            { "scene:1", "Scene B" },        { "droneToggle", "Drone ON/OFF" }
+            { "scene:1", "Scene B" },        { "droneToggle", "Drone ON/OFF" },
+            { "droneFilter", "Drone Filter"},{ "droneVol", "Drone Vol" }
         };
 
         for (const auto& td : kTargets)
@@ -400,7 +407,7 @@ public:
         }
 
         rebuildRows();
-        setSize (620, 520);
+        setSize (720, 640);
         startTimerHz (15);
     }
 
@@ -465,8 +472,8 @@ public:
         a.removeFromTop (24); // section title space
         const int cols = 4;
         const int rows = (learnBtns.size() + cols - 1) / cols;
-        const int bh = 28;
-        const int gap = 5;
+        const int bh = 23;
+        const int gap = 4;
         const int bw = (a.getWidth() - (cols - 1) * gap) / cols;
         for (int r = 0; r < rows; ++r)
         {
