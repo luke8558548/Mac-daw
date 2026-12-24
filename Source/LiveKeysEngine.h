@@ -44,12 +44,12 @@ public:
     {
         formatManager.registerBasicFormats();
         scanAvailableDrones();
-        // Default to Luke's real MultiTracks PADS 1 if present, else Warm Analog synth
+        // Default to Luke's real MultiTracks PADS_1_Key_of_D if present, else Warm Analog synth
         int defaultIdx = 0;
         for (int i = 0; i < static_cast<int> (options.size()); ++i)
         {
-            if (options[static_cast<size_t> (i)].displayName.containsIgnoreCase ("Pads 1")
-                || options[static_cast<size_t> (i)].displayName.containsIgnoreCase ("Ambient"))
+            const auto fn = options[static_cast<size_t> (i)].singleFile.getFileName();
+            if (fn.startsWithIgnoreCase ("PADS_1_"))
             {
                 defaultIdx = i;
                 break;
@@ -154,6 +154,16 @@ public:
 
     void setFadeSeconds (float sec)    { fadeSeconds.store (juce::jlimit (0.4f, 12.0f, sec), std::memory_order_relaxed); }
     float getFadeSeconds() const noexcept { return fadeSeconds.load (std::memory_order_relaxed); }
+
+    juce::String getDebugInfo() const
+    {
+        return "opt=" + getOptionName (selectedOptionIdx)
+             + " isSamp=" + juce::String (activeDeck.isSample ? 1 : 0)
+             + " loopLen=" + juce::String (activeDeck.sampleBuf != nullptr ? activeDeck.sampleBuf->loopLength : 0)
+             + " dGain=" + juce::String (activeDeck.gain, 2)
+             + " mEnv=" + juce::String (masterEnv, 2)
+             + " lp2L=" + juce::String (lp2L, 4);
+    }
 
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override
     {
@@ -430,24 +440,31 @@ private:
         if (reader == nullptr || reader->lengthInSamples < 4096)
             return nullptr;
 
-        // Cap at 90 seconds per pad (~16 MB stereo float) so loading is instant & RAM stays lean
+        // Decode sequentially from sample 0 (CoreAudio MP3 seek with ID3 tags can drop frames if jumping cold!)
+        // Read up to 60s so we easily clear any slow intro fade-in and capture a rich 40s seamless loop!
         const int maxSamples = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples,
-                                                                          static_cast<juce::int64> (reader->sampleRate * 90.0)));
+                                                                          static_cast<juce::int64> (reader->sampleRate * 60.0)));
         auto pad = std::make_shared<LoadedPadBuffer>();
         pad->sourceSampleRate = reader->sampleRate;
         pad->audio.setSize (juce::jlimit (1, 2, static_cast<int> (reader->numChannels)), maxSamples);
         reader->read (&pad->audio, 0, maxSamples, 0, true, true);
 
-        // Trim leading/trailing silence (< -50 dB) and build a silky 4-second equal-power crossfade loop!
+        // If the decoded buffer is completely silent (corrupt or unreadable), fall back cleanly
+        if (pad->audio.getMagnitude (0, maxSamples) < 0.0005f)
+            return nullptr;
+
+        // Skip any quiet intro fade-in (jump straight into the lush full-bloom heart of the pad!)
+        const float fullPeak = pad->audio.getMagnitude (0, maxSamples);
+        const float thresh = fullPeak * 0.22f;
         int startIdx = 0;
         const float* r0 = pad->audio.getReadPointer (0);
-        const int maxLeadSkip = juce::jmin (maxSamples / 4, static_cast<int> (reader->sampleRate * 4.0));
-        while (startIdx < maxLeadSkip && std::abs (r0[startIdx]) < 0.003f)
+        const int maxLeadSkip = juce::jmin (maxSamples / 3, static_cast<int> (reader->sampleRate * 16.0));
+        while (startIdx < maxLeadSkip && std::abs (r0[startIdx]) < thresh)
             ++startIdx;
 
         int endIdx = maxSamples - 1;
-        const int minEnd = juce::jmin (maxSamples - 1, startIdx + static_cast<int> (reader->sampleRate * 8.0));
-        while (endIdx > minEnd && std::abs (r0[endIdx]) < 0.003f)
+        const int minEnd = juce::jmin (maxSamples - 1, startIdx + static_cast<int> (reader->sampleRate * 10.0));
+        while (endIdx > minEnd && std::abs (r0[endIdx]) < thresh * 0.25f)
             --endIdx;
 
         const int activeLen = endIdx - startIdx;
@@ -796,8 +813,33 @@ public:
             }
             else if (m.isController())
             {
-                LiveHardwareCcBus::instance().pushIncomingCc (m.getControllerNumber(), m.getControllerValue());
-                if (m.getControllerNumber() == 11 || m.getControllerNumber() == 7)
+                const int ccNum = m.getControllerNumber();
+                const int ccVal = m.getControllerValue();
+                LiveHardwareCcBus::instance().pushIncomingCc (ccNum, ccVal);
+
+                if (ccNum == 64)
+                {
+                    // Seamless Sustain Pedal Patch Hold (Sunday Keys / Nord Stage 4):
+                    // When muted, block NEW sustain-down presses, but ALWAYS pass sustain-up (CC64 < 64)
+                    // so sustained notes from the previous patch decay naturally with zero stuck notes!
+                    if (ccVal >= 64)
+                    {
+                        if (! muted)
+                        {
+                            sustainDown = true;
+                            out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                        }
+                    }
+                    else
+                    {
+                        if (sustainDown || ! muted)
+                        {
+                            sustainDown = false;
+                            out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                        }
+                    }
+                }
+                else if (ccNum == 11 || ccNum == 7)
                 {
                     if (exprOn)
                         out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
@@ -822,6 +864,7 @@ public:
 private:
     std::array<int, 128> activeNoteShifts = [] { std::array<int, 128> a; a.fill (-1); return a; }();
     int lastSentSwellCc = 127;
+    bool sustainDown = false;
 };
 
 inline const char* LiveKeysLayerFilterPlugin::xmlTypeName = "TabLogicLiveKeysLayer";

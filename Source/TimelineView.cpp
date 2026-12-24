@@ -5,6 +5,7 @@
 #include "AudioTakesAndFades.h"
 #include "FlexWarpEngine.h"
 #include "TrackFreezeEngine.h"
+#include "TrackVersions.h"
 #include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
 
@@ -2313,7 +2314,22 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kCreamText);
         g.setFont (TabLogicTheme::uiFont (12.0f, true));
         g.drawText (juce::String (i + 1) + "  " + track->getName(), 30, static_cast<int> (y) + 5,
-                    132, 18, juce::Justification::centredLeft, true);
+                    96, 18, juce::Justification::centredLeft, true);
+
+        // Cubase 14 / Pro Tools Track Versions pill (v1, v2...) right beside the Track Name!
+        {
+            const int vCount = TabLogicTrackVersions::getVersionCount (*track);
+            const int vIdx   = TabLogicTrackVersions::getActiveVersionIndex (*track);
+            const auto vName = TabLogicTrackVersions::getVersionName (*track, vIdx);
+            juce::Rectangle<float> vr (128.0f, y + 6.0f, 30.0f, 15.0f);
+            g.setColour (vCount > 1 ? TabLogicTheme::kAmberTape.darker (0.38f) : TabLogicTheme::kPanelDark.withAlpha (0.80f));
+            g.fillRoundedRectangle (vr, 3.5f);
+            g.setColour (vCount > 1 ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
+            g.drawRoundedRectangle (vr, 3.5f, 0.8f);
+            g.setColour (vCount > 1 ? TabLogicTheme::kLcdText : TabLogicTheme::kMutedCream.withAlpha (0.78f));
+            g.setFont (TabLogicTheme::lcdFont (8.2f));
+            g.drawText (vName, vr.toNearestInt(), juce::Justification::centred);
+        }
 
         juce::String instLabel = isAudioTrack ? "Audio Track" : "Software Inst";
         for (auto* p : track->pluginList)
@@ -3480,6 +3496,55 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             if (e.mods.isPopupMenu())
             {
                 showTrackHeaderContextMenu (ti);
+                return;
+            }
+
+            // Track Version pill click (Cubase 14 / Pro Tools Playlists: v1 / v2 / Duplicate / New Empty)
+            if (localY >= 4.0f && localY <= 22.0f && e.position.x >= 126.0f && e.position.x <= 160.0f)
+            {
+                juce::PopupMenu m;
+                const int vCount = TabLogicTrackVersions::getVersionCount (*track);
+                const int vCur   = TabLogicTrackVersions::getActiveVersionIndex (*track);
+                m.addSectionHeader (track->getName() + "  TRACK VERSIONS");
+                for (int vi = 0; vi < vCount; ++vi)
+                    m.addItem (100 + vi, TabLogicTrackVersions::getVersionName (*track, vi)
+                                         + (vi == vCur ? "  (Active)" : ""), true, vi == vCur);
+                m.addSeparator();
+                m.addItem (1, "New Empty Version (v" + juce::String (vCount + 1) + ")");
+                m.addItem (2, "Duplicate Current Version (v" + juce::String (vCount + 1) + ")");
+                if (vCount > 1)
+                {
+                    m.addSeparator();
+                    m.addItem (3, "Delete Active Version");
+                }
+                juce::Component::SafePointer<TimelineView> safeThis (this);
+                m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, track] (int res)
+                {
+                    if (safeThis == nullptr || res <= 0) return;
+                    if (res >= 100)
+                    {
+                        const int target = res - 100;
+                        TabLogicTrackVersions::switchToVersion (*track, target);
+                        if (safeThis->onStatusMessage)
+                            safeThis->onStatusMessage ("Switched '" + track->getName() + "' to "
+                                                       + TabLogicTrackVersions::getVersionName (*track, target));
+                    }
+                    else if (res == 1 || res == 2)
+                    {
+                        const int ni = TabLogicTrackVersions::createNewVersion (*track, res == 2);
+                        if (safeThis->onStatusMessage)
+                            safeThis->onStatusMessage ("Created " + TabLogicTrackVersions::getVersionName (*track, ni)
+                                                       + " on '" + track->getName() + "'");
+                    }
+                    else if (res == 3)
+                    {
+                        TabLogicTrackVersions::deleteActiveVersion (*track);
+                        if (safeThis->onStatusMessage)
+                            safeThis->onStatusMessage ("Deleted version on '" + track->getName() + "'");
+                    }
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                });
                 return;
             }
 

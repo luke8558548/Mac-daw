@@ -183,6 +183,17 @@ public:
         saveToDisk();
     }
 
+    void setMapping (int ccNum, const juce::String& targetId, const juce::String& label)
+    {
+        {
+            std::lock_guard<std::mutex> lk (mtx);
+            mappings.erase (std::remove_if (mappings.begin(), mappings.end(),
+                [ccNum] (const StageMidiMapping& m) { return m.ccNumber == ccNum; }), mappings.end());
+            mappings.push_back ({ ccNum, 0, targetId, label, 0.0f, 1.0f });
+        }
+        saveToDisk();
+    }
+
     /** Loads curated controller preset: 0=Nektar Keys, 1=Novation Launch Control XL3, 2=Roland Weighted */
     void loadFactoryPreset (int profileIdx)
     {

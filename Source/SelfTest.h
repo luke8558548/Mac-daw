@@ -15,6 +15,10 @@
 #include "AudioTakesAndFades.h"
 #include "FlexWarpEngine.h"
 #include "LogicProjectImporter.h"
+#include "TrackFreezeEngine.h"
+#include "TrackVersions.h"
+#include "ProsodyModulatorPlugin.h"
+#include "LiveKeysEngine.h"
 #include "MainComponent.h"
 
 #include <cmath>
@@ -1196,6 +1200,145 @@ namespace TabLogicSelfTest
         }
 
         testLogicLayoutShell (r);
+
+        // Prosody Studio + Stage Research Upgrades Deep Runtime Verification!
+        {
+            std::cout << "\n[4] Prosody Freeze, Track Versions, Modulator, Live Chords & MultiTracks Drone" << std::endl;
+
+            // 4A. Live Chord Recognition
+            auto& trk = LiveMidiActivityTracker::instance();
+            trk.clearAll();
+            trk.noteOn (60); trk.noteOn (64); trk.noteOn (67);
+            const auto chC = trk.detectHeldChordName();
+            trk.clearAll();
+            trk.noteOn (55); trk.noteOn (59); trk.noteOn (62); trk.noteOn (69);
+            const auto chGadd9 = trk.detectHeldChordName();
+            trk.clearAll();
+            trk.noteOn (54); trk.noteOn (57); trk.noteOn (62);
+            const auto chDFs = trk.detectHeldChordName();
+            trk.clearAll();
+            trk.noteOn (52); trk.noteOn (55); trk.noteOn (59); trk.noteOn (62);
+            const auto chEm7 = trk.detectHeldChordName();
+            trk.clearAll();
+            r.check (chC == "C" && chGadd9 == "Gadd9" && chDFs == "D/F#" && chEm7 == "Em7",
+                     "Stage Live Chord Recognition (C, Gadd9, D/F#, Em7)",
+                     chC + " | " + chGadd9 + " | " + chDFs + " | " + chEm7);
+
+            // 4B. Dual-Deck Crossfade Drone Engine with Luke's real PADS-Free-Samples + Smooth Fade-In/Out
+            {
+                LiveAmbientDroneEngine drone;
+                const int nOpts = drone.getNumOptions();
+                drone.audioDeviceAboutToStart (nullptr);
+                drone.setFadeSeconds (0.5f);
+                drone.setLevel (0.85f);
+                drone.setWarmth (0.85f);
+                drone.setKeyIndex (7); // G
+                drone.setEnabled (true);
+
+                juce::AudioBuffer<float> buf (2, 512);
+                juce::AudioIODeviceCallbackContext ctx {};
+
+                // Render ~0.6s of fade-in audio
+                float earlyPeak = 0.0f, latePeak = 0.0f;
+                for (int blk = 0; blk < 60; ++blk)
+                {
+                    buf.clear();
+                    float* chs[2] = { buf.getWritePointer (0), buf.getWritePointer (1) };
+                    drone.audioDeviceIOCallbackWithContext (nullptr, 0, chs, 2, 512, ctx);
+                    const float p = buf.getMagnitude (0, 512);
+                    if (blk == 1)  earlyPeak = p;
+                    if (blk == 55) latePeak = p;
+                }
+                // Now fade OFF cleanly over ~0.6s
+                drone.setEnabled (false);
+                float tailPeak = 1.0f;
+                for (int blk = 0; blk < 65; ++blk)
+                {
+                    buf.clear();
+                    float* chs[2] = { buf.getWritePointer (0), buf.getWritePointer (1) };
+                    drone.audioDeviceIOCallbackWithContext (nullptr, 0, chs, 2, 512, ctx);
+                    tailPeak = buf.getMagnitude (0, 512);
+                }
+                const bool droneOk = (nOpts >= 4) && (latePeak > 0.01f) && (latePeak > earlyPeak * 2.0f) && (tailPeak < 0.002f);
+                r.check (droneOk,
+                         "Stage Drone Engine (PADS-Free-Samples + Smooth Fade-In/Out + Filter/Vol)",
+                         "options=" + juce::String (nOpts) + ", early=" + juce::String (earlyPeak, 4)
+                         + ", late=" + juce::String (latePeak, 4) + ", afterFadeOut=" + juce::String (tailPeak, 5)
+                         + " [" + drone.getDebugInfo() + "]");
+            }
+
+            // 4C. Track Versions, Pre-Fader Track Freeze & Drop-In Modulator DSP
+            {
+                te::Engine eng2 { "ProsodyUpgradesTest", std::make_unique<TabLogicUIBehaviour>(), nullptr };
+                eng2.getPluginManager().createBuiltInType<ProsodyModulatorPlugin>();
+                auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("ProsodySelfTest_" + juce::String (juce::Time::currentTimeMillis()));
+                tmpDir.createDirectory();
+                auto edit2 = te::createEmptyEdit (eng2, tmpDir.getChildFile ("test.tracktionedit"));
+                SampleProject::populate (*edit2);
+
+                auto tracks = TrackSendsState::getMusicalTracks (*edit2);
+                auto* t0 = tracks.isEmpty() ? nullptr : tracks[0];
+                if (t0 != nullptr)
+                {
+                    const int origClips = t0->getClips().size();
+                    const int v2 = TabLogicTrackVersions::createNewVersion (*t0, false);
+                    const int v2Clips = t0->getClips().size();
+                    TabLogicTrackVersions::switchToVersion (*t0, 0);
+                    const int backClips = t0->getClips().size();
+                    r.check (v2 == 1 && v2Clips == 0 && backClips == origClips && TabLogicTrackVersions::getVersionCount (*t0) == 2,
+                             "Studio Track Versions (v1 -> blank v2 -> restore v1 clips intact)",
+                             "orig=" + juce::String (origClips) + ", v2=" + juce::String (v2Clips) + ", back=" + juce::String (backClips));
+
+                    // Pre-Fader Track Freeze + Unfreeze round-trip!
+                    if (auto* vp = t0->getVolumePlugin()) { vp->setVolumeDb (-6.0f); vp->setPan (-0.4f); }
+                    juce::String fmsg, umsg;
+                    const bool froze = TabLogicTrackFreeze::freezeTrack (*edit2, *t0, &fmsg);
+                    const bool isFrz = TabLogicTrackFreeze::isTrackFrozen (*t0);
+                    const bool faderIntact = (t0->getVolumePlugin() != nullptr
+                                              && std::abs (t0->getVolumePlugin()->getVolumeDb() - (-6.0f)) < 0.05f
+                                              && std::abs (t0->getVolumePlugin()->getPan() - (-0.4f)) < 0.02f);
+                    const bool unfroze = TabLogicTrackFreeze::unfreezeTrack (*edit2, *t0, &umsg);
+                    r.check (froze && isFrz && faderIntact && unfroze && ! TabLogicTrackFreeze::isTrackFrozen (*t0),
+                             "Studio Pre-Fader Track Freeze & Unfreeze round-trip (fader/pan preserved)",
+                             fmsg);
+
+                    // Drop-In Modulator DSP (1/4 Sidechain Ducking)
+                    auto modP = edit2->getPluginCache().createNewPlugin (ProsodyModulatorPlugin::xmlTypeName, {});
+                    auto* mod = dynamic_cast<ProsodyModulatorPlugin*> (modP.get());
+                    bool modOk = false;
+                    float downbeatLvl = 1.0f, endBeatLvl = 0.0f;
+                    if (mod != nullptr)
+                    {
+                        mod->initialise ({ te::TimePosition::fromSeconds (0.0), 48000.0, 512 });
+                        mod->mode = 0;
+                        mod->depth = 0.80f;
+                        juce::AudioBuffer<float> ab (2, 512);
+                        for (int ch = 0; ch < 2; ++ch)
+                            juce::FloatVectorOperations::fill (ab.getWritePointer (ch), 1.0f, 512);
+                        te::PluginRenderContext rc { &ab, juce::AudioChannelSet::stereo(), 0, 512, nullptr, 0.0,
+                                                     { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (512.0 / 48000.0) },
+                                                     true, false, false, false };
+                        mod->applyToBuffer (rc);
+                        downbeatLvl = ab.getSample (0, 0);
+
+                        for (int ch = 0; ch < 2; ++ch)
+                            juce::FloatVectorOperations::fill (ab.getWritePointer (ch), 1.0f, 512);
+                        te::PluginRenderContext rc2 { &ab, juce::AudioChannelSet::stereo(), 0, 512, nullptr, 0.0,
+                                                      { te::TimePosition::fromSeconds (0.45), te::TimePosition::fromSeconds (0.45 + 512.0 / 48000.0) },
+                                                      true, false, false, false };
+                        mod->applyToBuffer (rc2);
+                        endBeatLvl = ab.getSample (0, 0);
+                        modOk = (downbeatLvl < 0.25f && endBeatLvl > 0.85f);
+                    }
+                    r.check (modOk,
+                             "Studio Drop-In Modulator (1/4 Sidechain Pump DSP verified)",
+                             "downbeat=" + juce::String (downbeatLvl, 2) + ", lateBeat=" + juce::String (endBeatLvl, 2));
+                }
+                edit2.reset();
+                tmpDir.deleteRecursively();
+            }
+        }
 
         std::cout << "\n========================================" << std::endl;
         std::cout << "Summary: " << r.passed << " passed, " << r.failed << " failed." << std::endl;

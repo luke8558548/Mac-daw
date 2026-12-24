@@ -5,6 +5,7 @@
 #include "TabLogicLookAndFeel.h"
 #include "LiveControllerRouter.h"
 #include "LiveMidiMapper.h"
+#include "LiveControllerVisualWindow.h"
 #include "LiveBluetoothRemote.h"
 #include "LiveKeysEngine.h"
 #include "MixerView.h"
@@ -645,15 +646,20 @@ public:
         performModeBtn.onClick = [this] { showPerformMode = performModeBtn.getToggleState(); resized(); repaint(); };
         addAndMakeVisible (performModeBtn);
 
-        // Controller Profile Dropdown (Nektar / Novation Launch Control XL3 / Prosody Remote BT / Roland)
+        // Controller Profile Dropdown (Nektar / Novation Launch Control XL 3 / Prosody Remote BT / Roland JUNO-DS88)
         controllerBox.addItem ("Ctrl: Nektar Keys",        1);
-        controllerBox.addItem ("Ctrl: Launch Control XL3", 2);
+        controllerBox.addItem ("Ctrl: Launch Control XL 3",2);
         controllerBox.addItem ("Ctrl: Prosody Remote BT",  3);
-        controllerBox.addItem ("Ctrl: Roland Weighted",    4);
-        controllerBox.setSelectedId (1, juce::dontSendNotification);
+        controllerBox.addItem ("Ctrl: Roland JUNO-DS88",   4);
+        controllerBox.setSelectedId (2, juce::dontSendNotification);
         controllerBox.setTooltip ("Switch hardware / Bluetooth tablet controller profile");
         controllerBox.onChange = [this] { applySelectedControllerProfile (true); };
         addAndMakeVisible (controllerBox);
+
+        hwViewBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff244752));
+        hwViewBtn.setTooltip ("Open Visual Hardware Controller Replica Window (Novation Launch Control XL 3, Roland JUNO-DS88, Nektar)");
+        hwViewBtn.onClick = [this] { openHardwareControllerWindow(); };
+        addAndMakeVisible (hwViewBtn);
 
         // True Ableton-style Direct On-Stage MIDI Map Mode toggle (Cmd+M)!
         ctrlInfoBtn.setButtonText ("MIDI Map");
@@ -1154,11 +1160,13 @@ public:
         performModeBtn.setBounds (hdr.removeFromLeft (56));
         hdr.removeFromLeft (6);
 
-        // Controller Profile Switcher + Ableton MIDI Map toggle in Stage Header
-        controllerBox.setBounds (hdr.removeFromLeft (144));
+        // Controller Profile Switcher + Visual Hardware Replica Window + Ableton MIDI Map toggle
+        controllerBox.setBounds (hdr.removeFromLeft (138));
         hdr.removeFromLeft (4);
-        ctrlInfoBtn.setBounds (hdr.removeFromLeft (62));
-        hdr.removeFromLeft (8);
+        hwViewBtn.setBounds (hdr.removeFromLeft (60));
+        hdr.removeFromLeft (4);
+        ctrlInfoBtn.setBounds (hdr.removeFromLeft (60));
+        hdr.removeFromLeft (6);
 
         audioSetupBtn.setBounds (hdr.removeFromRight (56));
         hdr.removeFromRight (4);
@@ -2278,6 +2286,48 @@ private:
         midiMapWindow->setVisible (true);
     }
 
+    void openHardwareControllerWindow()
+    {
+        const int sel = controllerBox.getSelectedId();
+        const auto tab = (sel == 4) ? LiveHardwareControllerMapView::ControllerTab::RolandJunoDS88
+                       : (sel == 1) ? LiveHardwareControllerMapView::ControllerTab::NektarKeys
+                                    : LiveHardwareControllerMapView::ControllerTab::LaunchControlXL3;
+
+        if (hwControllerWindow != nullptr && hwControllerView != nullptr)
+        {
+            hwControllerView->setActiveTab (tab);
+            hwControllerWindow->setVisible (true);
+            hwControllerWindow->toFront (true);
+            return;
+        }
+
+        struct HwMapWin : public juce::DocumentWindow
+        {
+            HwMapWin() : juce::DocumentWindow ("Prosody Stage - Hardware Controller Visual Map",
+                                               TabLogicTheme::kForestBg, juce::DocumentWindow::allButtons)
+            {
+                setUsingNativeTitleBar (true);
+                setResizable (true, true);
+            }
+            void closeButtonPressed() override { setVisible (false); }
+        };
+
+        auto* view = new LiveHardwareControllerMapView (tab);
+        view->onVirtualControlMoved = [this] (const juce::String& targetId, float norm)
+        {
+            StageMidiMapping tmp;
+            tmp.targetId = targetId;
+            applyMappedMidiTarget (tmp, norm);
+        };
+        view->onMappingsChanged = [this] { repaint(); };
+        hwControllerView = view;
+
+        hwControllerWindow = std::make_unique<HwMapWin>();
+        hwControllerWindow->setContentOwned (view, true);
+        hwControllerWindow->centreWithSize (1040, 620);
+        hwControllerWindow->setVisible (true);
+    }
+
     void applyMappedMidiTarget (const StageMidiMapping& m, float norm)
     {
         auto parts = juce::StringArray::fromTokens (m.targetId, ":", "");
@@ -2315,7 +2365,10 @@ private:
             return juce::jlimit (0, juce::jmax (0, n - 1), fallback);
         };
         // 3 clean quick presets mapped to Luke's real PADS-Free-Samples pack (with graceful synth fallbacks)
-        droneQuickOptionIdx[0] = findMatch ({ "Pads 1", "Warm" }, 0);
+        droneQuickOptionIdx[0] = findMatch ({ "MT Pads 1", "Warm" }, 0);
+        for (int i = 0; i < n; ++i)
+            if (droneEngine.getOptionName (i).equalsIgnoreCase ("MT Pads 1"))
+                { droneQuickOptionIdx[0] = i; break; }
         droneQuickOptionIdx[1] = findMatch ({ "Pads 7", "Ambient", "WorshipKeys" }, juce::jmin (1, n - 1));
         droneQuickOptionIdx[2] = findMatch ({ "Pads 10", "Shimmer", "Pads 3" }, juce::jmin (2, n - 1));
     }
@@ -3995,8 +4048,17 @@ private:
     {
         // 1. Drain Ableton-style StageMidiMapper hardware MIDI Learn & CC mappings!
         StageMidiMapper::instance().drainEvents (
-            [this] (const StageMidiMapping& m, float norm) { applyMappedMidiTarget (m, norm); },
-            [this] (const StageMidiMapping&) { if (midiMapOverlay) midiMapOverlay->repaint(); repaint(); });
+            [this] (const StageMidiMapping& m, float norm)
+            {
+                applyMappedMidiTarget (m, norm);
+                if (hwControllerView != nullptr) hwControllerView->notifyLiveCc (m.ccNumber, norm);
+            },
+            [this] (const StageMidiMapping& m)
+            {
+                if (hwControllerView != nullptr) hwControllerView->notifyLiveCc (m.ccNumber, 1.0f);
+                if (midiMapOverlay) midiMapOverlay->repaint();
+                repaint();
+            });
         if (midiMapOverlay != nullptr && midiMapOverlay->isVisible())
             midiMapOverlay->repaint();
 
@@ -4089,7 +4151,10 @@ private:
     juce::TextButton liveMixerBtn    { "Mixer" };
     juce::TextButton performModeBtn  { "Perform" };
     juce::ComboBox   controllerBox;
+    juce::TextButton hwViewBtn       { "Rig View" };
     juce::TextButton ctrlInfoBtn     { "MIDI Map" };
+    std::unique_ptr<juce::DocumentWindow> hwControllerWindow;
+    juce::Component::SafePointer<LiveHardwareControllerMapView> hwControllerView;
     juce::TextButton clickBtn        { "CLICK" };
     juce::TextButton clickIemBtn     { "FOH 1-2" };
     juce::TextButton loopSectionBtn  { "Loop Sec" };

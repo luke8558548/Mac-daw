@@ -4,6 +4,8 @@
 #include "EqWindow.h"
 #include "AudioTakesAndFades.h"
 #include "TrackFreezeEngine.h"
+#include "TrackVersions.h"
+#include "ProsodyModulatorPlugin.h"
 
 #include <array>
 #include <cmath>
@@ -52,6 +54,12 @@ namespace
         kTrackPackTakes,
         kTrackFreezeToggle,
         kTrackCreateStack,
+        kTrackVersionNewEmpty,
+        kTrackVersionDuplicate,
+        kTrackModDuck,
+        kTrackModBreathe,
+        kTrackModPulse,
+        kTrackModRemove,
         kTrackOpenEq,
         kTrackOpenPluginGui,
         kTrackSavePreset,
@@ -151,6 +159,7 @@ MainComponent::MainComponent()
     TabLogicMidiFxPlugin::registerWithEngine (engine);
     TabLogicMidiControlPlugin::registerWithEngine (engine);
     engine.getPluginManager().createBuiltInType<TabLogicMetronomePlugin>();
+    engine.getPluginManager().createBuiltInType<ProsodyModulatorPlugin>();
 
     auto editFile = syncRootDir.getChildFile (currentSongName + ".lukedaw")
                         .getChildFile ("mac_project.tracktionedit");
@@ -778,6 +787,19 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackToggleSolo,    "Toggle Solo");
         m.addItem (kTrackFreezeToggle,  "Freeze / Unfreeze Track (Save CPU)");
         m.addItem (kTrackCreateStack,   "Create Track Stack (Route to Group Bus)");
+
+        juce::PopupMenu verSub;
+        verSub.addItem (kTrackVersionNewEmpty,  "New Empty Track Version (Blank Take)");
+        verSub.addItem (kTrackVersionDuplicate, "Duplicate Current Track Version");
+        m.addSubMenu ("Track Versions (Playlists)", verSub);
+
+        juce::PopupMenu modSub;
+        modSub.addItem (kTrackModDuck,    "1/4 Sidechain Pump (Ducking)");
+        modSub.addItem (kTrackModBreathe, "Slow Breathe LFO (2-Bar Swell)");
+        modSub.addItem (kTrackModPulse,   "1/8 Rhythmic Pulse");
+        modSub.addSeparator();
+        modSub.addItem (kTrackModRemove,  "Remove Modulator from Track");
+        m.addSubMenu ("Drop-In Modulator (Cubase / Bitwig)", modSub);
         m.addSeparator();
         m.addSectionHeader ("REGIONS & TAKES");
         m.addItem (kTrackLoopClip,      "Loop Selected Region   L");
@@ -1002,6 +1024,57 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
                 inspectorView->refreshFromEdit();
                 timelineView->repaint();
                 if (fmsg.isNotEmpty()) syncStatusLabel.setText (fmsg, juce::dontSendNotification);
+            }
+            break;
+        case kTrackVersionNewEmpty:
+        case kTrackVersionDuplicate:
+            if (curTrack != nullptr)
+            {
+                const int ni = TabLogicTrackVersions::createNewVersion (*curTrack, id == kTrackVersionDuplicate);
+                timelineView->repaint();
+                pianoRollView->repaint();
+                syncStatusLabel.setText ("Created Track Version " + TabLogicTrackVersions::getVersionName (*curTrack, ni)
+                                         + " on '" + curTrack->getName() + "' (click v pill on track header to switch)",
+                                         juce::dontSendNotification);
+            }
+            break;
+        case kTrackModDuck:
+        case kTrackModBreathe:
+        case kTrackModPulse:
+            if (curTrack != nullptr)
+            {
+                auto* existing = curTrack->pluginList.findFirstPluginOfType<ProsodyModulatorPlugin>();
+                const int mIdx = (id == kTrackModBreathe) ? 1 : (id == kTrackModPulse ? 2 : 0);
+                if (existing == nullptr)
+                {
+                    if (auto p = edit->getPluginCache().createNewPlugin (ProsodyModulatorPlugin::xmlTypeName, {}))
+                    {
+                        const int volIdx = curTrack->pluginList.indexOf (curTrack->getVolumePlugin());
+                        curTrack->pluginList.insertPlugin (p, volIdx >= 0 ? volIdx : -1, nullptr);
+                        existing = dynamic_cast<ProsodyModulatorPlugin*> (p.get());
+                    }
+                }
+                if (existing != nullptr)
+                {
+                    existing->mode = mIdx;
+                    existing->depth = 0.55f;
+                    inspectorView->refreshFromEdit();
+                    if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                    syncStatusLabel.setText ("Added '" + ProsodyModulatorPlugin::getModeDisplayName (mIdx)
+                                             + "' to '" + curTrack->getName() + "'!", juce::dontSendNotification);
+                }
+            }
+            break;
+        case kTrackModRemove:
+            if (curTrack != nullptr)
+            {
+                if (auto* existing = curTrack->pluginList.findFirstPluginOfType<ProsodyModulatorPlugin>())
+                {
+                    existing->deleteFromParent();
+                    inspectorView->refreshFromEdit();
+                    if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                    syncStatusLabel.setText ("Removed Modulator from '" + curTrack->getName() + "'", juce::dontSendNotification);
+                }
             }
             break;
         case kTrackCreateStack:
@@ -1412,6 +1485,12 @@ void MainComponent::openCommandPalette()
         { "New Audio / Software Track...",          "Track",     [this] { showNewTrackDialog(); } },
         { "Freeze / Unfreeze Selected Track",       "Track",     [this] { menuItemSelected (kTrackFreezeToggle, 2); } },
         { "Create Track Stack (Group Bus)",         "Track",     [this] { menuItemSelected (kTrackCreateStack, 2); } },
+        { "Track Version: New Empty Take (v+1)",    "Track",     [this] { menuItemSelected (kTrackVersionNewEmpty, 2); } },
+        { "Track Version: Duplicate Current",       "Track",     [this] { menuItemSelected (kTrackVersionDuplicate, 2); } },
+        { "Drop-In Modulator: 1/4 Sidechain Pump",  "Modulator", [this] { menuItemSelected (kTrackModDuck, 2); } },
+        { "Drop-In Modulator: Slow Breathe LFO",    "Modulator", [this] { menuItemSelected (kTrackModBreathe, 2); } },
+        { "Drop-In Modulator: 1/8 Rhythmic Pulse",  "Modulator", [this] { menuItemSelected (kTrackModPulse, 2); } },
+        { "Remove Drop-In Modulator",               "Modulator", [this] { menuItemSelected (kTrackModRemove, 2); } },
         { "Open Channel EQ (Pro-Q / Revamp EQ)",    "Mix",       [this] { openEqWindow (selectedTrackIdx); } },
         { "Open Detached Mixer Window (Dual Screen)","View",     [this] { openDetachedMixerWindow(); } },
         { "Focus Mode: WRITE (Clean Arrangement)",  "Workspace", [this] { setFocusMode (0); } },

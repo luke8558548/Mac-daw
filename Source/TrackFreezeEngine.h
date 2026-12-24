@@ -157,16 +157,29 @@ namespace TabLogicTrackFreeze
             tr->setSolo (false);
         }
 
+        // Neutralize Volume/Pan to 0 dB / center (keeping plugin ENABLED!) and bypass Aux Sends
+        // so the frozen stem is pure PRE-FADER / POST-INSERT (fader, pan & sends stay live while frozen!).
+        float savedVolDb = 0.0f, savedPan = 0.0f;
+        te::VolumeAndPanPlugin* volPlug = track.getVolumePlugin();
+        if (volPlug != nullptr)
+        {
+            savedVolDb = volPlug->getVolumeDb();
+            savedPan   = volPlug->getPan();
+            volPlug->setVolumeDb (0.0f);
+            volPlug->setPan (0.0f);
+        }
+
         std::vector<std::pair<te::Plugin*, bool>> savedPostPlugins;
         for (auto* p : track.pluginList)
         {
-            if (dynamic_cast<te::VolumeAndPanPlugin*> (p) != nullptr
-                || dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
+            if (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
             {
                 savedPostPlugins.push_back ({ p, p->isEnabled() });
                 p->setEnabled (false);
             }
         }
+
+        edit.getTransport().ensureContextAllocated();
 
         te::Renderer::Parameters params (edit);
         params.destFile = outFile;
@@ -179,17 +192,32 @@ namespace TabLogicTrackFreeze
         params.usePlugins = true;
         params.useMasterPlugins = false;
         params.shouldNormalise = false;
+        params.checkNodesForAudio = false;
 
-        const auto rendered = te::Renderer::renderToFile ("Freezing " + track.getName(), params);
+        bool renderOk = false;
+        {
+            const te::Edit::ScopedRenderStatus srs (edit, true);
+            te::TransportControl::stopAllTransports (edit.engine, false, true);
+            te::Renderer::RenderTask task ("Freezing " + track.getName(), params, nullptr, nullptr);
+            while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+            {}
+            renderOk = task.errorMessage.isEmpty() && outFile.existsAsFile() && outFile.getSize() >= 128;
+        }
 
         // Always restore Volume/Pan, Aux Sends, and Mute/Solo states immediately after render
+        if (volPlug != nullptr)
+        {
+            volPlug->setVolumeDb (savedVolDb);
+            volPlug->setPan (savedPan);
+        }
         for (auto& sp : savedPostPlugins)
             if (sp.first != nullptr) sp.first->setEnabled (sp.second);
         for (const auto& st : savedStates)
             if (st.tr != nullptr) { st.tr->setMute (st.mute); st.tr->setSolo (st.solo); }
 
-        if (! rendered.existsAsFile() || rendered.getSize() < 128)
+        if (! renderOk)
         {
+            outFile.deleteFile();
             if (outMsg != nullptr)
                 *outMsg = "Freeze render failed for '" + track.getName() + "'";
             return false;
