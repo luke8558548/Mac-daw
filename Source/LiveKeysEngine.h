@@ -134,6 +134,18 @@ public:
         triggerDeckTransition (targetKey.load (std::memory_order_relaxed), idx);
     }
 
+    /** Optional Dual-Layer Drone Blender (Layer B = -1 means Off / Single Pad; 0..N-1 blends a 2nd pad smoothly!) */
+    void setLayerBOptionIndex (int idx)
+    {
+        const int clamped = (idx < 0 || idx >= static_cast<int> (options.size())) ? -1 : idx;
+        layerBOptionIdx = clamped;
+        triggerLayerBTransition (targetKey.load (std::memory_order_relaxed), clamped);
+    }
+    int getLayerBOptionIndex() const noexcept { return layerBOptionIdx; }
+
+    void setLayerBBlend (float blend01)       { layerBBlend.store (juce::jlimit (0.0f, 1.0f, blend01), std::memory_order_relaxed); }
+    float getLayerBBlend() const noexcept     { return layerBBlend.load (std::memory_order_relaxed); }
+
     void setEnabled (bool on)          { enabled.store (on, std::memory_order_relaxed); }
     bool isEnabled() const noexcept    { return enabled.load (std::memory_order_relaxed); }
 
@@ -142,7 +154,11 @@ public:
         const int clamped = juce::jlimit (0, 11, pc0to11);
         const int prev = targetKey.exchange (clamped, std::memory_order_relaxed);
         if (prev != clamped)
+        {
             triggerDeckTransition (clamped, selectedOptionIdx);
+            if (layerBOptionIdx >= 0)
+                triggerLayerBTransition (clamped, layerBOptionIdx);
+        }
     }
     int  getKeyIndex() const noexcept  { return targetKey.load (std::memory_order_relaxed); }
 
@@ -216,6 +232,17 @@ public:
                 activeDeck.gain = (fadingDeck.gain > 0.002f) ? 0.0f : 1.0f;
                 hasPendingDeck = false;
             }
+            if (hasPendingDeckB)
+            {
+                if (activeDeckB.gain > 0.002f && masterEnv > 0.002f)
+                    fadingDeckB = activeDeckB;
+                else
+                    fadingDeckB.clear();
+
+                activeDeckB = pendingDeckB;
+                activeDeckB.gain = (fadingDeckB.gain > 0.002f) ? 0.0f : 1.0f;
+                hasPendingDeckB = false;
+            }
             deckLock.exit();
         }
 
@@ -268,6 +295,35 @@ public:
             if (fadingDeck.gain > 0.0001f)
                 renderDeckSample (fadingDeck, sumL, sumR);
 
+            // Optional Dual-Layer Drone Blender (Layer B blended smoothly with equal-power balance!)
+            if (activeDeckB.active || fadingDeckB.gain > 0.0001f)
+            {
+                if (activeDeckB.active && activeDeckB.gain < 1.0f)
+                    activeDeckB.gain = juce::jmin (1.0f, activeDeckB.gain + xfadeStep);
+                else if (! activeDeckB.active && activeDeckB.gain > 0.0f)
+                {
+                    activeDeckB.gain = juce::jmax (0.0f, activeDeckB.gain - xfadeStep);
+                    if (activeDeckB.gain <= 0.0001f) activeDeckB.clear();
+                }
+                if (fadingDeckB.gain > 0.0f)
+                {
+                    fadingDeckB.gain = juce::jmax (0.0f, fadingDeckB.gain - xfadeStep);
+                    if (fadingDeckB.gain <= 0.0001f) fadingDeckB.clear();
+                }
+
+                double sumBL = 0.0, sumBR = 0.0;
+                if (activeDeckB.gain > 0.0001f)
+                    renderDeckSample (activeDeckB, sumBL, sumBR);
+                if (fadingDeckB.gain > 0.0001f)
+                    renderDeckSample (fadingDeckB, sumBL, sumBR);
+
+                const double bMix = static_cast<double> (layerBBlend.load (std::memory_order_relaxed));
+                const double wA = std::cos (bMix * juce::MathConstants<double>::halfPi * 0.65);
+                const double wB = std::sin (bMix * juce::MathConstants<double>::halfPi);
+                sumL = sumL * wA + sumBL * wB;
+                sumR = sumR * wA + sumBR * wB;
+            }
+
             // 2-pole gentle warmth low-pass filter
             lpL  += alpha * (sumL - lpL);
             lp2L += alpha * (lpL  - lp2L);
@@ -290,6 +346,7 @@ private:
 
     struct DeckState
     {
+        bool active = false;
         bool isSample = false;
         int keyPc = 7;
         int synthMode = 0;
@@ -302,6 +359,7 @@ private:
 
         void clear()
         {
+            active = false;
             sampleBuf.reset();
             gain = 0.0f;
             readPos = 0.0;
@@ -400,12 +458,13 @@ private:
         }
     }
 
-    void triggerDeckTransition (int keyPc, int optionIdx)
+    DeckState buildDeckForOption (int keyPc, int optionIdx)
     {
-        if (optionIdx < 0 || optionIdx >= static_cast<int> (options.size())) return;
+        DeckState next;
+        if (optionIdx < 0 || optionIdx >= static_cast<int> (options.size())) return next;
         const auto& opt = options[static_cast<size_t> (optionIdx)];
 
-        DeckState next;
+        next.active = true;
         next.keyPc = keyPc;
         next.isSample = opt.isSample;
         next.synthMode = opt.synthVoiceMode;
@@ -427,25 +486,39 @@ private:
             if (auto loaded = loadOrGetCachedPad (targetFile))
             {
                 next.sampleBuf = loaded;
-                // Nearest pitch-shift distance (-6..+5 semitones) for lush, natural transposition!
                 int semiDiff = (keyPc - fileRootPc) % 12;
                 if (semiDiff > 5)  semiDiff -= 12;
                 if (semiDiff < -6) semiDiff += 12;
                 const double pitchRatio = std::pow (2.0, static_cast<double> (semiDiff) / 12.0);
                 next.readInc = (loaded->sourceSampleRate / juce::jmax (8000.0, sampleRate)) * pitchRatio;
-                // Start ~1.5s into the pad (skip any intro silence) so it blooms right away!
                 const int skipSamples = juce::jmin (loaded->loopLength / 4, static_cast<int> (loaded->sourceSampleRate * 1.5));
                 next.readPos = static_cast<double> (skipSamples);
             }
             else
             {
-                next.isSample = false; // graceful fallback to Warm Analog synth if file failed
+                next.isSample = false;
             }
         }
+        return next;
+    }
 
+    void triggerDeckTransition (int keyPc, int optionIdx)
+    {
+        if (optionIdx < 0 || optionIdx >= static_cast<int> (options.size())) return;
+        auto next = buildDeckForOption (keyPc, optionIdx);
         const juce::SpinLock::ScopedLockType sl (deckLock);
         pendingDeck = std::move (next);
         hasPendingDeck = true;
+    }
+
+    void triggerLayerBTransition (int keyPc, int optionIdx)
+    {
+        DeckState next;
+        if (optionIdx >= 0 && optionIdx < static_cast<int> (options.size()))
+            next = buildDeckForOption (keyPc, optionIdx);
+        const juce::SpinLock::ScopedLockType sl (deckLock);
+        pendingDeckB = std::move (next);
+        hasPendingDeckB = true;
     }
 
     std::shared_ptr<LoadedPadBuffer> loadOrGetCachedPad (const juce::File& file)
@@ -580,6 +653,7 @@ private:
     juce::AudioFormatManager formatManager;
     std::vector<DroneOption> options;
     int selectedOptionIdx = 0;
+    int layerBOptionIdx = -1; // -1 = Off (Single Pad); 0..N-1 = Dual-Layer Blended Pad B
     std::map<juce::String, std::shared_ptr<LoadedPadBuffer>> sampleCache;
 
     std::atomic<bool>  enabled      { false };
@@ -590,12 +664,18 @@ private:
     std::atomic<float> fadeOutSeconds { 5.0f };
     std::atomic<float> xfadeSeconds   { 3.0f };
     std::atomic<int>   fadeCurveMode  { 0 }; // 0=S-Curve, 1=Linear, 2=Slow Bloom
+    std::atomic<float> layerBBlend    { 0.38f };
 
     juce::SpinLock deckLock;
     DeckState activeDeck;
     DeckState fadingDeck;
     DeckState pendingDeck;
     bool hasPendingDeck = false;
+
+    DeckState activeDeckB;
+    DeckState fadingDeckB;
+    DeckState pendingDeckB;
+    bool hasPendingDeckB = false;
 
     double sampleRate = 48000.0;
     float masterEnv = 0.0f;
@@ -723,6 +803,14 @@ struct LiveMidiActivityTracker
     std::atomic<uint64_t> heldHigh { 0 };
     std::atomic<int>      lastNote { -1 };
     std::atomic<uint32_t> noteSerial { 0 };
+    std::atomic<int> lastExpressionCc { -1 };
+    std::atomic<uint32_t> exprSerial { 0 };
+
+    void pushExpressionCc (int ccVal) noexcept
+    {
+        lastExpressionCc.store (juce::jlimit (0, 127, ccVal), std::memory_order_relaxed);
+        exprSerial.fetch_add (1, std::memory_order_relaxed);
+    }
 };
 
 /**
@@ -749,6 +837,7 @@ public:
         octaveShift.referTo (state, "octaveShift", nullptr, 0);
         transposeSt.referTo (state, "transposeSt", nullptr, 0);
         respondToExpression.referTo (state, "respondToExpression", nullptr, false);
+        expressionMode.referTo (state, "expressionMode", nullptr, 0); // 0=Off, 1=Vol(CC11), 2=Filter(CC74), 3=Layer+Drone
         layerMuted.referTo (state, "layerMuted", nullptr, false);
         macroSwellCc.referTo (state, "macroSwellCc", nullptr, 127);
     }
@@ -780,16 +869,18 @@ public:
         const int vHi   = juce::jlimit (vLo, 127, maxVel.get());
         const int shift = juce::jlimit (-24, 24, octaveShift.get() * 12) + juce::jlimit (-12, 12, transposeSt.get());
         const bool muted  = layerMuted.get();
-        const bool exprOn = respondToExpression.get();
+        const int  eMode  = expressionMode.get() > 0 ? expressionMode.get() : (respondToExpression.get() ? 1 : 0);
+        const bool exprOn = (eMode > 0);
 
         te::MidiMessageArray out;
 
-        // Inject smooth Macro Pad Swell CC11 when changed on expression-enabled layers
+        // Inject smooth Macro Pad Swell CC11 (or CC74 for Filter rule) when changed on expression-enabled layers
         const int swellVal = juce::jlimit (0, 127, macroSwellCc.get());
         if (exprOn && swellVal != lastSentSwellCc)
         {
             lastSentSwellCc = swellVal;
-            out.addMidiMessage (juce::MidiMessage::controllerEvent (1, 11, swellVal), 0.0, {});
+            const int destCc = (eMode == 2) ? 74 : 11;
+            out.addMidiMessage (juce::MidiMessage::controllerEvent (1, destCc, swellVal), 0.0, {});
         }
 
         for (const auto& m : *fc.bufferForMidiMessages)
@@ -864,8 +955,19 @@ public:
                 }
                 else if (ccNum == 11 || ccNum == 7)
                 {
-                    if (exprOn)
+                    if (ccNum == 11)
+                        LiveMidiActivityTracker::instance().pushExpressionCc (ccVal);
+                    if (eMode == 2)
+                    {
+                        // Filter Cutoff expression rule -> remap pedal to CC74 (Brightness/Filter Cutoff)!
+                        auto fm = juce::MidiMessage::controllerEvent (m.getChannel(), 74, ccVal);
+                        fm.setTimeStamp (m.getTimeStamp());
+                        out.addMidiMessage (fm, m.getTimeStamp(), m.mpeSourceID);
+                    }
+                    else if (exprOn)
+                    {
                         out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                    }
                 }
                 else
                 {
@@ -881,7 +983,7 @@ public:
     }
 
     juce::CachedValue<int>  lowNote, highNote, fadeLowNotes, fadeHighNotes;
-    juce::CachedValue<int>  minVel, maxVel, octaveShift, transposeSt, macroSwellCc;
+    juce::CachedValue<int>  minVel, maxVel, octaveShift, transposeSt, macroSwellCc, expressionMode;
     juce::CachedValue<bool> respondToExpression, layerMuted;
 
 private:
@@ -1346,6 +1448,7 @@ struct LiveLayerSceneState
     int   maxVel = 127;
     int   octaveShift = 0;
     bool  exprSwell = false;
+    int   exprMode = 0; // 0=Off, 1=Vol, 2=Filter(CC74), 3=Layer+Drone
 };
 
 struct LiveSceneSnapshot

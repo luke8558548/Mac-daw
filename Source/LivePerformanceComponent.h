@@ -52,6 +52,19 @@ public:
     void setActive (bool isOn) { active = isOn; repaint(); }
     void setCompactInline (bool isCompact) { compactInline = isCompact; repaint(); }
 
+    /** Bitwig-style Animated Parameter Ring: pulse a glowing modulation halo when driven by a Macro, MIDI CC, or Pedal! */
+    void pulseActivity (juce::Colour ringCol = juce::Colours::transparentBlack)
+    {
+        modHaloColour = ringCol.isTransparent() ? accent : ringCol;
+        lastModMs = juce::Time::getMillisecondCounterHiRes();
+        repaint();
+    }
+
+    bool isModHaloActive() const noexcept
+    {
+        return lastModMs > 0.0 && (juce::Time::getMillisecondCounterHiRes() - lastModMs) < 920.0;
+    }
+
     std::function<juce::String (float)> formatValue;
     std::function<void (float)> onValueChanged;
 
@@ -110,6 +123,23 @@ public:
         g.setColour (arcCol);
         g.strokePath (valArc, juce::PathStrokeType (compactInline ? 2.2f : 2.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+        // Bitwig-style Animated Parameter Ring Halo when driven by Macro / MIDI CC / Pedal!
+        if (lastModMs > 0.0)
+        {
+            const double age = juce::Time::getMillisecondCounterHiRes() - lastModMs;
+            if (age < 920.0)
+            {
+                const float alpha = static_cast<float> (1.0 - (age / 920.0));
+                const float haloR = r + 1.4f + (1.0f - alpha) * 1.8f;
+                juce::Path haloArc;
+                haloArc.addCentredArc (cx, cy, haloR, haloR, 0.0f, startAng, curAng, true);
+                g.setColour (modHaloColour.brighter (0.35f).withAlpha (alpha * 0.85f));
+                g.strokePath (haloArc, juce::PathStrokeType (compactInline ? 2.4f : 3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (modHaloColour.withAlpha (alpha * 0.24f));
+                g.drawEllipse (cx - haloR, cy - haloR, haloR * 2.0f, haloR * 2.0f, 1.4f);
+            }
+        }
+
         const float px = cx + std::sin (curAng) * (r - 3.0f);
         const float py = cy - std::cos (curAng) * (r - 3.0f);
         g.setColour (active ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.42f));
@@ -148,6 +178,8 @@ private:
     bool bipolar = false, active = true, hovered = false, dragging = false, compactInline = false;
     int startY = 0;
     float startVal = 0.5f;
+    double lastModMs = 0.0;
+    juce::Colour modHaloColour { TabLogicTheme::kAmberTape };
 };
 
 //==============================================================================
@@ -642,8 +674,14 @@ public:
         performModeBtn.setClickingTogglesState (true);
         performModeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         performModeBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb83c32));
-        performModeBtn.setTooltip ("Dark Venue Perform Mode: giant readable Song/Patch & Scene stage view");
-        performModeBtn.onClick = [this] { showPerformMode = performModeBtn.getToggleState(); resized(); repaint(); };
+        performModeBtn.setTooltip ("Switch between BUILD RIG (setup) and PERFORM (6-foot readable live stage desk)");
+        performModeBtn.onClick = [this]
+        {
+            showPerformMode = performModeBtn.getToggleState();
+            performModeBtn.setButtonText (showPerformMode ? "BUILD" : "Perform");
+            resized();
+            repaint();
+        };
         addAndMakeVisible (performModeBtn);
 
         // Controller Profile Dropdown (Nektar / Novation Launch Control XL 3 / Prosody Remote BT / Roland JUNO-DS88)
@@ -830,14 +868,19 @@ public:
             L.octBtn.onClick = [this, i] { openKeysLayerOctaveMenu (i); };
             addAndMakeVisible (L.octBtn);
 
-            L.exprBtn.setButtonText ("Pedal");
-            L.exprBtn.setTooltip ("Expression / Volume Pedal Swell (ON for Pads/Leads, OFF for Piano)");
-            L.exprBtn.setClickingTogglesState (true);
-            L.exprBtn.setToggleState (L.exprSwell, juce::dontSendNotification);
-            L.exprBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-            L.exprBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.25f));
-            L.exprBtn.onClick = [this, i] { syncKeysLayerToTrack (i); };
+            L.exprMode = L.exprSwell ? 1 : 0;
+            L.exprBtn.setClickingTogglesState (false);
+            L.exprBtn.setTooltip ("Per-Layer Expression Pedal Rule (Click to cycle: OFF -> VOL -> FILT -> P+DRN)");
+            L.exprBtn.onClick = [this, i]
+            {
+                auto& lay = keysLayers[static_cast<size_t> (i)];
+                lay.exprMode = (lay.exprMode + 1) % 4;
+                lay.exprSwell = (lay.exprMode > 0);
+                updateLayerExprButton (i);
+                syncKeysLayerToTrack (i);
+            };
             addAndMakeVisible (L.exprBtn);
+            updateLayerExprButton (i);
 
             L.volSlider.setSliderStyle (juce::Slider::LinearHorizontal);
             L.volSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -1199,19 +1242,28 @@ public:
         {
             auto sb = setlistBounds.reduced (8, 7);
             sb.removeFromTop (18);
-            auto r2 = sb.removeFromBottom (22);
-            const int bw2 = (r2.getWidth() - 5) / 2;
-            saveRigBtn.setBounds (r2.removeFromLeft (bw2));
-            r2.removeFromLeft (5);
-            loadRigBtn.setBounds (r2);
-            sb.removeFromBottom (4);
-            auto r1 = sb.removeFromBottom (22);
-            const int bw3 = (r1.getWidth() - 8) / 3;
-            newSongBtn.setBounds  (r1.removeFromLeft (bw3));
-            r1.removeFromLeft (4);
-            addPatchBtn.setBounds (r1.removeFromLeft (bw3));
-            r1.removeFromLeft (4);
-            addSongBtn.setBounds  (r1);
+            const bool showEditBtns = ! showPerformMode;
+            newSongBtn.setVisible (showEditBtns);
+            addPatchBtn.setVisible (showEditBtns);
+            addSongBtn.setVisible (showEditBtns);
+            saveRigBtn.setVisible (showEditBtns);
+            loadRigBtn.setVisible (showEditBtns);
+            if (showEditBtns)
+            {
+                auto r2 = sb.removeFromBottom (22);
+                const int bw2 = (r2.getWidth() - 5) / 2;
+                saveRigBtn.setBounds (r2.removeFromLeft (bw2));
+                r2.removeFromLeft (5);
+                loadRigBtn.setBounds (r2);
+                sb.removeFromBottom (4);
+                auto r1 = sb.removeFromBottom (22);
+                const int bw3 = (r1.getWidth() - 8) / 3;
+                newSongBtn.setBounds  (r1.removeFromLeft (bw3));
+                r1.removeFromLeft (4);
+                addPatchBtn.setBounds (r1.removeFromLeft (bw3));
+                r1.removeFromLeft (4);
+                addSongBtn.setBounds  (r1);
+            }
             refreshSetlistBtn.setVisible (false);
             dupPatchBtn.setVisible (false);
         }
@@ -1604,6 +1656,8 @@ private:
         int lowNote = 21, highNote = 108, fadeLow = 0, fadeHigh = 0;
         int minVel = 1, maxVel = 127, octaveShift = 0;
         bool exprSwell = false;
+        int exprMode = 0; // 0=Off, 1=Vol(CC11), 2=Filter(CC74), 3=Layer+Drone
+        double lastModMs = 0.0;
         juce::TextButton enableBtn, soloBtn, pluginBtn, octBtn, exprBtn;
         juce::Slider volSlider;
         LevelMeterBar meter { false };
@@ -2043,6 +2097,8 @@ private:
         root->setAttribute ("controllerId", controllerBox.getSelectedId());
         root->setAttribute ("clickToIem34", clickToIem34);
         root->setAttribute ("droneOptionIdx", droneEngine.getSelectedOptionIndex());
+        root->setAttribute ("droneLayerBIdx", droneEngine.getLayerBOptionIndex());
+        root->setAttribute ("droneLayerBBlend", static_cast<double> (droneEngine.getLayerBBlend()));
         root->setAttribute ("droneFadeInSec",  static_cast<double> (droneEngine.getFadeInSeconds()));
         root->setAttribute ("droneFadeOutSec", static_cast<double> (droneEngine.getFadeOutSeconds()));
         root->setAttribute ("droneXfadeSec",   static_cast<double> (droneEngine.getCrossfadeSeconds()));
@@ -2064,6 +2120,7 @@ private:
                 lEl->setAttribute ("fadeHigh", l.fadeHigh); lEl->setAttribute ("minVel", l.minVel);
                 lEl->setAttribute ("maxVel", l.maxVel); lEl->setAttribute ("octave", l.octaveShift);
                 lEl->setAttribute ("expr", l.exprSwell);
+                lEl->setAttribute ("exprMode", l.exprMode);
             }
             for (int mi = 0; mi < 8; ++mi)
                 sEl->setAttribute ("m" + juce::String (mi), sc.macros[static_cast<size_t> (mi)]);
@@ -2108,6 +2165,8 @@ private:
             const int savedOpt = xml->getIntAttribute ("droneOptionIdx", -1);
             if (savedOpt >= 0 && savedOpt < droneEngine.getNumOptions())
                 droneEngine.selectDroneOption (savedOpt);
+            droneEngine.setLayerBOptionIndex (xml->getIntAttribute ("droneLayerBIdx", -1));
+            droneEngine.setLayerBBlend (static_cast<float> (xml->getDoubleAttribute ("droneLayerBBlend", 0.38)));
             updateDroneQuickStyles();
             droneEngine.setFadeInSeconds   (static_cast<float> (xml->getDoubleAttribute ("droneFadeInSec", 3.0)));
             droneEngine.setFadeOutSeconds  (static_cast<float> (xml->getDoubleAttribute ("droneFadeOutSec", 5.0)));
@@ -2130,13 +2189,15 @@ private:
             {
                 const int li = lEl->getIntAttribute ("index", -1);
                 if (li < 0 || li > 3) continue;
+                const bool exB = lEl->getBoolAttribute ("expr", false);
+                const int exM  = lEl->getIntAttribute ("exprMode", exB ? 1 : 0);
                 sc.layers[static_cast<size_t> (li)] = {
                     lEl->getBoolAttribute ("enabled", false),
                     static_cast<float> (lEl->getDoubleAttribute ("volumeDb", 0.0)),
                     lEl->getIntAttribute ("lowNote", 21), lEl->getIntAttribute ("highNote", 108),
                     lEl->getIntAttribute ("fadeLow", 0),  lEl->getIntAttribute ("fadeHigh", 0),
                     lEl->getIntAttribute ("minVel", 1),   lEl->getIntAttribute ("maxVel", 127),
-                    lEl->getIntAttribute ("octave", 0),   lEl->getBoolAttribute ("expr", false)
+                    lEl->getIntAttribute ("octave", 0),   (exM > 0), exM
                 };
             }
             for (int mi = 0; mi < 8; ++mi)
@@ -2242,7 +2303,8 @@ private:
         g.drawText (juce::String (getCurrentBpm(), 0) + " BPM  |  " + currentSongKey + trStr,
                     right.toNearestInt(), juce::Justification::centredRight, true);
 
-        // Paint 4 oversized Layer Cards for Perform Mode
+        // Paint 4 oversized Layer Cards for Perform Mode (with Bitwig modulation ring highlight!)
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
         for (int i = 0; i < 4; ++i)
         {
             const auto& L = keysLayers[static_cast<size_t> (i)];
@@ -2253,6 +2315,12 @@ private:
             g.setColour (on ? L.accent : L.accent.withAlpha (0.28f));
             g.fillRoundedRectangle (rb.withHeight (5.0f), 2.5f);
             g.drawRoundedRectangle (rb.reduced (0.5f), 8.0f, on ? 1.5f : 0.8f);
+            if (L.lastModMs > 0.0 && (nowMs - L.lastModMs) < 900.0)
+            {
+                const float ma = static_cast<float> (1.0 - (nowMs - L.lastModMs) / 900.0);
+                g.setColour (L.accent.brighter (0.4f).withAlpha (ma * 0.88f));
+                g.drawRoundedRectangle (rb.expanded (1.0f), 9.0f, 2.4f);
+            }
             g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f));
             g.setFont (TabLogicTheme::uiFont (13.5f, true));
             g.drawText (L.title, L.rowBounds.reduced (10, 8).withHeight (22), juce::Justification::centredLeft, true);
@@ -2340,9 +2408,16 @@ private:
         const int idx = parts.size() > 1 ? parts[1].getIntValue() : 0;
 
         if (cmd == "macro" && idx >= 0 && idx < 8)
+        {
             macroKnobs[static_cast<size_t> (idx)]->setValue (norm, true);
+            macroKnobs[static_cast<size_t> (idx)]->pulseActivity();
+        }
         else if (cmd == "lvol" && idx >= 0 && idx < 4)
+        {
             keysLayers[static_cast<size_t> (idx)].volSlider.setValue (-60.0 + static_cast<double> (norm) * 66.0, juce::sendNotificationSync);
+            keysLayers[static_cast<size_t> (idx)].lastModMs = juce::Time::getMillisecondCounterHiRes();
+            repaint();
+        }
         else if (cmd == "layer" && idx >= 0 && idx < 4 && norm >= 0.5f)
             keysLayers[static_cast<size_t> (idx)].enableBtn.triggerClick();
         else if (cmd == "fxon" && idx >= 0 && idx < 6 && norm >= 0.5f)
@@ -2352,9 +2427,15 @@ private:
         else if (cmd == "droneToggle" && norm >= 0.5f)
             droneToggleBtn.triggerClick();
         else if (cmd == "droneFilter" && droneFilterKnob != nullptr)
+        {
             droneFilterKnob->setValue (norm, true);
+            droneFilterKnob->pulseActivity();
+        }
         else if (cmd == "droneVol" && droneVolKnob != nullptr)
+        {
             droneVolKnob->setValue (norm, true);
+            droneVolKnob->pulseActivity();
+        }
     }
 
     void resolveThreeQuickDroneSlots()
@@ -2439,6 +2520,24 @@ private:
         m.addSubMenu ("Key / Pack Crossfade  (" + juce::String (curXf, 1) + "s)", xfSub);
         m.addSubMenu ("Fade Curve  (" + juce::String (curCrv == 0 ? "S-Curve" : (curCrv == 1 ? "Linear" : "Slow Bloom")) + ")", crvSub);
 
+        // Optional Dual-Layer Drone Blender (Layer B + Blend Amount — Warm/Ambient/Shimmer stay separate!)
+        m.addSeparator();
+        m.addSectionHeader ("DUAL-LAYER DRONE BLENDER (OPTIONAL LAYER B)");
+        const int curB = droneEngine.getLayerBOptionIndex();
+        const float curBlend = droneEngine.getLayerBBlend();
+        juce::PopupMenu layerBSub, blendSub;
+        layerBSub.addItem (700, "Off (Single Pad Only)", true, curB < 0);
+        layerBSub.addSeparator();
+        for (int i = 0; i < droneEngine.getNumOptions(); ++i)
+            layerBSub.addItem (701 + i, droneEngine.getOptionName (i), true, i == curB);
+        static constexpr float kBlends[5] = { 0.20f, 0.35f, 0.50f, 0.65f, 0.80f };
+        for (int bi = 0; bi < 5; ++bi)
+            blendSub.addItem (850 + bi, juce::String (juce::roundToInt (kBlends[bi] * 100.0f)) + "% Layer B",
+                              true, std::abs (curBlend - kBlends[bi]) < 0.06f);
+        const juce::String bLabel = (curB >= 0) ? droneEngine.getOptionName (curB) : "Off";
+        m.addSubMenu ("Layer B Pad  (" + bLabel + ")", layerBSub);
+        m.addSubMenu ("Layer B Blend  (" + juce::String (juce::roundToInt (curBlend * 100.0f)) + "%)", blendSub);
+
         m.addSeparator();
         m.addItem (600, "Auto-Follow Song Key on Song Change", true, droneAutoFollowKey);
         m.addItem (9999, "Load Custom Drone Folder...");
@@ -2469,6 +2568,19 @@ private:
                              else if (res >= 560 && res < 563)
                              {
                                  droneEngine.setFadeCurve (res - 560);
+                             }
+                             else if (res == 700)
+                             {
+                                 droneEngine.setLayerBOptionIndex (-1);
+                             }
+                             else if (res >= 701 && res < 701 + droneEngine.getNumOptions())
+                             {
+                                 droneEngine.setLayerBOptionIndex (res - 701);
+                             }
+                             else if (res >= 850 && res < 855)
+                             {
+                                 static constexpr float kBl[5] = { 0.20f, 0.35f, 0.50f, 0.65f, 0.80f };
+                                 droneEngine.setLayerBBlend (kBl[res - 850]);
                              }
                              else if (res == 600)
                              {
@@ -2688,12 +2800,22 @@ private:
         else if (cmd == "droneFilter")
         {
             const float val = juce::jlimit (0.0f, 1.0f, a1.getFloatValue() / 100.0f);
-            if (droneFilterKnob != nullptr) droneFilterKnob->setValue (val, true);
+            if (droneFilterKnob != nullptr) { droneFilterKnob->setValue (val, true); droneFilterKnob->pulseActivity(); }
         }
         else if (cmd == "droneVol")
         {
             const float val = juce::jlimit (0.0f, 1.0f, a1.getFloatValue() / 100.0f);
-            if (droneVolKnob != nullptr) droneVolKnob->setValue (val, true);
+            if (droneVolKnob != nullptr) { droneVolKnob->setValue (val, true); droneVolKnob->pulseActivity(); }
+        }
+        else if (cmd == "droneFadeIn")
+        {
+            const float sec = juce::jlimit (0.5f, 16.0f, a1.getFloatValue() / 10.0f);
+            droneEngine.setFadeInSeconds (sec);
+        }
+        else if (cmd == "droneFadeOut")
+        {
+            const float sec = juce::jlimit (0.5f, 16.0f, a1.getFloatValue() / 10.0f);
+            droneEngine.setFadeOutSeconds (sec);
         }
         else if (cmd == "bpm")
         {
@@ -2733,6 +2855,8 @@ private:
                 snap.droneQuick = qi;
         snap.droneFilter = juce::roundToInt (droneEngine.getWarmth() * 100.0f);
         snap.droneVol    = juce::roundToInt (droneEngine.getLevel() * 100.0f);
+        snap.droneFadeInTenths  = juce::roundToInt (droneEngine.getFadeInSeconds() * 10.0f);
+        snap.droneFadeOutTenths = juce::roundToInt (droneEngine.getFadeOutSeconds() * 10.0f);
         snap.liveChord   = LiveMidiActivityTracker::instance().detectHeldChordName();
         snap.songIndex   = juce::jmax (0, currentSongIdx);
         snap.activeSection = activeSectionIdx;
@@ -2813,7 +2937,8 @@ private:
             const auto& L = keysLayers[static_cast<size_t> (i)];
             s.layers[static_cast<size_t> (i)] = {
                 L.enableBtn.getToggleState(), static_cast<float> (L.volSlider.getValue()),
-                L.lowNote, L.highNote, L.fadeLow, L.fadeHigh, L.minVel, L.maxVel, L.octaveShift, L.exprBtn.getToggleState()
+                L.lowNote, L.highNote, L.fadeLow, L.fadeHigh, L.minVel, L.maxVel, L.octaveShift,
+                (L.exprMode > 0), L.exprMode
             };
         }
         s.fx = fxParams;
@@ -2907,7 +3032,9 @@ private:
             L.minVel  = src.minVel;  L.maxVel   = src.maxVel;
             L.octaveShift = src.octaveShift;
             L.octBtn.setButtonText (juce::String (src.octaveShift > 0 ? "+" : "") + juce::String (src.octaveShift) + " Oct");
-            L.exprBtn.setToggleState (src.exprSwell, juce::dontSendNotification);
+            L.exprMode = src.exprMode > 0 ? src.exprMode : (src.exprSwell ? 1 : 0);
+            L.exprSwell = (L.exprMode > 0);
+            updateLayerExprButton (i);
             syncKeysLayerToTrack (i);
         }
 
@@ -2940,21 +3067,37 @@ private:
             case 0: // BRIGHT -> Tone Tilt + EQ High + Reverb Brightness/HighCut!
                 fxParams.toneTilt = v;
                 fxToneTiltK->setValue (v, false);
+                fxToneTiltK->pulseActivity (juce::Colour (0xffe6c754));
+                fxEqHighK->pulseActivity (juce::Colour (0xffe6c754));
                 smartDriveExternalFxParam (2, { "high", "treble", "air", "freq", "cutoff" }, v);
                 smartDriveExternalFxParam (4, { "high", "damp", "color", "bright" }, v);
                 pushNordFxToBus();
                 break;
-            case 1: // SWELL -> Expression swell on Pad/Lead layers!
+            case 1: // SWELL -> Expression swell on Pad/Lead layers (+ Drone Filter if any layer uses P+DRN!)
             {
                 const int cc = juce::jlimit (0, 127, juce::roundToInt (v * 127.0f));
+                bool alsoDrone = false;
                 for (int i = 0; i < 4; ++i)
+                {
+                    if (keysLayers[static_cast<size_t> (i)].exprMode > 0)
+                        keysLayers[static_cast<size_t> (i)].lastModMs = juce::Time::getMillisecondCounterHiRes();
+                    if (keysLayers[static_cast<size_t> (i)].exprMode == 3 && keysLayers[static_cast<size_t> (i)].enableBtn.getToggleState())
+                        alsoDrone = true;
                     if (auto* tr = keysLayerTracks[static_cast<size_t> (i)])
                         if (auto* z = tr->pluginList.findFirstPluginOfType<LiveKeysLayerFilterPlugin>())
                             z->macroSwellCc = cc;
+                }
+                if (alsoDrone && droneFilterKnob != nullptr)
+                {
+                    droneFilterKnob->setValue (v, true);
+                    droneFilterKnob->pulseActivity (juce::Colour (0xff9b66e0));
+                }
                 break;
             }
             case 2: // WARMTH -> Drone Warmth + Stage EQ Low/Warmth!
                 droneEngine.setWarmth (v);
+                if (droneFilterKnob != nullptr) { droneFilterKnob->setValue (v, false); droneFilterKnob->pulseActivity (juce::Colour (0xffe08b3e)); }
+                fxEqLowK->pulseActivity (juce::Colour (0xffe08b3e));
                 smartDriveExternalFxParam (2, { "low", "bass", "warm" }, v);
                 break;
             case 3: // DRIVE -> Amp/Tape Drive (Built-in + UADx Ampex/Oxide/Decapitator!)
@@ -2963,6 +3106,7 @@ private:
                 fxOnBtns[1].setToggleState (fxParams.driveOn, juce::dontSendNotification);
                 fxOnBtns[1].setButtonText (fxParams.driveOn ? "ON" : "OFF");
                 fxDriveAmtK->setValue (v, false);
+                fxDriveAmtK->pulseActivity (juce::Colour (0xffd96357));
                 syncExternalFxBypass (1, fxParams.driveOn);
                 smartDriveExternalFxParam (1, { "drive", "input", "satur", "gain", "amount", "mix" }, v);
                 pushNordFxToBus();
@@ -2973,6 +3117,7 @@ private:
                 fxOnBtns[0].setToggleState (fxParams.modOn, juce::dontSendNotification);
                 fxOnBtns[0].setButtonText (fxParams.modOn ? "ON" : "OFF");
                 fxModDepthK->setValue (v, false);
+                fxModDepthK->pulseActivity (juce::Colour (0xff46b5d8));
                 syncExternalFxBypass (0, fxParams.modOn);
                 smartDriveExternalFxParam (0, { "mix", "depth", "wet", "amount", "intensity" }, v);
                 pushNordFxToBus();
@@ -2983,6 +3128,7 @@ private:
                 fxOnBtns[3].setToggleState (fxParams.delayOn, juce::dontSendNotification);
                 fxOnBtns[3].setButtonText (fxParams.delayOn ? "ON" : "OFF");
                 fxDelayMixK->setValue (v, false);
+                fxDelayMixK->pulseActivity (juce::Colour (0xff46c77c));
                 syncExternalFxBypass (3, fxParams.delayOn);
                 smartDriveExternalFxParam (3, { "dry/wet", "mix", "wet", "echo", "level", "intensity" }, v);
                 pushNordFxToBus();
@@ -2993,12 +3139,14 @@ private:
                 fxOnBtns[4].setToggleState (fxParams.reverbOn, juce::dontSendNotification);
                 fxOnBtns[4].setButtonText (fxParams.reverbOn ? "ON" : "OFF");
                 fxRevMixK->setValue (v, false);
+                fxRevMixK->pulseActivity (juce::Colour (0xffb56ef5));
                 syncExternalFxBypass (4, fxParams.reverbOn);
                 smartDriveExternalFxParam (4, { "mix", "dry/wet", "wet", "reverb", "level" }, v);
                 pushNordFxToBus();
                 break;
             case 7: // DRONE -> Ambient Tonic Drone Level!
                 droneEngine.setLevel (v);
+                if (droneVolKnob != nullptr) { droneVolKnob->setValue (v, false); droneVolKnob->pulseActivity (juce::Colour (0xff36c9b8)); }
                 break;
             default: break;
         }
@@ -3467,6 +3615,23 @@ private:
                         }
     }
 
+    void updateLayerExprButton (int idx)
+    {
+        if (idx < 0 || idx >= 4) return;
+        auto& L = keysLayers[static_cast<size_t> (idx)];
+        static const char* kLbls[4] = { "OFF", "VOL", "FILT", "P+DRN" };
+        const int m = juce::jlimit (0, 3, L.exprMode);
+        L.exprBtn.setButtonText (kLbls[m]);
+        const juce::Colour cols[4] = {
+            TabLogicTheme::kPanelDark,
+            TabLogicTheme::kAmberTape.darker (0.28f),
+            juce::Colour (0xff275d73),
+            juce::Colour (0xff674194)
+        };
+        L.exprBtn.setColour (juce::TextButton::buttonColourId, cols[m]);
+        L.exprBtn.setColour (juce::TextButton::textColourOffId, m > 0 ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream);
+    }
+
     void syncKeysLayerToTrack (int idx)
     {
         if (idx < 0 || idx >= 4) return;
@@ -3492,7 +3657,8 @@ private:
             zone->fadeLowNotes = L.fadeLow; zone->fadeHighNotes = L.fadeHigh;
             zone->minVel = L.minVel; zone->maxVel = L.maxVel;
             zone->octaveShift = L.octaveShift; zone->transposeSt = globalTransposeSt;
-            zone->respondToExpression = L.exprBtn.getToggleState();
+            zone->respondToExpression = (L.exprMode > 0);
+            zone->expressionMode = L.exprMode;
             zone->layerMuted = ! on;
         }
     }
@@ -4125,6 +4291,42 @@ private:
                 keysLayers[static_cast<size_t> (i)].volSlider.setValue (-60.0 + norm * 66.0, juce::sendNotificationSync);
             }
 
+        // 1.4. Physical Expression Pedal (CC11) -> sweep Drone Filter & pulse Bitwig parameter rings when any enabled layer uses P+DRN!
+        {
+            auto& trk = LiveMidiActivityTracker::instance();
+            const uint32_t eSer = trk.exprSerial.load (std::memory_order_relaxed);
+            if (eSer != lastSeenExprSerial)
+            {
+                lastSeenExprSerial = eSer;
+                const int ccVal = trk.lastExpressionCc.load (std::memory_order_relaxed);
+                if (ccVal >= 0)
+                {
+                    const float norm = static_cast<float> (ccVal) / 127.0f;
+                    bool driveDrone = false;
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        if (keysLayers[static_cast<size_t> (i)].enableBtn.getToggleState() && keysLayers[static_cast<size_t> (i)].exprMode > 0)
+                            keysLayers[static_cast<size_t> (i)].lastModMs = juce::Time::getMillisecondCounterHiRes();
+                        if (keysLayers[static_cast<size_t> (i)].enableBtn.getToggleState() && keysLayers[static_cast<size_t> (i)].exprMode == 3)
+                            driveDrone = true;
+                    }
+                    if (driveDrone && droneFilterKnob != nullptr)
+                    {
+                        droneFilterKnob->setValue (norm, true);
+                        droneFilterKnob->pulseActivity (juce::Colour (0xff9b66e0));
+                    }
+                }
+            }
+        }
+
+        // Smoothly repaint any active Bitwig modulation halos on knobs
+        auto tickKnob = [] (std::unique_ptr<NordRotaryKnob>& k) { if (k != nullptr && k->isModHaloActive()) k->repaint(); };
+        for (auto& mk : macroKnobs) tickKnob (mk);
+        tickKnob (droneFilterKnob); tickKnob (droneVolKnob);
+        tickKnob (fxModRateK); tickKnob (fxModDepthK); tickKnob (fxDriveAmtK); tickKnob (fxToneTiltK);
+        tickKnob (fxEqLowK); tickKnob (fxEqMidK); tickKnob (fxEqHighK);
+        tickKnob (fxDelayFdbkK); tickKnob (fxDelayMixK); tickKnob (fxRevDecayK); tickKnob (fxRevMixK); tickKnob (fxCompAmtK);
+
         // 1.5. Nord-Style "Learn Split" listener (right-click a layer row -> play Lowest then Highest key on Roland!)
         if (learnSplitLayerIdx >= 0 && learnSplitLayerIdx < 4)
         {
@@ -4243,6 +4445,7 @@ private:
     int learnSplitStep = 0;
     int learnSplitFirstNote = 21;
     uint32_t lastLearnedNoteSerial = 0;
+    uint32_t lastSeenExprSerial = 0;
     std::array<juce::TextButton, 12> droneKeyBtns;
     juce::Rectangle<int> setlistBounds, patchesBounds, droneBounds;
 

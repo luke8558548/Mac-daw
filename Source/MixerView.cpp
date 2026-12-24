@@ -328,7 +328,10 @@ void MixerView::Strip::refreshPluginSlots()
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
         if (s < fxs.size())
+        {
             slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
+            slot.bindMixPlugin (fxs[s]);
+        }
         else
             slot.setSlotState ("+ FX", false, false);
     }
@@ -663,7 +666,10 @@ void MixerView::MasterStrip::refreshMasterSlots()
     {
         auto& slot = masterFxSlots[static_cast<size_t> (s)];
         if (s < fxs.size())
+        {
             slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
+            slot.bindMixPlugin (fxs[s]);
+        }
         else
             slot.setSlotState ("+ Master FX", false, false);
     }

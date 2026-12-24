@@ -6,6 +6,7 @@
 #include "FlexWarpEngine.h"
 #include "TrackFreezeEngine.h"
 #include "TrackVersions.h"
+#include "AudioStemMidiEngine.h"
 #include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
 
@@ -1601,6 +1602,14 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
         m.addSubMenu ("Flex Time & Rhythm (Signalsmith)", flx);
         m.addItem (75, "Edit Pitch in Melodyne (Slot 1)");
 
+        // Audio-to-MIDI & 4-Stem Splitter (Logic 11.2 / Studio One 7!)
+        juce::PopupMenu aiAudio;
+        aiAudio.addItem (76, "Extract Melody to MIDI Track");
+        aiAudio.addItem (77, "Extract Chords to MIDI Track");
+        aiAudio.addSeparator();
+        aiAudio.addItem (78, "Split into 4 Stems (Vocals / Drums / Bass / Keys-Other)");
+        m.addSubMenu ("Audio-to-MIDI & Stem Splitter", aiAudio);
+
         // Take Folder & Comping submenu
         juce::PopupMenu tk;
         if (wcCur->hasAnyTakes() && wcCur->getNumTakes (false) > 1)
@@ -1799,6 +1808,27 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
             case 75:
                 safeThis->setSelectedTrackIndex (trackIdx);
                 safeThis->openMelodyneOnSelectedTrack();
+                break;
+            case 76:
+            case 77:
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    TabLogicAudioIntelligence::extractMidiFromWaveClip (safeThis->edit, *wc, id == 77, &msg);
+                    if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                }
+                break;
+            case 78:
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    TabLogicAudioIntelligence::splitStemsFromWaveClip (safeThis->edit, *wc, &msg);
+                    if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                }
                 break;
             case 73:
                 if (auto* tr = dynamic_cast<te::AudioTrack*> (safeThis->selectedClip->getTrack()))

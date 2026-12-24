@@ -15,6 +15,8 @@ data class StageState(
     val droneQuick: Int = 0,   // 0=Warm, 1=Ambient, 2=Shimmer
     val droneFilter: Int = 78, // 0..100
     val droneVol: Int = 72,    // 0..100
+    val droneFadeIn: Int = 30,  // tenths of a second (30 = 3.0s)
+    val droneFadeOut: Int = 50, // tenths of a second (50 = 5.0s)
     val liveChord: String = "",
     val songIdx: Int = 0,
     val songs: List<String> = listOf("Sunday Opener"),
@@ -61,6 +63,8 @@ data class StageState(
                     droneQuick = o.optInt("droneQuick", fallback.droneQuick),
                     droneFilter = o.optInt("droneFilter", fallback.droneFilter),
                     droneVol = o.optInt("droneVol", fallback.droneVol),
+                    droneFadeIn = o.optInt("droneFadeIn", fallback.droneFadeIn),
+                    droneFadeOut = o.optInt("droneFadeOut", fallback.droneFadeOut),
                     liveChord = o.optString("chord", ""),
                     songIdx = o.optInt("songIdx", fallback.songIdx),
                     songs = strArr("songs", fallback.songs),

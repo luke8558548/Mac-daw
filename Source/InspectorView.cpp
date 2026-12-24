@@ -933,7 +933,10 @@ void InspectorView::refreshFromEdit()
         {
             auto& slot = fxSlots[static_cast<size_t> (s)];
             if (s < fxs.size())
+            {
                 slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
+                slot.bindMixPlugin (fxs[s]);
+            }
             else
                 slot.setSlotState ("+ Audio FX", false, false);
         }
@@ -971,7 +974,10 @@ void InspectorView::refreshFromEdit()
         {
             auto& slot = masterFxSlots[static_cast<size_t> (s)];
             if (s < auxFxs.size())
+            {
                 slot.setSlotState (auxFxs[s]->getName(), true, ! auxFxs[s]->isEnabled());
+                slot.bindMixPlugin (auxFxs[s]);
+            }
             else
                 slot.setSlotState ("+ Bus FX", false, false);
         }
@@ -1002,7 +1008,10 @@ void InspectorView::refreshFromEdit()
         {
             auto& slot = masterFxSlots[static_cast<size_t> (s)];
             if (s < masterFxs.size())
+            {
                 slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
+                slot.bindMixPlugin (masterFxs[s]);
+            }
             else
                 slot.setSlotState ("+ Master FX", false, false);
         }

@@ -155,6 +155,8 @@ public:
         int droneQuick = 0; // 0=Warm, 1=Ambient, 2=Shimmer
         int droneFilter = 78; // 0..100
         int droneVol = 72;    // 0..100
+        int droneFadeInTenths = 30;  // 30 = 3.0s
+        int droneFadeOutTenths = 50; // 50 = 5.0s
         juce::String liveChord;
         int songIndex = 0;
         juce::StringArray songTitles;
@@ -186,6 +188,8 @@ public:
         o->setProperty ("droneQuick", s.droneQuick);
         o->setProperty ("droneFilter", s.droneFilter);
         o->setProperty ("droneVol", s.droneVol);
+        o->setProperty ("droneFadeIn", s.droneFadeInTenths);
+        o->setProperty ("droneFadeOut", s.droneFadeOutTenths);
         o->setProperty ("chord", s.liveChord);
         o->setProperty ("songIdx", s.songIndex);
         o->setProperty ("patchIdx", s.patchIndex);

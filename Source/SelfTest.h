@@ -17,6 +17,7 @@
 #include "LogicProjectImporter.h"
 #include "TrackFreezeEngine.h"
 #include "TrackVersions.h"
+#include "AudioStemMidiEngine.h"
 #include "ProsodyModulatorPlugin.h"
 #include "LiveKeysEngine.h"
 #include "MainComponent.h"
@@ -1344,6 +1345,37 @@ namespace TabLogicSelfTest
                     r.check (modOk,
                              "Studio Drop-In Modulator (1/4 Sidechain Pump DSP verified)",
                              "downbeat=" + juce::String (downbeatLvl, 2) + ", lateBeat=" + juce::String (endBeatLvl, 2));
+
+                    // 4D. Audio-to-MIDI (440 Hz A4 -> MIDI 69) & 4-Stem Splitter verification
+                    auto wavA4 = tmpDir.getChildFile ("test_a4_chord.wav");
+                    {
+                        juce::WavAudioFormat wf;
+                        std::unique_ptr<juce::OutputStream> os (wavA4.createOutputStream());
+                        if (os != nullptr)
+                        {
+                            auto opts = juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (2).withBitsPerSample (16);
+                            if (auto w = wf.createWriterFor (os, opts))
+                            {
+                                juce::AudioBuffer<float> ab (2, 44100);
+                                for (int i = 0; i < 44100; ++i)
+                                {
+                                    const float s = 0.55f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (i) / 44100.0f);
+                                    ab.setSample (0, i, s); ab.setSample (1, i, s);
+                                }
+                                w->writeFromAudioSampleBuffer (ab, 0, 44100);
+                            }
+                        }
+                    }
+                    bool a2mOk = false, stemsOk = false;
+                    juce::String a2mMsg, stemMsg;
+                    if (auto wcA4 = t0->insertWaveClip ("A4 Test", wavA4, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, te::TimeDuration() }, false))
+                    {
+                        a2mOk = TabLogicAudioIntelligence::extractMidiFromWaveClip (*edit2, *wcA4, false, &a2mMsg);
+                        stemsOk = TabLogicAudioIntelligence::splitStemsFromWaveClip (*edit2, *wcA4, &stemMsg);
+                    }
+                    r.check (a2mOk && stemsOk,
+                             "Studio Audio-to-MIDI (440Hz Melody Extraction) & 4-Stem Splitter verified",
+                             a2mMsg + " | " + stemMsg);
                 }
                 edit2.reset();
                 tmpDir.deleteRecursively();

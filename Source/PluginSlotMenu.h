@@ -36,18 +36,45 @@ namespace TabLogicPluginSlots
         bool isHovered = false;
         int  dragDeltaSteps = 0;
         int  dragStartY = 0;
+        int  dragStartX = 0;
         bool didDragReorder = false;
+        bool draggingMix = false;
+        float mixStartNorm = 1.0f;
+        te::AutomatableParameter::Ptr mixParam;
 
         std::function<void ()> onOpenGui;
         std::function<void ()> onToggleBypass;
         std::function<void ()> onOpenMenu;
         std::function<void (int deltaSteps)> onReorderDelta;
 
+        /** LUNA-style inline Wet/Dry Mix binding: auto-detects the plugin's Mix/Dry-Wet parameter! */
+        void bindMixPlugin (te::Plugin* p)
+        {
+            mixParam = nullptr;
+            if (p == nullptr) return;
+            const auto params = p->getAutomatableParameters();
+            static const char* kMixKeywords[] = { "dry/wet", "dry wet", "wet/dry", "mix", "wet", "blend", "depth", "amount" };
+            for (const char* kw : kMixKeywords)
+            {
+                for (auto* ap : params)
+                {
+                    if (ap == nullptr) continue;
+                    const auto nm = ap->getParameterName().toLowerCase();
+                    if (nm.contains (kw) && ! nm.contains ("pre") && ! nm.contains ("side"))
+                    {
+                        mixParam = ap;
+                        return;
+                    }
+                }
+            }
+        }
+
         void setSlotState (const juce::String& text, bool occupied, bool bypassed)
         {
             labelText = text;
             hasPlugin = occupied;
             isBypassed = bypassed;
+            if (! occupied) mixParam = nullptr;
             repaint();
         }
 
@@ -272,7 +299,35 @@ namespace TabLogicPluginSlots
             g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.55f)
                                     : (hasPlugin ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream));
             g.setFont (TabLogicTheme::uiFont (hasPlugin ? 9.5f : 8.8f, hasPlugin));
-            g.drawText (labelText, textArea, juce::Justification::centredLeft, true);
+            if (draggingMix && mixParam != nullptr)
+            {
+                const int pct = juce::roundToInt (mixParam->getCurrentNormalisedValue() * 100.0f);
+                g.setColour (TabLogicTheme::kLcdText);
+                g.drawText ("MIX  " + juce::String (pct) + "%", textArea, juce::Justification::centredLeft, true);
+            }
+            else
+            {
+                g.drawText (labelText, textArea, juce::Justification::centredLeft, true);
+            }
+
+            // LUNA-style Inline Draggable Wet/Dry Mix Micro-Bar + Glowing Dot along bottom edge!
+            if (kind == SlotKind::AudioFx && hasPlugin && ! isBypassed && mixParam != nullptr)
+            {
+                const float norm = juce::jlimit (0.0f, 1.0f, mixParam->getCurrentNormalisedValue());
+                const float barX = b.getX() + 6.0f;
+                const float barW = juce::jmax (12.0f, b.getWidth() - 24.0f);
+                const float barY = b.getBottom() - 2.6f;
+                g.setColour (TabLogicTheme::kForestBg.withAlpha (0.75f));
+                g.fillRoundedRectangle (barX, barY, barW, 1.8f, 0.9f);
+                g.setColour (draggingMix ? TabLogicTheme::kLcdText : TabLogicTheme::kAmberTape.withAlpha (isHovered ? 0.92f : 0.62f));
+                g.fillRoundedRectangle (barX, barY, barW * norm, 1.8f, 0.9f);
+                if (isHovered || draggingMix)
+                {
+                    const float dx = barX + barW * norm;
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.fillEllipse (dx - 2.4f, barY - 1.5f, 4.8f, 4.8f);
+                }
+            }
 
             g.setColour (hasPlugin ? TabLogicTheme::kWalnutRail.withAlpha (0.78f)
                                    : TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
@@ -293,16 +348,29 @@ namespace TabLogicPluginSlots
         void mouseDown (const juce::MouseEvent& e) override
         {
             dragStartY = e.y;
+            dragStartX = e.x;
             dragDeltaSteps = 0;
             didDragReorder = false;
+            draggingMix = false;
+            if (mixParam != nullptr)
+                mixStartNorm = mixParam->getCurrentNormalisedValue();
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            if (kind == SlotKind::AudioFx && hasPlugin && onReorderDelta != nullptr)
+            if (kind == SlotKind::AudioFx && hasPlugin)
             {
+                const int dx = e.x - dragStartX;
                 const int dy = e.y - dragStartY;
-                if (std::abs (dy) >= 12)
+                if (! didDragReorder && mixParam != nullptr && (draggingMix || (std::abs (dx) >= 7 && std::abs (dx) > std::abs (dy) * 1.4)))
+                {
+                    draggingMix = true;
+                    const float next = juce::jlimit (0.0f, 1.0f, mixStartNorm + static_cast<float> (dx) / 95.0f);
+                    mixParam->setNormalisedParameter (next, juce::sendNotificationSync);
+                    repaint();
+                    return;
+                }
+                if (! draggingMix && onReorderDelta != nullptr && std::abs (dy) >= 12)
                 {
                     didDragReorder = true;
                     dragDeltaSteps = (dy < 0) ? -1 : 1;
@@ -313,6 +381,12 @@ namespace TabLogicPluginSlots
 
         void mouseUp (const juce::MouseEvent& e) override
         {
+            if (draggingMix)
+            {
+                draggingMix = false;
+                repaint();
+                return;
+            }
             if (didDragReorder && dragDeltaSteps != 0 && onReorderDelta != nullptr)
             {
                 const int steps = dragDeltaSteps;

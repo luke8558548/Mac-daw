@@ -1,7 +1,14 @@
 package nz.activatemusic.tablogicremote
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -11,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,8 +41,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -44,6 +54,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // Botanical Analog + Nord Stage 4 Palette matching TabLogic Live on macOS
 private val BgDeepForest   = Color(0xFF101513)
@@ -119,6 +131,22 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
     var dimLevel by remember { mutableIntStateOf(0) }
     // Stage Safety Lock: prevents accidental Panic or Song Prev/Next bumps mid-chorus!
     var stageLocked by remember { mutableStateOf(false) }
+    // Tab Ultra 14.6" / Fold Split-Screen PDF Chord Chart Viewer!
+    var showChartsSplit by remember { mutableStateOf(false) }
+    var chartPdfUri by remember { mutableStateOf<Uri?>(null) }
+    var chartNightMode by remember { mutableStateOf(true) }
+
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+            chartPdfUri = uri
+            showChartsSplit = true
+        }
+    }
 
     val requiredPerms = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -170,13 +198,62 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
                 compact = !isTabUltra && !isFoldUnfolded,
                 dimLevel = dimLevel,
                 stageLocked = stageLocked,
+                chartsActive = showChartsSplit,
                 onCycleDim = { dimLevel = (dimLevel + 1) % 3 },
                 onToggleLock = { stageLocked = !stageLocked },
+                onToggleCharts = { showChartsSplit = !showChartsSplit },
                 onCmd = { c, a, b -> conn.sendCommand(c, a, b) },
                 onConnectionClick = { showConnectSheet = true }
             )
 
             when {
+                // =============================================================
+                // TAB ULTRA 14.6" / FOLD SPLIT-SCREEN: PDF CHORD CHARTS + LIVE STAGE!
+                // =============================================================
+                showChartsSplit && (isTabUltra || isFoldUnfolded) -> {
+                    var rightDeckTab by remember { mutableIntStateOf(0) } // 0=Stage & Drone, 1=FX & Macros
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // LEFT 53%: Native PDF Chord Chart Viewer (Open Heaven 26 Charts, etc.)
+                        PdfChordChartPane(
+                            pdfUri = chartPdfUri,
+                            nightMode = chartNightMode,
+                            onToggleNight = { chartNightMode = !chartNightMode },
+                            onPickPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier
+                                .weight(0.53f)
+                                .fillMaxHeight()
+                        )
+
+                        // RIGHT 47%: Full Live Stage Controls right beside your Chart!
+                        Column(
+                            modifier = Modifier
+                                .weight(0.47f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StageTogglePill("STAGE + DRONE", rightDeckTab == 0, AmberTape, Modifier.weight(1f)) { rightDeckTab = 0 }
+                                StageTogglePill("FX + MACROS", rightDeckTab == 1, PurpleAccent, Modifier.weight(1f)) { rightDeckTab = 1 }
+                            }
+                            if (rightDeckTab == 0) {
+                                PresetsAndSectionsCard(stage, conn)
+                                LayersMixerCard(stage, conn)
+                                DronePadCard(stage, conn)
+                            } else {
+                                NordFxRackCard(stage, conn, columns = if (isTabUltra) 2 else 1)
+                                MacrosCard(stage, conn, columns = if (isTabUltra) 4 else 2)
+                            }
+                        }
+                    }
+                }
+
                 // =============================================================
                 // SAMSUNG TAB ULTRA (14.6" FULL STAGE CONSOLE — ALL CONTROLS LIVE)
                 // =============================================================
@@ -342,8 +419,10 @@ private fun TopStageHeader(
     compact: Boolean,
     dimLevel: Int,
     stageLocked: Boolean,
+    chartsActive: Boolean,
     onCycleDim: () -> Unit,
     onToggleLock: () -> Unit,
+    onToggleCharts: () -> Unit,
     onCmd: (String, String, String) -> Unit,
     onConnectionClick: () -> Unit
 ) {
@@ -451,6 +530,10 @@ private fun TopStageHeader(
             }
 
             if (!compact) {
+                StageTogglePill("CHARTS", chartsActive, CyanAccent) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleCharts()
+                }
                 StageActionButton("TAP", Color(0xFF24342D), LcdText) { handleTapTempo() }
                 StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1052,6 +1135,24 @@ private fun DronePadCard(stage: StageState, conn: StageConnectionManager) {
                 }
             }
 
+            // Separate Drone Fade-In & Fade-Out quick steppers synced over Bluetooth!
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val fadeInSteps = listOf(5, 15, 30, 50, 80, 120)
+                val fadeOutSteps = listOf(5, 15, 30, 50, 80, 120, 160)
+                val inLabel = String.format("IN %.1fs", stage.droneFadeIn / 10f)
+                val outLabel = String.format("OUT %.1fs", stage.droneFadeOut / 10f)
+                StageTogglePill(inLabel, true, Color(0xFF2B6073), Modifier.weight(1f)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val next = fadeInSteps.firstOrNull { it > stage.droneFadeIn } ?: fadeInSteps.first()
+                    conn.sendCommand("droneFadeIn", next.toString())
+                }
+                StageTogglePill(outLabel, true, Color(0xFF5A457A), Modifier.weight(1f)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val next = fadeOutSteps.firstOrNull { it > stage.droneFadeOut } ?: fadeOutSteps.first()
+                    conn.sendCommand("droneFadeOut", next.toString())
+                }
+            }
+
             // Fat FILTER & VOL Faders right over Bluetooth!
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1119,6 +1220,180 @@ private fun DronePadCard(stage: StageState, conn: StageConnectionManager) {
                             Text(k, color = if (active) Color.White else CreamText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfChordChartPane(
+    pdfUri: Uri?,
+    nightMode: Boolean,
+    onToggleNight: () -> Unit,
+    onPickPdf: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var pageIndex by remember(pdfUri) { mutableIntStateOf(0) }
+    var pageCount by remember(pdfUri) { mutableIntStateOf(0) }
+    var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(pdfUri, pageIndex, nightMode) {
+        if (pdfUri == null) {
+            renderedBitmap = null
+            pageCount = 0
+            return@LaunchedEffect
+        }
+        val result = withContext(Dispatchers.IO) {
+            try {
+                ctx.contentResolver.openFileDescriptor(pdfUri, "r")?.use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val count = renderer.pageCount
+                        if (count <= 0) return@withContext Pair(0, null as Bitmap?)
+                        val idx = pageIndex.coerceIn(0, count - 1)
+                        renderer.openPage(idx).use { page ->
+                            val scale = 2.1f
+                            val w = (page.width * scale).toInt().coerceIn(400, 1800)
+                            val h = (page.height * scale).toInt().coerceIn(400, 2400)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(bmp)
+                            c.drawColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                            if (nightMode) {
+                                // Invert to calm dark-slate stage background with warm cream chords!
+                                val nightBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                val nc = android.graphics.Canvas(nightBmp)
+                                val paint = Paint()
+                                val invert = ColorMatrix(
+                                    floatArrayOf(
+                                        -0.88f, 0f, 0f, 0f, 236f,
+                                        0f, -0.88f, 0f, 0f, 232f,
+                                        0f, 0f, -0.84f, 0f, 218f,
+                                        0f, 0f, 0f, 1f, 0f
+                                    )
+                                )
+                                paint.colorFilter = ColorMatrixColorFilter(invert)
+                                nc.drawBitmap(bmp, 0f, 0f, paint)
+                                bmp.recycle()
+                                Pair(count, nightBmp)
+                            } else {
+                                Pair(count, bmp)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                Pair(0, null)
+            }
+        }
+        if (result != null) {
+            pageCount = result.first
+            renderedBitmap = result.second
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(CardBg)
+            .border(1.dp, WalnutBright, RoundedCornerShape(10.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(CyanAccent)
+        )
+        // Chart Toolbar: Load PDF, Night Invert, Prev/Next Page!
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(HeaderBg)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "CHORD CHART",
+                color = LcdText,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 11.sp,
+                letterSpacing = 0.7.sp
+            )
+            StageActionButton("LOAD PDF", Color(0xFF244D60), Color.White) { onPickPdf() }
+            StageTogglePill(if (nightMode) "NIGHT" else "PAPER", nightMode, PurpleAccent) { onToggleNight() }
+            Spacer(Modifier.weight(1f))
+            if (pageCount > 1) {
+                StageActionButton("◀", CardDark, CreamText) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (pageIndex > 0) pageIndex--
+                }
+                Text(
+                    text = "${pageIndex + 1} / $pageCount",
+                    color = AmberTape,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+                StageActionButton("▶", CardDark, CreamText) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (pageIndex < pageCount - 1) pageIndex++
+                }
+            }
+        }
+
+        // Rendered PDF Page with tap-left / tap-right quick page turns!
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(if (nightMode) Color(0xFF141816) else Color(0xFFF3F1EA))
+                .pointerInput(pageCount, pageIndex) {
+                    detectTapGestures { offset ->
+                        if (pageCount > 1) {
+                            if (offset.x < size.width * 0.30f && pageIndex > 0) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                pageIndex--
+                            } else if (offset.x > size.width * 0.70f && pageIndex < pageCount - 1) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                pageIndex++
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = renderedBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "PDF Chord Chart Page",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(6.dp)
+                )
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Text(
+                        text = "Split-Screen Music Stand",
+                        color = LcdText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = "Load any PDF chord chart from your Samsung Tab Ultra (e.g. Open Heaven 26 - Charts) to read charts side-by-side with live Scenes, Drone, and Layer Faders.",
+                        color = MutedCream,
+                        fontSize = 13.sp
+                    )
+                    StageActionButton("LOAD PDF CHORD CHART", AmberTape, Color.Black) { onPickPdf() }
                 }
             }
         }
