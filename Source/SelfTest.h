@@ -18,6 +18,10 @@
 #include "TrackFreezeEngine.h"
 #include "TrackVersions.h"
 #include "AudioStemMidiEngine.h"
+#include "AudioEditorView.h"
+#include "MasteringSuiteView.h"
+#include "LiveMidiFeedback.h"
+#include "LiveStageRigSerializer.h"
 #include "ProsodyModulatorPlugin.h"
 #include "LiveKeysEngine.h"
 #include "MainComponent.h"
@@ -1374,8 +1378,159 @@ namespace TabLogicSelfTest
                         stemsOk = TabLogicAudioIntelligence::splitStemsFromWaveClip (*edit2, *wcA4, &stemMsg);
                     }
                     r.check (a2mOk && stemsOk,
-                             "Studio Audio-to-MIDI (440Hz Melody Extraction) & 4-Stem Splitter verified",
+                             "Studio Audio-to-MIDI (440Hz Melody Extraction) & STFT HPSS 4-Stem Splitter verified",
                              a2mMsg + " | " + stemMsg);
+
+                    // 4E. Studio Timeline Track Automation Lanes (Curved Ramps + Mode + Plugin Param Target)
+                    {
+                        TimelineView tlAuto (*edit2);
+                        tlAuto.setBounds (0, 0, 1200, 400);
+                        tlAuto.toggleAutomation();
+                        tlAuto.setTrackAutomationTarget (0, "vol", "Volume");
+                        tlAuto.setTrackAutomationWriteMode (0, 1); // Touch
+                        bool autoOk = false;
+                        juce::String autoDetail;
+                        if (auto* ap = tlAuto.getAutoParamForTrack (*t0))
+                        {
+                            auto& c = ap->getCurve();
+                            c.clear (nullptr);
+                            c.addPoint (te::TimePosition::fromSeconds (0.0), 0.2f, 0.0f, nullptr);
+                            c.addPoint (te::TimePosition::fromSeconds (2.0), 0.9f, 0.0f, nullptr);
+                            const float linMid = c.getValueAt (te::TimePosition::fromSeconds (1.0), 0.0f);
+                            c.setCurveValue (0, 0.35f, nullptr);
+                            const float curvMid = c.getValueAt (te::TimePosition::fromSeconds (1.0), 0.0f);
+                            autoDetail = "pts=" + juce::String (c.getNumPoints())
+                                       + ", lin=" + juce::String (linMid, 3)
+                                       + ", curved=" + juce::String (curvMid, 3);
+                            autoOk = (c.getNumPoints() == 2 && std::abs (linMid - 0.55f) < 0.05f && std::abs (curvMid - linMid) > 0.03f);
+                        }
+                        r.check (autoOk, "Studio Timeline Automation Lanes (Curved Breakpoints + Touch Mode verified)", autoDetail);
+                    }
+
+                    // 4F. Studio Audio Editor: Normalize (-1 dBFS) & Strip Silence
+                    {
+                        auto wavSil = tmpDir.getChildFile ("test_silence_norm.wav");
+                        {
+                            juce::WavAudioFormat wf;
+                            std::unique_ptr<juce::OutputStream> os (wavSil.createOutputStream());
+                            if (os != nullptr)
+                            {
+                                auto opts = juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (2).withBitsPerSample (16);
+                                if (auto w = wf.createWriterFor (os, opts))
+                                {
+                                    juce::AudioBuffer<float> ab (2, 44100);
+                                    ab.clear();
+                                    // 0.3s silence + 0.4s quiet -12 dBFS sine + 0.3s silence
+                                    for (int i = 13230; i < 30870; ++i)
+                                    {
+                                        const float s = 0.25f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (i) / 44100.0f);
+                                        ab.setSample (0, i, s); ab.setSample (1, i, s);
+                                    }
+                                    w->writeFromAudioSampleBuffer (ab, 0, 44100);
+                                }
+                            }
+                        }
+                        bool normOk = false, stripOk = false;
+                        juce::String nMsg, sMsg;
+                        if (auto wcSil = t0->insertWaveClip ("SilenceTest", wavSil, { { te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (3.0) }, te::TimeDuration() }, false))
+                        {
+                            normOk = AudioEditorView::normalizeWaveClip (*wcSil, -1.0f, &nMsg) && wcSil->getGainDB() > 9.0f;
+                            stripOk = AudioEditorView::stripSilenceWaveClip (*wcSil, -42.0f, &sMsg)
+                                      && wcSil->getPosition().getLength().inSeconds() < 0.55;
+                        }
+                        r.check (normOk && stripOk, "Studio Audio Editor (Normalize -1 dBFS & Strip Silence verified)", nMsg + " | " + sMsg);
+                    }
+
+                    // 4G. Broadcast Mastering Suite (ITU-R BS.1770 LUFS, True Peak, 31-Band RTA @ 1kHz, Phase Correlation!)
+                    {
+                        ProsodyMasterAnalyzerEngine mAn;
+                        mAn.prepare (48000.0);
+                        const float amp = juce::Decibels::decibelsToGain (-14.0f);
+                        juce::AudioBuffer<float> tone (2, 512);
+                        int phase = 0;
+                        for (int blk = 0; blk < 180; ++blk)
+                        {
+                            for (int i = 0; i < 512; ++i, ++phase)
+                            {
+                                const float s = amp * std::sin (2.0f * juce::MathConstants<float>::pi * 1000.0f * static_cast<float> (phase) / 48000.0f);
+                                tone.setSample (0, i, s);
+                                tone.setSample (1, i, s);
+                            }
+                            mAn.processBlock (tone.getReadPointer (0), tone.getReadPointer (1), 512);
+                        }
+                        const float lufs = mAn.getIntegratedLufs();
+                        const float tp   = mAn.getTruePeakDb();
+                        const float corrInPhase = mAn.getCorrelation();
+                        const float band1k = mAn.getBandDb (17); // 1000 Hz band
+                        const float band63 = mAn.getBandDb (5);  // 63 Hz band
+
+                        // Now feed inverted stereo (L = -R) for ~1.3s to verify phase correlation meter catches phase issues!
+                        for (int blk = 0; blk < 130; ++blk)
+                        {
+                            for (int i = 0; i < 512; ++i, ++phase)
+                            {
+                                const float s = amp * std::sin (2.0f * juce::MathConstants<float>::pi * 1000.0f * static_cast<float> (phase) / 48000.0f);
+                                tone.setSample (0, i, s);
+                                tone.setSample (1, i, -s);
+                            }
+                            mAn.processBlock (tone.getReadPointer (0), tone.getReadPointer (1), 512);
+                        }
+                        const float corrInv = mAn.getCorrelation();
+
+                        const bool mastOk = (lufs > -16.0f && lufs < -11.0f)
+                                            && (tp > -14.8f && tp < -13.2f)
+                                            && (band1k > band63 + 25.0f)
+                                            && (corrInPhase > 0.95f) && (corrInv < -0.90f);
+                        r.check (mastOk,
+                                 "Studio Broadcast Mastering Suite (BS.1770 LUFS, True Peak, 31-Band RTA & Phase Correlation)",
+                                 "LUFS=" + juce::String (lufs, 1) + ", TP=" + juce::String (tp, 1)
+                                 + ", 1k=" + juce::String (band1k, 1) + "dB, corr=" + juce::String (corrInPhase, 2) + "/" + juce::String (corrInv, 2));
+                    }
+
+                    // 4H. Stage Bidirectional MIDI Feedback SysEx + Studio->Stage Instrument Preset Serializer
+                    {
+                        const auto syx = LiveHardwareMidiFeedback::buildLaunchControlOledSysEx ("Open Heaven", "2. Chorus Pad");
+                        const auto* raw = syx.getRawData();
+                        const bool syxOk = syx.isSysEx() && syx.getRawDataSize() > 16
+                                           && raw[1] == 0x00 && raw[2] == 0x20 && raw[3] == 0x29;
+                        auto xml = LiveStageRigSerializer::captureStudioInstrumentsForStage (*edit2);
+                        const bool serOk = (xml != nullptr && xml->hasTagName ("StagePlugins"));
+                        r.check (syxOk && serOk, "Stage Bidirectional XL3 SysEx Feedback & Full Plugin State Serializer verified");
+                    }
+
+                    // 4I. STFT HPSS 4-Stem Complementary Sum & Band Separation Verification
+                    {
+                        const int Ns = 44100;
+                        juce::AudioBuffer<float> mix (2, Ns), voc, drm, bas, oth;
+                        for (int i = 0; i < Ns; ++i)
+                        {
+                            const float t = static_cast<float> (i) / 44100.0f;
+                            const float bassSig = 0.35f * std::sin (2.0f * juce::MathConstants<float>::pi * 80.0f * t);
+                            const float vocSig  = 0.30f * std::sin (2.0f * juce::MathConstants<float>::pi * 880.0f * t);
+                            const float sideSig = 0.20f * std::sin (2.0f * juce::MathConstants<float>::pi * 2200.0f * t);
+                            mix.setSample (0, i, bassSig + vocSig + sideSig);
+                            mix.setSample (1, i, bassSig + vocSig - sideSig);
+                        }
+                        TabLogicAudioIntelligence::separateStereoBufferStftHpss (mix, 44100.0, voc, drm, bas, oth);
+                        const float basRms = bas.getRMSLevel (0, 4096, Ns - 8192);
+                        const float vocRms = voc.getRMSLevel (0, 4096, Ns - 8192);
+                        const float othRms = oth.getRMSLevel (0, 4096, Ns - 8192);
+                        // Verify complementary sum preserves original signal energy!
+                        float sumSq = 0.0f, origSq = 0.0f;
+                        for (int i = 4096; i < Ns - 4096; ++i)
+                        {
+                            const float s = voc.getSample (0, i) + drm.getSample (0, i) + bas.getSample (0, i) + oth.getSample (0, i);
+                            const float o = mix.getSample (0, i);
+                            sumSq += s * s; origSq += o * o;
+                        }
+                        const float energyRatio = std::sqrt (sumSq / juce::jmax (1e-6f, origSq));
+                        const bool hpssOk = (basRms > 0.15f && vocRms > 0.12f && othRms > 0.08f
+                                             && energyRatio > 0.96f && energyRatio < 1.04f);
+                        r.check (hpssOk,
+                                 "Studio STFT HPSS + Mid/Side Wiener 4-Stem Separation & Complementary Reconstruction",
+                                 "bas=" + juce::String (basRms, 3) + ", voc=" + juce::String (vocRms, 3)
+                                 + ", oth=" + juce::String (othRms, 3) + ", sumRatio=" + juce::String (energyRatio, 3));
+                    }
                 }
                 edit2.reset();
                 tmpDir.deleteRecursively();

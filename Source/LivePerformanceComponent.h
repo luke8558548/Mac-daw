@@ -5,6 +5,8 @@
 #include "TabLogicLookAndFeel.h"
 #include "LiveControllerRouter.h"
 #include "LiveMidiMapper.h"
+#include "LiveMidiFeedback.h"
+#include "LiveStageRigSerializer.h"
 #include "LiveControllerVisualWindow.h"
 #include "LiveBluetoothRemote.h"
 #include "LiveKeysEngine.h"
@@ -716,16 +718,10 @@ public:
         clickBtn.onClick = [this] { if (edit) edit->clickTrackEnabled = clickBtn.getToggleState(); };
         addAndMakeVisible (clickBtn);
 
-        clickIemBtn.setClickingTogglesState (true);
+        clickIemBtn.setClickingTogglesState (false);
         clickIemBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        clickIemBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
-        clickIemBtn.setTooltip ("Route Click & Cue to Outputs 3-4 (In-Ear Monitors) instead of FOH Out 1-2");
-        clickIemBtn.onClick = [this]
-        {
-            clickToIem34 = clickIemBtn.getToggleState();
-            clickIemBtn.setButtonText (clickToIem34 ? "IEM 3-4" : "FOH 1-2");
-            applyClickOutputRouting();
-        };
+        clickIemBtn.setTooltip ("Multi-Output Stage Router: Click/Guide -> IEM 3-4, Backing Stems -> Out 5-6, Keys + Drone -> FOH 1-2");
+        clickIemBtn.onClick = [this] { openMultiOutputRouterMenu(); };
         addAndMakeVisible (clickIemBtn);
 
         // Loop Section now lives inside the collapsible Backing Tracks Drawer (not cluttering top header!)
@@ -1069,12 +1065,14 @@ public:
         initDefaultScenes();
         updateSceneButtonStyles();
         updateDroneKeyStyles();
+        LiveHardwareMidiFeedback::instance().refreshDevices();
         applySelectedControllerProfile (false);
 
         scanSetlistSongs();
         loadAutoRigState();
         if (! setlist.empty())
             loadSongByIndex (juce::jlimit (0, static_cast<int> (setlist.size()) - 1, currentSongIdx >= 0 ? currentSongIdx : 0));
+        pushHardwareMidiFeedback();
 
         // Direct On-Stage Ableton MIDI Map Overlay (mounted on top of stage controls when MIDI Map is ON!)
         midiMapOverlay = std::make_unique<InlineMidiMapOverlay> (*this);
@@ -2083,27 +2081,124 @@ private:
         repaint();
     }
 
+    void openMultiOutputRouterMenu()
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("MULTI-OUTPUT STAGE BUS ROUTER");
+        m.addItem (1, "Click & Guide -> Out 1-2 (FOH Stereo)",         true, ! clickToIem34);
+        m.addItem (2, "Click & Guide -> Out 3-4 (IEM / Drummer Bus)",   true, clickToIem34);
+        m.addSeparator();
+        m.addItem (10, "Backing Stems -> Out 1-2 (FOH Stereo)",        true, stemsOutPair == 0);
+        m.addItem (11, "Backing Stems -> Out 3-4 (Dedicated Bus A)",   true, stemsOutPair == 1);
+        m.addItem (12, "Backing Stems -> Out 5-6 (Dedicated Stems Bus)",true, stemsOutPair == 2);
+        m.addSeparator();
+        const int fbOuts = LiveHardwareMidiFeedback::instance().getConnectedOutputCount();
+        m.addItem (20, "Refresh Hardware MIDI Out Feedback (" + juce::String (fbOuts) + " connected)");
+
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clickIemBtn), [this] (int res)
+        {
+            if (res == 1)      clickToIem34 = false;
+            else if (res == 2) clickToIem34 = true;
+            else if (res >= 10 && res <= 12) stemsOutPair = res - 10;
+            else if (res == 20)
+            {
+                LiveHardwareMidiFeedback::instance().refreshDevices();
+                LiveHardwareMidiFeedback::instance().resetCache();
+                pushHardwareMidiFeedback();
+                return;
+            }
+            else return;
+
+            updateMultiOutButtonLabel();
+            applyClickOutputRouting();
+        });
+    }
+
+    void updateMultiOutButtonLabel()
+    {
+        if (clickToIem34 && stemsOutPair == 2)      clickIemBtn.setButtonText ("MULTI");
+        else if (clickToIem34)                      clickIemBtn.setButtonText ("IEM 3-4");
+        else if (stemsOutPair == 2)                 clickIemBtn.setButtonText ("STM 5-6");
+        else                                        clickIemBtn.setButtonText ("FOH 1-2");
+        clickIemBtn.setColour (juce::TextButton::buttonColourId,
+                               (clickToIem34 || stemsOutPair > 0) ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
+    }
+
+    void pushHardwareMidiFeedback()
+    {
+        auto& fb = LiveHardwareMidiFeedback::instance();
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto& L = keysLayers[static_cast<size_t> (i)];
+            fb.sendTargetFeedback ("layer:" + juce::String (i), L.enableBtn.getToggleState() ? 1.0f : 0.0f);
+            fb.sendTargetFeedback ("lvol:" + juce::String (i), static_cast<float> ((L.volSlider.getValue() + 60.0) / 66.0));
+        }
+        fb.sendTargetFeedback ("scene:0", activeSceneMode == 0 ? 1.0f : 0.0f);
+        fb.sendTargetFeedback ("scene:1", activeSceneMode == 1 ? 1.0f : 0.0f);
+        fb.sendTargetFeedback ("scene:2", activeSceneMode == 2 ? 1.0f : 0.0f);
+        fb.sendTargetFeedback ("droneToggle", droneEngine.isEnabled() ? 1.0f : 0.0f);
+        fb.sendTargetFeedback ("droneFilter", droneEngine.getWarmth());
+        fb.sendTargetFeedback ("droneVol", droneEngine.getLevel());
+        for (int i = 0; i < 8; ++i)
+            if (macroKnobs[static_cast<size_t> (i)] != nullptr)
+                fb.sendTargetFeedback ("macro:" + juce::String (i), macroKnobs[static_cast<size_t> (i)]->getValue());
+        for (int m = 0; m < 6; ++m)
+            fb.sendTargetFeedback ("fxon:" + juce::String (m), fxOnBtns[static_cast<size_t> (m)].getToggleState() ? 1.0f : 0.0f);
+
+        juce::String sTitle = "Prosody Stage";
+        juce::String pName  = "Live Patch";
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+        {
+            const auto& s = setlist[static_cast<size_t> (currentSongIdx)];
+            sTitle = s.title;
+            if (s.activePatchIdx >= 0 && s.activePatchIdx < static_cast<int> (s.patches.size()))
+                pName = s.patches[static_cast<size_t> (s.activePatchIdx)].name;
+        }
+        fb.sendOledUpdate (sTitle, pName);
+    }
+
     void applyClickOutputRouting()
     {
         if (edit == nullptr) return;
-        // Route click to hardware outputs 3-4 when IEM 3-4 is toggled and a 4+ channel interface is connected
+        // Route click to hardware outputs 3-4 when IEM 3-4 is enabled and a 4+ channel interface is connected
         edit->clickTrackGain = 0.85f;
+        auto& dm = engine.getDeviceManager();
+
+        auto findOutPairName = [&dm] (const juce::StringArray& tokens) -> juce::String
+        {
+            for (int i = 0; i < dm.getNumWaveOutDevices(); ++i)
+                if (auto* dev = dm.getWaveOutDevice (i))
+                    for (const auto& tk : tokens)
+                        if (dev->getName().containsIgnoreCase (tk))
+                            return dev->getName();
+            return {};
+        };
+
         if (clickToIem34)
         {
-            auto& dm = engine.getDeviceManager();
-            for (int i = 0; i < dm.getNumWaveOutDevices(); ++i)
-            {
-                if (auto* dev = dm.getWaveOutDevice (i))
-                {
-                    if (dev->getName().contains ("3") || dev->getName().contains ("3-4") || dev->getName().contains ("Out 3"))
-                    {
-                        edit->setClickTrackOutput (dev->getName());
-                        return;
-                    }
-                }
-            }
+            const auto iemName = findOutPairName ({ "3-4", "Out 3", "Output 3", "3/4", " 3" });
+            edit->setClickTrackOutput (iemName);
         }
-        edit->setClickTrackOutput ({});
+        else
+        {
+            edit->setClickTrackOutput ({});
+        }
+
+        // Route Backing Stems (all musical tracks that aren't live keys layers/bus) to chosen output bus!
+        juce::String stemsDest;
+        if (stemsOutPair == 1)      stemsDest = findOutPairName ({ "3-4", "Out 3", "Output 3", "3/4" });
+        else if (stemsOutPair == 2) stemsDest = findOutPairName ({ "5-6", "Out 5", "Output 5", "5/6" });
+
+        for (auto* tr : te::getAudioTracks (*edit))
+        {
+            if (tr == nullptr) continue;
+            if (tr->state.getProperty ("isLiveKeysLayer", false) || tr->state.getProperty ("isLiveKeysBus", false))
+                continue;
+            if (stemsDest.isNotEmpty())
+                tr->getOutput().setOutputToDeviceID (stemsDest);
+            else
+                tr->getOutput().setOutputToDefaultDevice (false);
+        }
     }
 
     static juce::File getAutoSaveRigFile()
@@ -2133,6 +2228,7 @@ private:
         root->setAttribute ("keyboardHeightPx", keyboardHeightPx);
         root->setAttribute ("controllerId", controllerBox.getSelectedId());
         root->setAttribute ("clickToIem34", clickToIem34);
+        root->setAttribute ("stemsOutPair", stemsOutPair);
         root->setAttribute ("droneOptionIdx", droneEngine.getSelectedOptionIndex());
         root->setAttribute ("droneLayerBIdx", droneEngine.getLayerBOptionIndex());
         root->setAttribute ("droneLayerBBlend", static_cast<double> (droneEngine.getLayerBBlend()));
@@ -2182,6 +2278,9 @@ private:
                 writeSceneXml (pEl, "SceneB", p.sceneB);
             }
         }
+        // Full VST3/AU Instrument & External FX Plugin State Persistence (Keyscape, Valhalla, H-Delay, etc.!)
+        if (auto plugXml = LiveStageRigSerializer::captureStagePluginsXml (keysLayerTracks, externalFxPlugins))
+            root->addChildElement (plugXml.release());
         root->writeTo (getAutoSaveRigFile());
     }
 
@@ -2196,8 +2295,10 @@ private:
         const int ctrlId = juce::jlimit (1, 4, xml->getIntAttribute ("controllerId", 1));
         controllerBox.setSelectedId (ctrlId, juce::dontSendNotification);
         clickToIem34 = xml->getBoolAttribute ("clickToIem34", false);
-        clickIemBtn.setToggleState (clickToIem34, juce::dontSendNotification);
-        clickIemBtn.setButtonText (clickToIem34 ? "IEM 3-4" : "FOH 1-2");
+        stemsOutPair = juce::jlimit (0, 2, xml->getIntAttribute ("stemsOutPair", 0));
+        updateMultiOutButtonLabel();
+        if (auto* plugEl = xml->getChildByName ("StagePlugins"))
+            pendingRestoredPluginsXml = std::make_unique<juce::XmlElement> (*plugEl);
         {
             const int savedOpt = xml->getIntAttribute ("droneOptionIdx", -1);
             if (savedOpt >= 0 && savedOpt < droneEngine.getNumOptions())
@@ -3124,6 +3225,7 @@ private:
             macroKnobs[static_cast<size_t> (i)]->setValue (eff.macros[static_cast<size_t> (i)], false);
 
         updateSceneButtonStyles();
+        pushHardwareMidiFeedback();
         repaint();
     }
 
@@ -3656,22 +3758,77 @@ private:
             syncKeysLayerToTrack (i);
         }
 
-        // Re-apply any external FX plugins chosen in the Nord FX dropdowns!
-        for (int m = 0; m < 6; ++m)
+        // Restore full VST3/AU Instruments & External FX plugin states from auto-saved rig or Studio-exported song!
+        const juce::XmlElement* plugSource = pendingRestoredPluginsXml.get();
+        std::unique_ptr<juce::XmlElement> songPresetXml;
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
         {
-            const int selId = fxSourceBoxes[static_cast<size_t> (m)].getSelectedId();
-            for (const auto& o : fxDropdownOptions[static_cast<size_t> (m)])
-                if (o.itemId == selId && o.isExternalPlugin)
-                {
-                    if (auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *keysBusTrack, o.pluginDesc,
-                                                                              TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr))
+            const auto presetFile = setlist[static_cast<size_t> (currentSongIdx)].packageDir.getChildFile ("stage_rig_preset.xml");
+            if (presetFile.existsAsFile())
+                if (auto parsed = juce::XmlDocument::parse (presetFile))
+                    if (parsed->hasTagName ("StagePlugins"))
                     {
-                        externalFxPlugins[static_cast<size_t> (m)] = ext;
-                        ext->setEnabled (fxOnBtns[static_cast<size_t> (m)].getToggleState());
+                        songPresetXml = std::move (parsed);
+                        plugSource = songPresetXml.get();
                     }
-                    break;
-                }
         }
+
+        if (plugSource != nullptr)
+        {
+            for (auto* lEl : plugSource->getChildWithTagNameIterator ("LayerInstrument"))
+            {
+                const int slot = lEl->getIntAttribute ("slot", -1);
+                if (slot < 0 || slot >= 4 || keysLayerTracks[static_cast<size_t> (slot)] == nullptr) continue;
+                if (auto* loaded = LiveStageRigSerializer::restoreExternalPluginFromXml (
+                        *edit, *keysLayerTracks[static_cast<size_t> (slot)], *lEl, TabLogicPluginSlots::SlotKind::Instrument))
+                {
+                    auto& L = keysLayers[static_cast<size_t> (slot)];
+                    L.pluginBtn.setButtonText (loaded->getName());
+                    L.loadedInstrumentName = loaded->getName();
+                    capturePluginThumbnailDelayed (slot, te::ExternalPlugin::Ptr (loaded));
+                }
+            }
+            for (auto* fEl : plugSource->getChildWithTagNameIterator ("BusFxPlugin"))
+            {
+                const int m = fEl->getIntAttribute ("slot", -1);
+                if (m < 0 || m >= 6 || keysBusTrack == nullptr) continue;
+                if (auto* loaded = LiveStageRigSerializer::restoreExternalPluginFromXml (
+                        *edit, *keysBusTrack, *fEl, TabLogicPluginSlots::SlotKind::AudioFx))
+                {
+                    externalFxPlugins[static_cast<size_t> (m)] = loaded;
+                    fxGuiBtns[static_cast<size_t> (m)].setEnabled (true);
+                    fxGuiBtns[static_cast<size_t> (m)].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+                    if (m == 0) fxParams.modExternal = true;
+                    if (m == 1) fxParams.driveExternal = true;
+                    if (m == 2) fxParams.eqExternal = true;
+                    if (m == 3) fxParams.delayExternal = true;
+                    if (m == 4) fxParams.reverbExternal = true;
+                    if (m == 5) fxParams.compExternal = true;
+                }
+            }
+            pendingRestoredPluginsXml.reset();
+        }
+        else
+        {
+            // Re-apply any external FX plugins chosen in the Nord FX dropdowns!
+            for (int m = 0; m < 6; ++m)
+            {
+                const int selId = fxSourceBoxes[static_cast<size_t> (m)].getSelectedId();
+                for (const auto& o : fxDropdownOptions[static_cast<size_t> (m)])
+                    if (o.itemId == selId && o.isExternalPlugin)
+                    {
+                        if (auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *keysBusTrack, o.pluginDesc,
+                                                                                  TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr))
+                        {
+                            externalFxPlugins[static_cast<size_t> (m)] = ext;
+                            ext->setEnabled (fxOnBtns[static_cast<size_t> (m)].getToggleState());
+                        }
+                        break;
+                    }
+            }
+        }
+        applyClickOutputRouting();
+        pushHardwareMidiFeedback();
     }
 
     void routeAllMidiToKeysRack()
@@ -4524,6 +4681,8 @@ private:
     bool showDeepMixer = false;
     bool showPerformMode = false;
     bool clickToIem34 = false;
+    int  stemsOutPair = 0; // 0=FOH 1-2, 1=Out 3-4, 2=Out 5-6
+    std::unique_ptr<juce::XmlElement> pendingRestoredPluginsXml;
     juce::Rectangle<int> deepMixerBounds, performAreaBounds;
     std::unique_ptr<MixerView> liveMixerView;
     std::unique_ptr<juce::DocumentWindow> midiMapWindow;

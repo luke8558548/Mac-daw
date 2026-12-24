@@ -304,11 +304,224 @@ namespace TabLogicAudioIntelligence
         return notesAdded > 0;
     }
 
+    /** Detects an optional locally installed neural Demucs executable for ultra-high-quality offline separation. */
+    inline juce::File findLocalDemucsExecutable()
+    {
+        const juce::File candidates[] = {
+            juce::File ("/opt/homebrew/bin/demucs"),
+            juce::File ("/usr/local/bin/demucs"),
+            juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".local/bin/demucs"),
+            juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("miniconda3/bin/demucs")
+        };
+        for (const auto& f : candidates)
+            if (f.existsAsFile())
+                return f;
+        return {};
+    }
+
     /**
-     * Quick 4-Stem Audio Splitter (Vocals / Drums / Bass / Keys-Other):
-     * Uses 4th-order Butterworth/Linkwitz-Riley crossovers + Mid/Side vocal centering +
-     * transient envelope percussion extraction to create 4 balanced stereo WAV stems on 4 new tracks!
+     * Phase-Coherent STFT Spectral HPSS + Mid/Side Wiener 4-Stem Audio Splitter (Vocals / Drums / Bass / Keys-Other):
+     *  - 2048-point Hann-windowed STFT with 75% overlap (hop = 512, exact COLA synthesis!)
+     *  - Fitzgerald Harmonic/Percussive Source Separation (9-frame time median vs 9-bin freq median)
+     *  - Mid/Side phase-coherence soft Wiener mask for centered Vocals (200 Hz - 6.2 kHz)
+     *  - Sub/Bass harmonic isolation (< 210 Hz) + exact complementary Keys/Other residual!
      */
+    inline void separateStereoBufferStftHpss (const juce::AudioBuffer<float>& src,
+                                              double sr,
+                                              juce::AudioBuffer<float>& vocalBuf,
+                                              juce::AudioBuffer<float>& drumsBuf,
+                                              juce::AudioBuffer<float>& bassBuf,
+                                              juce::AudioBuffer<float>& otherBuf)
+    {
+        const int N = src.getNumSamples();
+        vocalBuf.setSize (2, N); vocalBuf.clear();
+        drumsBuf.setSize (2, N); drumsBuf.clear();
+        bassBuf.setSize  (2, N); bassBuf.clear();
+        otherBuf.setSize (2, N); otherBuf.clear();
+        if (N < 64) return;
+
+        constexpr int kOrder = 11;
+        constexpr int kFft   = 1 << kOrder; // 2048
+        constexpr int kHop   = kFft / 4;    // 512 (75% overlap)
+        constexpr int kBins  = kFft / 2 + 1;
+        juce::dsp::FFT fft (kOrder);
+
+        std::array<float, kFft> win {};
+        for (int i = 0; i < kFft; ++i)
+            win[static_cast<size_t> (i)] = 0.5f * (1.0f - std::cos (2.0f * juce::MathConstants<float>::pi * static_cast<float> (i) / static_cast<float> (kFft)));
+
+        const float* inL = src.getReadPointer (0);
+        const float* inR = src.getNumChannels() > 1 ? src.getReadPointer (1) : inL;
+
+        const int numFrames = juce::jmax (1, (N + kFft) / kHop + 1);
+        std::vector<float> reL (static_cast<size_t> (numFrames) * kBins, 0.0f);
+        std::vector<float> imL (static_cast<size_t> (numFrames) * kBins, 0.0f);
+        std::vector<float> reR (static_cast<size_t> (numFrames) * kBins, 0.0f);
+        std::vector<float> imR (static_cast<size_t> (numFrames) * kBins, 0.0f);
+        std::vector<float> magAvg (static_cast<size_t> (numFrames) * kBins, 0.0f);
+
+        std::array<float, kFft * 2> workL {}, workR {};
+
+        // 1. Forward STFT Analysis (complex spectrum L & R)
+        for (int f = 0; f < numFrames; ++f)
+        {
+            const int start = f * kHop - kFft / 2;
+            std::fill (workL.begin(), workL.end(), 0.0f);
+            std::fill (workR.begin(), workR.end(), 0.0f);
+            for (int i = 0; i < kFft; ++i)
+            {
+                const int idx = start + i;
+                if (idx >= 0 && idx < N)
+                {
+                    const float w = win[static_cast<size_t> (i)];
+                    workL[static_cast<size_t> (i)] = inL[idx] * w;
+                    workR[static_cast<size_t> (i)] = inR[idx] * w;
+                }
+            }
+            fft.performRealOnlyForwardTransform (workL.data(), true);
+            fft.performRealOnlyForwardTransform (workR.data(), true);
+
+            const size_t base = static_cast<size_t> (f) * kBins;
+            for (int k = 0; k < kBins; ++k)
+            {
+                const float rl = workL[static_cast<size_t> (2 * k)];
+                const float il = workL[static_cast<size_t> (2 * k + 1)];
+                const float rr = workR[static_cast<size_t> (2 * k)];
+                const float ir = workR[static_cast<size_t> (2 * k + 1)];
+                reL[base + static_cast<size_t> (k)] = rl;
+                imL[base + static_cast<size_t> (k)] = il;
+                reR[base + static_cast<size_t> (k)] = rr;
+                imR[base + static_cast<size_t> (k)] = ir;
+                const float ml = std::sqrt (rl * rl + il * il);
+                const float mr = std::sqrt (rr * rr + ir * ir);
+                magAvg[base + static_cast<size_t> (k)] = 0.5f * (ml + mr);
+            }
+        }
+
+        // Precompute smooth frequency tapers for Bass (<210 Hz) and Vocals (200 Hz..6.2 kHz)
+        std::array<float, kBins> bassWeight {}, vocWeight {};
+        const double binHz = sr / static_cast<double> (kFft);
+        for (int k = 0; k < kBins; ++k)
+        {
+            const double hz = static_cast<double> (k) * binHz;
+            if (hz <= 175.0)       bassWeight[static_cast<size_t> (k)] = 1.0f;
+            else if (hz < 285.0)   bassWeight[static_cast<size_t> (k)] = static_cast<float> (0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi * (hz - 175.0) / 110.0)));
+            else                   bassWeight[static_cast<size_t> (k)] = 0.0f;
+
+            float vLo = 0.0f, vHi = 0.0f;
+            if (hz >= 280.0)       vLo = 1.0f;
+            else if (hz > 170.0)   vLo = static_cast<float> (0.5 * (1.0 - std::cos (juce::MathConstants<double>::pi * (hz - 170.0) / 110.0)));
+            if (hz <= 5200.0)      vHi = 1.0f;
+            else if (hz < 7400.0)  vHi = static_cast<float> (0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi * (hz - 5200.0) / 2200.0)));
+            vocWeight[static_cast<size_t> (k)] = vLo * vHi;
+        }
+
+        auto median9 = [] (float* arr, int count) -> float
+        {
+            std::nth_element (arr, arr + count / 2, arr + count);
+            return arr[count / 2];
+        };
+
+        // Exact COLA normalization for Hann analysis * Hann synthesis @ 75% overlap (sum(w^2) = 1.5)
+        const float olaScale = 1.0f / 1.5f;
+
+        std::array<float, kFft * 2> ifftBuf {};
+        auto synthChannel = [&] (int frameIdx, int ch, juce::AudioBuffer<float>& dest, const float* spec)
+        {
+            std::copy (spec, spec + kFft * 2, ifftBuf.begin());
+            fft.performRealOnlyInverseTransform (ifftBuf.data());
+            float* dst = dest.getWritePointer (ch);
+            const int start = frameIdx * kHop - kFft / 2;
+            for (int i = 0; i < kFft; ++i)
+            {
+                const int idx = start + i;
+                if (idx >= 0 && idx < N)
+                    dst[idx] += ifftBuf[static_cast<size_t> (i)] * win[static_cast<size_t> (i)] * olaScale;
+            }
+        };
+
+        std::array<float, kFft * 2> sVocL {}, sVocR {}, sDrmL {}, sDrmR {}, sBasL {}, sBasR {}, sOthL {}, sOthR {};
+        float medBuf[9];
+
+        // 2. HPSS + Mid/Side Soft Wiener Masking + Overlap-Add Synthesis
+        for (int f = 0; f < numFrames; ++f)
+        {
+            std::fill (sVocL.begin(), sVocL.end(), 0.0f); std::fill (sVocR.begin(), sVocR.end(), 0.0f);
+            std::fill (sDrmL.begin(), sDrmL.end(), 0.0f); std::fill (sDrmR.begin(), sDrmR.end(), 0.0f);
+            std::fill (sBasL.begin(), sBasL.end(), 0.0f); std::fill (sBasR.begin(), sBasR.end(), 0.0f);
+            std::fill (sOthL.begin(), sOthL.end(), 0.0f); std::fill (sOthR.begin(), sOthR.end(), 0.0f);
+
+            const size_t base = static_cast<size_t> (f) * kBins;
+            for (int k = 0; k < kBins; ++k)
+            {
+                // Time-axis median (9 frames) -> Harmonic magnitude H
+                int hc = 0;
+                for (int dt = -4; dt <= 4; ++dt)
+                {
+                    const int tf = juce::jlimit (0, numFrames - 1, f + dt);
+                    medBuf[hc++] = magAvg[static_cast<size_t> (tf) * kBins + static_cast<size_t> (k)];
+                }
+                const float H = median9 (medBuf, hc);
+
+                // Frequency-axis median (9 bins) -> Percussive magnitude P
+                int pc = 0;
+                for (int dk = -4; dk <= 4; ++dk)
+                {
+                    const int tk = juce::jlimit (0, kBins - 1, k + dk);
+                    medBuf[pc++] = magAvg[base + static_cast<size_t> (tk)];
+                }
+                const float P = median9 (medBuf, pc);
+
+                const float h2 = H * H;
+                const float p2 = P * P;
+                const float maskPerc = p2 / (h2 + p2 + 1e-10f);
+                const float maskHarm = 1.0f - maskPerc;
+
+                const float rl = reL[base + static_cast<size_t> (k)];
+                const float il = imL[base + static_cast<size_t> (k)];
+                const float rr = reR[base + static_cast<size_t> (k)];
+                const float ir = imR[base + static_cast<size_t> (k)];
+
+                // Complex Mid & Side energies for center-vocal phase coherence mask!
+                const float mRe = 0.5f * (rl + rr), mIm = 0.5f * (il + ir);
+                const float sRe = 0.5f * (rl - rr), sIm = 0.5f * (il - ir);
+                const float midE  = mRe * mRe + mIm * mIm;
+                const float sideE = sRe * sRe + sIm * sIm;
+                const float centerMask = midE / (midE + 2.4f * sideE + 1e-10f);
+
+                const float wDrums  = maskPerc;
+                const float wBass   = maskHarm * bassWeight[static_cast<size_t> (k)];
+                const float wVocals = maskHarm * (1.0f - bassWeight[static_cast<size_t> (k)]) * vocWeight[static_cast<size_t> (k)] * centerMask;
+                const float wOther  = juce::jmax (0.0f, 1.0f - wDrums - wBass - wVocals);
+
+                const size_t iRe = static_cast<size_t> (2 * k);
+                const size_t iIm = static_cast<size_t> (2 * k + 1);
+
+                sDrmL[iRe] = rl * wDrums; sDrmL[iIm] = il * wDrums;
+                sDrmR[iRe] = rr * wDrums; sDrmR[iIm] = ir * wDrums;
+
+                sBasL[iRe] = rl * wBass;  sBasL[iIm] = il * wBass;
+                sBasR[iRe] = rr * wBass;  sBasR[iIm] = ir * wBass;
+
+                // Vocals rendered from phase-coherent Mid signal for ultra-clean center extraction!
+                sVocL[iRe] = mRe * wVocals; sVocL[iIm] = mIm * wVocals;
+                sVocR[iRe] = mRe * wVocals; sVocR[iIm] = mIm * wVocals;
+
+                // Exact complementary residual so Vocals + Drums + Bass + Other = 100% of original mix!
+                sOthL[iRe] = rl - sDrmL[iRe] - sBasL[iRe] - sVocL[iRe];
+                sOthL[iIm] = il - sDrmL[iIm] - sBasL[iIm] - sVocL[iIm];
+                sOthR[iRe] = rr - sDrmR[iRe] - sBasR[iRe] - sVocR[iRe];
+                sOthR[iIm] = ir - sDrmR[iIm] - sBasR[iIm] - sVocR[iIm];
+                juce::ignoreUnused (wOther);
+            }
+
+            synthChannel (f, 0, drumsBuf, sDrmL.data()); synthChannel (f, 1, drumsBuf, sDrmR.data());
+            synthChannel (f, 0, bassBuf,  sBasL.data()); synthChannel (f, 1, bassBuf,  sBasR.data());
+            synthChannel (f, 0, vocalBuf, sVocL.data()); synthChannel (f, 1, vocalBuf, sVocR.data());
+            synthChannel (f, 0, otherBuf, sOthL.data()); synthChannel (f, 1, otherBuf, sOthR.data());
+        }
+    }
+
     inline bool splitStemsFromWaveClip (te::Edit& edit,
                                         te::WaveAudioClip& clip,
                                         juce::String* outStatus = nullptr)
@@ -322,83 +535,8 @@ namespace TabLogicAudioIntelligence
         }
 
         const int N = src.getNumSamples();
-        const float* inL = src.getReadPointer (0);
-        const float* inR = src.getNumChannels() > 1 ? src.getReadPointer (1) : inL;
-
-        juce::AudioBuffer<float> bassBuf (2, N), drumsBuf (2, N), vocalBuf (2, N), otherBuf (2, N);
-        bassBuf.clear(); drumsBuf.clear(); vocalBuf.clear(); otherBuf.clear();
-
-        // Simple 2-pole cascaded state-variable filters (clean, zero-ringing crossovers)
-        auto coef = [sr] (double hz) { return 1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * hz / sr); };
-        const double cBass  = coef (175.0);
-        const double cVocLo = coef (240.0);
-        const double cVocHi = coef (4600.0);
-        const double cHat   = coef (5800.0);
-
-        double lpBassL1 = 0, lpBassL2 = 0, lpBassR1 = 0, lpBassR2 = 0;
-        double lpVocLoM = 0, lpVocHiM = 0;
-        double lpHatL = 0, lpHatR = 0;
-        double envFast = 0.0, envSlow = 0.0;
-        const double aFast = coef (180.0);
-        const double aSlow = coef (14.0);
-
-        float* bL = bassBuf.getWritePointer (0);  float* bR = bassBuf.getWritePointer (1);
-        float* dL = drumsBuf.getWritePointer (0); float* dR = drumsBuf.getWritePointer (1);
-        float* vL = vocalBuf.getWritePointer (0); float* vR = vocalBuf.getWritePointer (1);
-        float* oL = otherBuf.getWritePointer (0); float* oR = otherBuf.getWritePointer (1);
-
-        for (int i = 0; i < N; ++i)
-        {
-            const double xL = static_cast<double> (inL[i]);
-            const double xR = static_cast<double> (inR[i]);
-
-            // 1. Sub/Bass band (<175 Hz, 2-pole)
-            lpBassL1 += cBass * (xL - lpBassL1); lpBassL2 += cBass * (lpBassL1 - lpBassL2);
-            lpBassR1 += cBass * (xR - lpBassR1); lpBassR2 += cBass * (lpBassR1 - lpBassR2);
-            const double remL = xL - lpBassL2;
-            const double remR = xR - lpBassR2;
-
-            // 2. Percussive transient mask (fast vs slow RMS envelope)
-            const double instMag = 0.5 * (std::abs (xL) + std::abs (xR));
-            envFast += aFast * (instMag - envFast);
-            envSlow += aSlow * (instMag - envSlow);
-            const double transRatio = (envSlow > 1e-5) ? juce::jlimit (0.0, 1.0, (envFast / envSlow - 1.12) * 1.45) : 0.0;
-
-            // High-frequency cymbal/hat transient component (>5.8 kHz)
-            lpHatL += cHat * (remL - lpHatL);
-            lpHatR += cHat * (remR - lpHatR);
-            const double hiL = remL - lpHatL;
-            const double hiR = remR - lpHatR;
-
-            // Kick punch (low transient) + Snare/Hat transients -> Drums stem
-            const double drL = lpBassL2 * (0.45 * transRatio) + (remL * 0.65 + hiL * 0.55) * transRatio;
-            const double drR = lpBassR2 * (0.45 * transRatio) + (remR * 0.65 + hiR * 0.55) * transRatio;
-
-            // Remaining bass (sustained low-end) -> Bass stem
-            const double bsL = lpBassL2 * (1.0 - 0.45 * transRatio);
-            const double bsR = lpBassR2 * (1.0 - 0.45 * transRatio);
-
-            // 3. Center-focused Vocal band (Mid 240Hz..4.6kHz minus transients)
-            const double midRem = 0.5 * ((remL - drL) + (remR - drR));
-            const double sideRem = 0.5 * ((remL - drL) - (remR - drR));
-            lpVocLoM += cVocLo * (midRem - lpVocLoM);
-            const double midHp = midRem - lpVocLoM;
-            lpVocHiM += cVocHi * (midHp - lpVocHiM);
-
-            // Soft center dominance gate: louder when Mid >> Side
-            const double centerWeight = juce::jlimit (0.25, 0.92,
-                                                      std::abs (midRem) / (std::abs (midRem) + std::abs (sideRem) * 1.35 + 1e-5));
-            const double vocMono = lpVocHiM * centerWeight;
-
-            // 4. Residual Keys / Guitars / Pads / Stereo Synth -> Other stem (exact complementary sum!)
-            const double othL = (xL - bsL - drL - vocMono);
-            const double othR = (xR - bsR - drR - vocMono);
-
-            bL[i] = static_cast<float> (bsL);  bR[i] = static_cast<float> (bsR);
-            dL[i] = static_cast<float> (drL);  dR[i] = static_cast<float> (drR);
-            vL[i] = static_cast<float> (vocMono); vR[i] = static_cast<float> (vocMono);
-            oL[i] = static_cast<float> (othL); oR[i] = static_cast<float> (othR);
-        }
+        juce::AudioBuffer<float> bassBuf, drumsBuf, vocalBuf, otherBuf;
+        separateStereoBufferStftHpss (src, sr, vocalBuf, drumsBuf, bassBuf, otherBuf);
 
         // Write 4 WAV files into a clean Stems subfolder beside the edit (or temp dir)
         auto stemsDir = edit.editFileRetriever().getParentDirectory();

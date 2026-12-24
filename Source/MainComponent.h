@@ -16,6 +16,9 @@
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 #include "AiAssistantView.h"
+#include "AudioEditorView.h"
+#include "MasteringSuiteView.h"
+#include "LiveStageRigSerializer.h"
 #include "ClickSettings.h"
 
 #include <atomic>
@@ -30,7 +33,7 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    enum class BottomPane { None, PianoRoll, SmartControls, Mixer, Play, Plugins, AiStudio };
+    enum class BottomPane { None, PianoRoll, AudioEditor, SmartControls, Mixer, Play, Plugins, Mastering, AiStudio };
 
     MainComponent();
     ~MainComponent() override;
@@ -392,9 +395,9 @@ private:
     std::atomic<bool> refAbActive { false };
     float savedMasterVolBeforeRef = 0.0f;
 
-    // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | MIDI | AI Studio)
+    // Logic Pro Bottom Dock Tab Strip (Editor | Audio | Smart | Mixer | MIDI | Master | AI Studio)
     juce::Rectangle<int> dockHeaderBounds;
-    std::array<juce::Rectangle<int>, 5> dockTabRects;
+    std::array<juce::Rectangle<int>, 7> dockTabRects;
     juce::Label dockTitleLabel;
     juce::TextButton dockHideBtn { "X" };
     DockSplitter dockSplitter;
@@ -414,10 +417,12 @@ private:
     std::unique_ptr<InspectorView>     inspectorView;
     std::unique_ptr<TimelineView>      timelineView;
     std::unique_ptr<PianoRollView>     pianoRollView;
+    std::unique_ptr<AudioEditorView>   audioEditorView;
     std::unique_ptr<SmartControlsView> smartControlsView;
     std::unique_ptr<MixerView>          mixerView;
     std::unique_ptr<MidiControllerView> midiControlView;
     std::unique_ptr<PluginHostView>     pluginHostView;
+    std::unique_ptr<MasteringSuiteView> masteringSuiteView;
     std::unique_ptr<AiAssistantView>    aiAssistantView;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;

@@ -1,6 +1,7 @@
 package nz.activatemusic.tablogicremote
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -11,6 +12,8 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
 
 // Botanical Analog + Nord Stage 4 Palette matching TabLogic Live on macOS
@@ -83,8 +88,59 @@ private val MacroNames  = listOf("BRIGHT", "SWELL", "WARMTH", "DRIVE", "MOD", "D
 private val MacroColors = listOf(Color(0xFFE6C754), PurpleAccent, OrangeAccent, Color(0xFFD96357), CyanAccent, EmeraldAccent, Color(0xFFB56EF5), Color(0xFF36C9B8))
 private val DroneKeys   = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
 
+data class ChartFileItem(val name: String, val uri: Uri)
+
+private fun scanPdfChartsInFolder(ctx: Context, treeUri: Uri): List<ChartFileItem> {
+    val results = mutableListOf<ChartFileItem>()
+    try {
+        val docId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                val mime = cursor.getString(2) ?: ""
+                if (mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) {
+                    val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    results.add(ChartFileItem(name.removeSuffix(".pdf").removeSuffix(".PDF"), fileUri))
+                }
+            }
+        }
+    } catch (_: Exception) {}
+    return results.sortedBy { it.name.lowercase() }
+}
+
+private fun findBestChartForSong(songTitle: String, charts: List<ChartFileItem>): ChartFileItem? {
+    if (songTitle.isBlank() || charts.isEmpty()) return null
+    val normSong = songTitle.lowercase().replace(Regex("[^a-z0-9 ]"), " ").trim()
+    val tokens = normSong.split(Regex("\\s+")).filter { it.length >= 2 }
+    if (tokens.isEmpty()) return null
+
+    var best: ChartFileItem? = null
+    var bestScore = 0
+    for (c in charts) {
+        val normChart = c.name.lowercase().replace(Regex("[^a-z0-9 ]"), " ")
+        var score = 0
+        if (normChart.contains(normSong)) score += 10
+        for (tk in tokens) {
+            if (normChart.contains(tk)) score += 3
+        }
+        if (score > bestScore) {
+            bestScore = score
+            best = c
+        }
+    }
+    return if (bestScore >= 3) best else null
+}
+
 class MainActivity : ComponentActivity() {
     private lateinit var conn: StageConnectionManager
+    private val pageTurnEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -103,10 +159,27 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = BgDeepForest) {
-                    TabLogicRemoteRoot(conn)
+                    TabLogicRemoteRoot(conn, pageTurnEvents)
                 }
             }
         }
+    }
+
+    /** Bluetooth / USB Page-Turn Pedal support (AirTurn, PageFlip, Donner, keyboard arrows)! */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER -> {
+                    pageTurnEvents.tryEmit(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    pageTurnEvents.tryEmit(-1)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
@@ -116,7 +189,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun TabLogicRemoteRoot(conn: StageConnectionManager) {
+fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<Int>) {
     val ctx = LocalContext.current
     val stage by conn.state.collectAsState()
     val connected by conn.connected.collectAsState()
@@ -131,10 +204,34 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
     var dimLevel by remember { mutableIntStateOf(0) }
     // Stage Safety Lock: prevents accidental Panic or Song Prev/Next bumps mid-chorus!
     var stageLocked by remember { mutableStateOf(false) }
-    // Tab Ultra 14.6" / Fold Split-Screen PDF Chord Chart Viewer!
+    // Tab Ultra 14.6" / Fold Split-Screen PDF Chord Chart Viewer + Auto-Linked Chart Folder!
+    val prefs = remember { ctx.getSharedPreferences("prosody_remote_prefs", Context.MODE_PRIVATE) }
     var showChartsSplit by remember { mutableStateOf(false) }
     var chartPdfUri by remember { mutableStateOf<Uri?>(null) }
     var chartNightMode by remember { mutableStateOf(true) }
+    var chartFolderUri by remember {
+        mutableStateOf(prefs.getString("chart_folder_uri", null)?.let { Uri.parse(it) })
+    }
+    var chartFolderFiles by remember { mutableStateOf<List<ChartFileItem>>(emptyList()) }
+    var autoLinkCharts by remember { mutableStateOf(true) }
+
+    LaunchedEffect(chartFolderUri) {
+        val tree = chartFolderUri ?: return@LaunchedEffect
+        chartFolderFiles = withContext(Dispatchers.IO) { scanPdfChartsInFolder(ctx, tree) }
+        if (chartPdfUri == null && chartFolderFiles.isNotEmpty()) {
+            chartPdfUri = findBestChartForSong(stage.songTitle, chartFolderFiles)?.uri ?: chartFolderFiles.first().uri
+        }
+    }
+
+    // Automatically flip to the matching PDF Chord Chart when Prosody Stage changes Songs!
+    LaunchedEffect(stage.songTitle, chartFolderFiles, autoLinkCharts) {
+        if (autoLinkCharts && chartFolderFiles.isNotEmpty()) {
+            val matched = findBestChartForSong(stage.songTitle, chartFolderFiles)
+            if (matched != null) {
+                chartPdfUri = matched.uri
+            }
+        }
+    }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -144,6 +241,19 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
                 ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {}
             chartPdfUri = uri
+            showChartsSplit = true
+        }
+    }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            try {
+                ctx.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+            prefs.edit().putString("chart_folder_uri", treeUri.toString()).apply()
+            chartFolderUri = treeUri
             showChartsSplit = true
         }
     }
@@ -218,12 +328,18 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
                             .padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // LEFT 53%: Native PDF Chord Chart Viewer (Open Heaven 26 Charts, etc.)
+                        // LEFT 53%: Native PDF Chord Chart Viewer (Auto-linked to Open Heaven 26 - Charts + Pedal turn!)
                         PdfChordChartPane(
                             pdfUri = chartPdfUri,
+                            folderCharts = chartFolderFiles,
+                            autoLink = autoLinkCharts,
                             nightMode = chartNightMode,
+                            pageTurnFlow = pageTurnFlow,
+                            onSelectChart = { chartPdfUri = it },
+                            onToggleAutoLink = { autoLinkCharts = !autoLinkCharts },
                             onToggleNight = { chartNightMode = !chartNightMode },
                             onPickPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            onPickFolder = { folderPickerLauncher.launch(null) },
                             modifier = Modifier
                                 .weight(0.53f)
                                 .fillMaxHeight()
@@ -1229,9 +1345,15 @@ private fun DronePadCard(stage: StageState, conn: StageConnectionManager) {
 @Composable
 private fun PdfChordChartPane(
     pdfUri: Uri?,
+    folderCharts: List<ChartFileItem>,
+    autoLink: Boolean,
     nightMode: Boolean,
+    pageTurnFlow: SharedFlow<Int>,
+    onSelectChart: (Uri) -> Unit,
+    onToggleAutoLink: () -> Unit,
     onToggleNight: () -> Unit,
     onPickPdf: () -> Unit,
+    onPickFolder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -1239,6 +1361,15 @@ private fun PdfChordChartPane(
     var pageIndex by remember(pdfUri) { mutableIntStateOf(0) }
     var pageCount by remember(pdfUri) { mutableIntStateOf(0) }
     var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Listen for Bluetooth / Hardware Page-Turn Pedal events!
+    LaunchedEffect(pageTurnFlow, pageCount) {
+        pageTurnFlow.collect { delta ->
+            if (pageCount > 1) {
+                pageIndex = (pageIndex + delta).coerceIn(0, pageCount - 1)
+            }
+        }
+    }
 
     LaunchedEffect(pdfUri, pageIndex, nightMode) {
         if (pdfUri == null) {
@@ -1323,7 +1454,9 @@ private fun PdfChordChartPane(
                 fontSize = 11.sp,
                 letterSpacing = 0.7.sp
             )
-            StageActionButton("LOAD PDF", Color(0xFF244D60), Color.White) { onPickPdf() }
+            StageActionButton("FOLDER", Color(0xFF2D5E49), Color.White) { onPickFolder() }
+            StageActionButton("PDF", Color(0xFF244D60), Color.White) { onPickPdf() }
+            StageTogglePill(if (autoLink) "AUTO" else "MANUAL", autoLink, AmberTape) { onToggleAutoLink() }
             StageTogglePill(if (nightMode) "NIGHT" else "PAPER", nightMode, PurpleAccent) { onToggleNight() }
             Spacer(Modifier.weight(1f))
             if (pageCount > 1) {
@@ -1341,6 +1474,41 @@ private fun PdfChordChartPane(
                 StageActionButton("▶", CardDark, CreamText) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (pageIndex < pageCount - 1) pageIndex++
+                }
+            }
+        }
+
+        // Auto-Scanned PDF Chart Library Strip (tap any chart in your linked folder in 1 tap!)
+        if (folderCharts.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CardDark)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(folderCharts) { _, item ->
+                    val active = (item.uri == pdfUri)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) Color(0xFF244D60) else BgDeepForest)
+                            .border(1.dp, if (active) CyanAccent else WalnutEdge, RoundedCornerShape(6.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectChart(item.uri)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = item.name,
+                            color = if (active) Color.White else MutedCream,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

@@ -42,6 +42,9 @@ public:
     void toggleAutomation();
     bool isAutomationVisible() const noexcept { return showAutomation; }
     void setAutomationParam (AutomationParam p);
+    void setTrackAutomationTarget (int trackIdx, const juce::String& targetKey, const juce::String& label);
+    void setTrackAutomationWriteMode (int trackIdx, int mode); // 0=Read, 1=Touch, 2=Latch
+    te::AutomatableParameter* getAutoParamForTrack (te::AudioTrack& track) const;
     void toggleFlexView();
     bool isFlexViewEnabled() const noexcept { return showFlexView; }
     void openMelodyneOnSelectedTrack();
@@ -94,7 +97,7 @@ public:
 private:
     enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
                           MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake,
-                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation };
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeBadge, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
@@ -149,8 +152,10 @@ private:
     double getViewLengthSec() const;
     float timeToX (double seconds, float areaX, float areaW) const;
     double xToTime (float x, float areaX, float areaW) const;
+    void showTrackAutomationMenu (int trackIdx, juce::Rectangle<int> anchorScreen);
+    juce::String getAutoTargetLabelForTrack (const te::AudioTrack& track) const;
+    int getAutoWriteModeForTrack (const te::AudioTrack& track) const;
     te::Clip* findClipAt (juce::Point<float> pos, int& outTrackIdx, ClipHitZone& outZone) const;
-    te::AutomatableParameter* getAutoParamForTrack (te::AudioTrack& track) const;
     const std::vector<float>& getWaveformPeaks (const juce::File& file);
     te::Clip* duplicateClipOntoTrack (te::Clip& src, double newStartSec);
     void showClipContextMenu (te::Clip& clip, int trackIdx);
@@ -193,6 +198,8 @@ private:
     te::Clip* selectedClip = nullptr;
     int draggedTrackIdx = -1;
     int draggedAutoPointIdx = -1;
+    float draggedAutoCurveOrig = 0.0f;
+    int draggedAutoCurveStartY = 0;
     double dragOriginStartSec = 0.0;
     double dragOriginLenSec = 0.0;
     double dragClickOffsetSec = 0.0;

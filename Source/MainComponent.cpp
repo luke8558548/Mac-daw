@@ -160,6 +160,7 @@ MainComponent::MainComponent()
     TabLogicMidiControlPlugin::registerWithEngine (engine);
     engine.getPluginManager().createBuiltInType<TabLogicMetronomePlugin>();
     engine.getPluginManager().createBuiltInType<ProsodyModulatorPlugin>();
+    engine.getPluginManager().createBuiltInType<ProsodyMasterAnalyzerPlugin>();
 
     auto editFile = syncRootDir.getChildFile (currentSongName + ".lukedaw")
                         .getChildFile ("mac_project.tracktionedit");
@@ -354,10 +355,12 @@ void MainComponent::destroyWorkspaceViews()
     inspectorView.reset();
     timelineView.reset();
     pianoRollView.reset();
+    audioEditorView.reset();
     smartControlsView.reset();
     mixerView.reset();
     midiControlView.reset();
     pluginHostView.reset();
+    masteringSuiteView.reset();
     aiAssistantView.reset();
 }
 
@@ -375,14 +378,16 @@ void MainComponent::buildWorkspaceViews()
         boundMasterMeasurer->addClient (masterMeterClient);
     }
 
-    inspectorView     = std::make_unique<InspectorView> (*edit);
-    timelineView      = std::make_unique<TimelineView> (*edit);
-    pianoRollView     = std::make_unique<PianoRollView> (*edit);
-    smartControlsView = std::make_unique<SmartControlsView> (*edit);
-    mixerView         = std::make_unique<MixerView> (*edit);
-    midiControlView   = std::make_unique<MidiControllerView> (*edit);
-    pluginHostView    = std::make_unique<PluginHostView> (engine, *edit);
-    aiAssistantView   = std::make_unique<AiAssistantView> (*edit);
+    inspectorView      = std::make_unique<InspectorView> (*edit);
+    timelineView       = std::make_unique<TimelineView> (*edit);
+    pianoRollView      = std::make_unique<PianoRollView> (*edit);
+    audioEditorView    = std::make_unique<AudioEditorView> (*edit);
+    smartControlsView  = std::make_unique<SmartControlsView> (*edit);
+    mixerView          = std::make_unique<MixerView> (*edit);
+    midiControlView    = std::make_unique<MidiControllerView> (*edit);
+    pluginHostView     = std::make_unique<PluginHostView> (engine, *edit);
+    masteringSuiteView = std::make_unique<MasteringSuiteView> (*edit);
+    aiAssistantView    = std::make_unique<AiAssistantView> (*edit);
     aiAssistantView->setSongKey (currentMusicalKey);
 
     auto openFilteredPlugins = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
@@ -402,8 +407,19 @@ void MainComponent::buildWorkspaceViews()
     inspectorView->onStatusMessage     = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
-    timelineView->onClipSelected       = [this] (te::Clip* c) { if (inspectorView) inspectorView->setSelectedClip (c); };
-    timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
+    timelineView->onClipSelected       = [this] (te::Clip* c)
+    {
+        if (inspectorView) inspectorView->setSelectedClip (c);
+        if (audioEditorView)
+            audioEditorView->setTargetClip (dynamic_cast<te::WaveAudioClip*> (c));
+    };
+    timelineView->onOpenClipInEditor   = [this] (int idx)
+    {
+        selectTrack (idx);
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        const bool isAud = (idx >= 0 && idx < trs.size() && TabLogicPluginSlots::isAudioTrack (*trs[idx]));
+        setBottomPane (isAud ? BottomPane::AudioEditor : BottomPane::PianoRoll);
+    };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
     timelineView->onStatusMessage      = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
@@ -456,13 +472,41 @@ void MainComponent::buildWorkspaceViews()
         syncStatusLabel.setText (msg, juce::dontSendNotification);
     };
 
+    audioEditorView->onReverseClip     = [this] (te::Clip& c) { timelineView->reverseClip (c); inspectorView->refreshFromEdit(); };
+    audioEditorView->onOpenMelodyne    = [this] { timelineView->openMelodyneOnSelectedTrack(); };
+    audioEditorView->onTimelineChanged = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
+    audioEditorView->onStatusMessage   = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
+
+    masteringSuiteView->onOpenOzone    = [this]
+    {
+        for (auto* p : edit->getMasterPluginList())
+            if (auto* ep = dynamic_cast<te::ExternalPlugin*> (p))
+                if (ep->getName().containsIgnoreCase ("Ozone"))
+                {
+                    TabLogicPluginSlots::showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ep));
+                    return;
+                }
+        juce::PluginDescription desc;
+        if (TabLogicPluginSlots::findPluginByQuery (engine, "Ozone", false, desc, true))
+        {
+            TabLogicPluginSlots::loadMasterPluginIntoSlot (*edit, desc, nullptr, true, nullptr);
+            inspectorView->refreshFromEdit();
+            syncStatusLabel.setText ("Loaded " + desc.name + " onto Stereo Out Master Bus!", juce::dontSendNotification);
+            return;
+        }
+        if (aiAssistantView) setBottomPane (BottomPane::AiStudio);
+    };
+    masteringSuiteView->onToggleRefAb  = [this] { toggleReferenceAB(); };
+
     addAndMakeVisible (*inspectorView);
     addAndMakeVisible (*timelineView);
     addChildComponent (*pianoRollView);
+    addChildComponent (*audioEditorView);
     addChildComponent (*smartControlsView);
     addChildComponent (*mixerView);
     addChildComponent (*midiControlView);
     addChildComponent (*pluginHostView);
+    addChildComponent (*masteringSuiteView);
     addChildComponent (*aiAssistantView);
     inspectorView->setVisible (showInspector);
     dockSplitter.toFront (false);
@@ -988,18 +1032,26 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileSendToLive:
         {
             onSaveAndSync();
+            // Export real Studio VST3/AU instrument states (Keyscape, Pads, Leads) straight into the Stage package!
+            const auto pkgDir = syncRootDir.getChildFile (SessionSync::sanitiseFileName (currentSongName) + ".lukedaw");
+            pkgDir.createDirectory();
+            if (auto stageXml = LiveStageRigSerializer::captureStudioInstrumentsForStage (*edit))
+                stageXml->writeTo (pkgDir.getChildFile ("stage_rig_preset.xml"));
+
             auto appBundle = juce::File::getSpecialLocation (juce::File::currentApplicationFile)
                                  .getParentDirectory().getChildFile ("Prosody Stage.app");
+            if (! appBundle.exists())
+                appBundle = juce::File ("/Applications/Prosody Stage.app");
             if (! appBundle.exists())
                 appBundle = juce::File ("/Users/lukerodgers/Code/TabLogicDAW/build/TabLogicLive_artefacts/Release/Prosody Stage.app");
             if (appBundle.exists())
             {
                 appBundle.startAsProcess();
-                syncStatusLabel.setText ("Saved '" + currentSongName + "' & launched Prosody Stage!", juce::dontSendNotification);
+                syncStatusLabel.setText ("Exported '" + currentSongName + "' (+ Instrument Presets & Stems) & launched Prosody Stage!", juce::dontSendNotification);
             }
             else
             {
-                syncStatusLabel.setText ("Saved '" + currentSongName + "' to Stage Set folder (" + syncRootDir.getFileName() + ")!", juce::dontSendNotification);
+                syncStatusLabel.setText ("Exported '" + currentSongName + "' (+ Stage Preset) to Stage Set folder!", juce::dontSendNotification);
             }
             break;
         }
@@ -1422,8 +1474,8 @@ void MainComponent::setFocusMode (int modeIndex)
     {
         showInspector = true;
         if (inspectorView != nullptr) inspectorView->setFocusedAuxBus (-1);
-        setBottomPane (BottomPane::AiStudio);
-        syncStatusLabel.setText ("MASTER Focus: Stereo Out LUFS, Ozone 12 & Reference Track A/B", juce::dontSendNotification);
+        setBottomPane (BottomPane::Mastering);
+        syncStatusLabel.setText ("MASTER Focus: Broadcast LUFS + True Peak + 31-Band RTA + Stereo Phase + Ref A/B", juce::dontSendNotification);
     }
     updateToolbarStates();
     resized();
@@ -1841,6 +1893,7 @@ void MainComponent::selectTrack (int trackIdx)
     inspectorView->setSelectedTrackIndex (selectedTrackIdx);
     timelineView->setSelectedTrackIndex (selectedTrackIdx);
     pianoRollView->setTrackIndex (selectedTrackIdx);
+    if (audioEditorView) audioEditorView->setTrackIndex (selectedTrackIdx);
     smartControlsView->setTrackIndex (selectedTrackIdx);
     mixerView->setSelectedTrackIndex (selectedTrackIdx);
     midiControlView->setTrackIndex (selectedTrackIdx);
@@ -1908,10 +1961,12 @@ void MainComponent::setBottomPane (BottomPane pane)
     activeBottomPane = pane;
 
     pianoRollView->setVisible (pane == BottomPane::PianoRoll);
+    if (audioEditorView) audioEditorView->setVisible (pane == BottomPane::AudioEditor);
     smartControlsView->setVisible (pane == BottomPane::SmartControls);
     mixerView->setVisible (pane == BottomPane::Mixer);
     midiControlView->setVisible (pane == BottomPane::Play);
     pluginHostView->setVisible (pane == BottomPane::Plugins);
+    if (masteringSuiteView) masteringSuiteView->setVisible (pane == BottomPane::Mastering);
     if (aiAssistantView) aiAssistantView->setVisible (pane == BottomPane::AiStudio);
 
     const bool hasDock = (pane != BottomPane::None);
@@ -1919,6 +1974,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     dockTitleLabel.setVisible (hasDock);
     dockHideBtn.setVisible (hasDock);
 
+    if (pane == BottomPane::AudioEditor && audioEditorView) audioEditorView->refreshFromTrack();
     if (pane == BottomPane::SmartControls) smartControlsView->refreshTargets();
     if (pane == BottomPane::Mixer)         mixerView->rebuildStrips();
     if (pane == BottomPane::Play)          midiControlView->refreshFromTrack();
@@ -1931,11 +1987,13 @@ void MainComponent::setBottomPane (BottomPane pane)
 
     switch (pane)
     {
-        case BottomPane::PianoRoll:     dockTitleLabel.setText ("PIANO ROLL  //  " + trackName, juce::dontSendNotification); break;
+        case BottomPane::PianoRoll:     dockTitleLabel.setText ("MIDI EDITOR  //  " + trackName, juce::dontSendNotification); break;
+        case BottomPane::AudioEditor:   dockTitleLabel.setText ("AUDIO WAVEFORM EDITOR  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::SmartControls: dockTitleLabel.setText ("SMART CONTROLS  //  " + trackName + "  (Press B to toggle)", juce::dontSendNotification); break;
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
         case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
+        case BottomPane::Mastering:     dockTitleLabel.setText ("MASTERING SUITE  //  LUFS + True Peak + 31-Band RTA + Stereo Phase", juce::dontSendNotification); break;
         case BottomPane::AiStudio:      dockTitleLabel.setText ("AI STUDIO  //  Ozone 12 Master + Mix Assistant + Sound Design", juce::dontSendNotification); break;
         case BottomPane::None:          break;
     }
@@ -2442,11 +2500,11 @@ void MainComponent::mouseDown (const juce::MouseEvent& e)
     // Logic Pro Bottom Dock Tab Strip clicks!
     if (activeBottomPane != BottomPane::None && dockHeaderBounds.contains (e.getPosition()))
     {
-        static const BottomPane kTabPanes[5] = {
-            BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::AiStudio
+        static const BottomPane kTabPanes[7] = {
+            BottomPane::PianoRoll, BottomPane::AudioEditor, BottomPane::SmartControls,
+            BottomPane::Mixer, BottomPane::Play, BottomPane::Mastering, BottomPane::AiStudio
         };
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 7; ++i)
         {
             if (dockTabRects[static_cast<size_t> (i)].contains (e.getPosition()))
             {
@@ -2925,13 +2983,13 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[5] = { "Editor", "Smart Controls", "Mixer", "MIDI", "AI Studio" };
-        static const BottomPane kTabPanes[5] = {
-            BottomPane::PianoRoll, BottomPane::SmartControls, BottomPane::Mixer,
-            BottomPane::Play, BottomPane::AiStudio
+        static const char* kTabLabels[7] = { "MIDI", "Audio", "Smart", "Mixer", "Keys", "Master", "AI Studio" };
+        static const BottomPane kTabPanes[7] = {
+            BottomPane::PianoRoll, BottomPane::AudioEditor, BottomPane::SmartControls,
+            BottomPane::Mixer, BottomPane::Play, BottomPane::Mastering, BottomPane::AiStudio
         };
 
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 7; ++i)
         {
             const auto& r = dockTabRects[static_cast<size_t> (i)];
             const bool isAct = (activeBottomPane == kTabPanes[i]);
@@ -3034,9 +3092,9 @@ void MainComponent::resized()
         dockHideBtn.setBounds (dh.removeFromRight (26));
         dh.removeFromRight (6);
 
-        // Compute 5 sleek clickable tab bounds on left of dock header
-        static const int kTabWidths[5] = { 76, 98, 54, 46, 74 };
-        for (int i = 0; i < 5; ++i)
+        // Compute 7 sleek clickable tab bounds on left of dock header
+        static const int kTabWidths[7] = { 54, 58, 56, 54, 50, 62, 74 };
+        for (int i = 0; i < 7; ++i)
         {
             dockTabRects[static_cast<size_t> (i)] = dh.removeFromLeft (kTabWidths[i]);
             dh.removeFromLeft (3);
@@ -3046,10 +3104,12 @@ void MainComponent::resized()
 
         dockArea.removeFromTop (4);
         pianoRollView->setBounds (dockArea);
+        if (audioEditorView) audioEditorView->setBounds (dockArea);
         smartControlsView->setBounds (dockArea);
         mixerView->setBounds (dockArea);
         midiControlView->setBounds (dockArea);
         pluginHostView->setBounds (dockArea);
+        if (masteringSuiteView) masteringSuiteView->setBounds (dockArea);
         if (aiAssistantView) aiAssistantView->setBounds (dockArea);
     }
 }
