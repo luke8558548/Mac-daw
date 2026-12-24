@@ -900,12 +900,79 @@ public:
         wireFxK (fxRevMixK,    [this] (float v) { fxParams.reverbMix = v; });
         wireFxK (fxCompAmtK,   [this] (float v) { fxParams.compAmt = v; });
 
-        // Compact 12-Key Ambient Drone Pad
+        // Stage Tonic Drone Pad (Smooth Fade-In/Out + MultiTracks PADS-Free-Samples + Filter + Volume!)
         droneToggleBtn.setClickingTogglesState (true);
+        droneToggleBtn.setButtonText ("ON");
         droneToggleBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         droneToggleBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
         droneToggleBtn.onClick = [this] { droneEngine.setEnabled (droneToggleBtn.getToggleState()); updateDroneKeyStyles(); };
         addAndMakeVisible (droneToggleBtn);
+
+        droneFadeBtn.setButtonText ("3s");
+        droneFadeBtn.setTooltip ("Drone Fade-In / Fade-Out & Key Crossfade Time (click to cycle 2s / 3s / 5s / 8s)");
+        droneFadeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        droneFadeBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        droneFadeBtn.onClick = [this]
+        {
+            static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
+            droneFadeIdx = (droneFadeIdx + 1) % 4;
+            droneEngine.setFadeSeconds (kFades[droneFadeIdx]);
+            droneFadeBtn.setButtonText (juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s");
+        };
+        addAndMakeVisible (droneFadeBtn);
+
+        dronePrevBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        dronePrevBtn.onClick = [this]
+        {
+            const int n = droneEngine.getNumOptions();
+            if (n > 0)
+            {
+                const int next = (droneEngine.getSelectedOptionIndex() - 1 + n) % n;
+                droneEngine.selectDroneOption (next);
+                dronePackBox.setSelectedId (next + 1, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible (dronePrevBtn);
+
+        droneNextBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        droneNextBtn.onClick = [this]
+        {
+            const int n = droneEngine.getNumOptions();
+            if (n > 0)
+            {
+                const int next = (droneEngine.getSelectedOptionIndex() + 1) % n;
+                droneEngine.selectDroneOption (next);
+                dronePackBox.setSelectedId (next + 1, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible (droneNextBtn);
+
+        populateDronePackBox();
+        dronePackBox.onChange = [this]
+        {
+            const int id = dronePackBox.getSelectedId();
+            if (id == 9999)
+            {
+                browseDroneFolder();
+                return;
+            }
+            if (id >= 1 && id <= droneEngine.getNumOptions())
+                droneEngine.selectDroneOption (id - 1);
+        };
+        addAndMakeVisible (dronePackBox);
+
+        droneFilterKnob = std::make_unique<NordRotaryKnob> ("FILTER", juce::Colour (0xff46b5d8), 0.78f, false);
+        droneFilterKnob->formatValue = [] (float v)
+        {
+            const float hz = 220.0f + std::pow (v, 1.85f) * 14500.0f;
+            return hz >= 1000.0f ? (juce::String (hz / 1000.0f, 1) + "k") : (juce::String (juce::roundToInt (hz)) + "Hz");
+        };
+        droneFilterKnob->onValueChanged = [this] (float v) { droneEngine.setWarmth (v); };
+        addAndMakeVisible (*droneFilterKnob);
+
+        droneVolKnob = std::make_unique<NordRotaryKnob> ("VOLUME", juce::Colour (0xff36c9b8), 0.72f, false);
+        droneVolKnob->onValueChanged = [this] (float v) { droneEngine.setLevel (v); };
+        addAndMakeVisible (*droneVolKnob);
 
         static const char* kKeys[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
         for (int i = 0; i < 12; ++i)
@@ -1107,7 +1174,7 @@ public:
         auto leftSide = ws.removeFromLeft (222);
         ws.removeFromLeft (10);
 
-        droneBounds = leftSide.removeFromBottom (154);
+        droneBounds = leftSide.removeFromBottom (244);
         leftSide.removeFromBottom (8);
         setlistBounds = leftSide;
         patchesBounds = {};
@@ -1135,8 +1202,28 @@ public:
         {
             auto dr = droneBounds.reduced (8, 7);
             auto dTop = dr.removeFromTop (21);
-            droneToggleBtn.setBounds (dTop.removeFromRight (74));
+            droneToggleBtn.setBounds (dTop.removeFromRight (44));
+            dTop.removeFromRight (4);
+            droneFadeBtn.setBounds (dTop.removeFromRight (38));
             dr.removeFromTop (5);
+
+            // Drone Pack Selector (< [MT Pads 1 / PADS-Free-Samples / Synth] >)
+            auto packRow = dr.removeFromTop (22);
+            dronePrevBtn.setBounds (packRow.removeFromLeft (20));
+            packRow.removeFromLeft (2);
+            droneNextBtn.setBounds (packRow.removeFromRight (20));
+            packRow.removeFromRight (2);
+            dronePackBox.setBounds (packRow);
+            dr.removeFromTop (5);
+
+            // Dedicated Drone FILTER + VOLUME rotary knobs!
+            auto knobRow = dr.removeFromTop (54);
+            const int halfW = knobRow.getWidth() / 2;
+            if (droneFilterKnob != nullptr) droneFilterKnob->setBounds (knobRow.removeFromLeft (halfW));
+            if (droneVolKnob    != nullptr) droneVolKnob->setBounds (knobRow);
+            dr.removeFromTop (4);
+
+            // 12-Key Tonic Pad Grid (C..B)
             const int kw = (dr.getWidth() - 12) / 4;
             const int kh = (dr.getHeight() - 8) / 3;
             for (int r = 0; r < 3; ++r)
@@ -1802,6 +1889,8 @@ private:
             addComp (owner.sceneBothBtn, "scene:2", "BOTH A + B");
             addComp (owner.sceneBBtn, "scene:1", "Scene B");
             addComp (owner.droneToggleBtn, "droneToggle", "Drone ON/OFF");
+            if (owner.droneFilterKnob != nullptr) addComp (*owner.droneFilterKnob, "droneFilter", "Drone Filter");
+            if (owner.droneVolKnob    != nullptr) addComp (*owner.droneVolKnob,    "droneVol",    "Drone Volume");
             return out;
         }
 
@@ -1935,6 +2024,10 @@ private:
         root->setAttribute ("keyboardHeightPx", keyboardHeightPx);
         root->setAttribute ("controllerId", controllerBox.getSelectedId());
         root->setAttribute ("clickToIem34", clickToIem34);
+        root->setAttribute ("droneOptionIdx", droneEngine.getSelectedOptionIndex());
+        root->setAttribute ("droneFadeIdx", droneFadeIdx);
+        root->setAttribute ("droneFilter", static_cast<double> (droneEngine.getWarmth()));
+        root->setAttribute ("droneVol", static_cast<double> (droneEngine.getLevel()));
 
         auto writeSceneXml = [] (juce::XmlElement* parent, const char* tag, const LiveSceneSnapshot& sc)
         {
@@ -1989,6 +2082,24 @@ private:
         clickToIem34 = xml->getBoolAttribute ("clickToIem34", false);
         clickIemBtn.setToggleState (clickToIem34, juce::dontSendNotification);
         clickIemBtn.setButtonText (clickToIem34 ? "IEM 3-4" : "FOH 1-2");
+        {
+            const int savedOpt = xml->getIntAttribute ("droneOptionIdx", -1);
+            if (savedOpt >= 0 && savedOpt < droneEngine.getNumOptions())
+            {
+                droneEngine.selectDroneOption (savedOpt);
+                dronePackBox.setSelectedId (savedOpt + 1, juce::dontSendNotification);
+            }
+            static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
+            droneFadeIdx = juce::jlimit (0, 3, xml->getIntAttribute ("droneFadeIdx", 1));
+            droneEngine.setFadeSeconds (kFades[droneFadeIdx]);
+            droneFadeBtn.setButtonText (juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s");
+            const float df = static_cast<float> (xml->getDoubleAttribute ("droneFilter", 0.78));
+            const float dv = static_cast<float> (xml->getDoubleAttribute ("droneVol", 0.72));
+            droneEngine.setWarmth (df);
+            droneEngine.setLevel (dv);
+            if (droneFilterKnob != nullptr) droneFilterKnob->setValue (df, false);
+            if (droneVolKnob    != nullptr) droneVolKnob->setValue (dv, false);
+        }
 
         auto readSceneXml = [this] (juce::XmlElement* sEl, LiveSceneSnapshot& sc)
         {
@@ -2153,6 +2264,48 @@ private:
             recallSceneMode (idx);
         else if (cmd == "droneToggle" && norm >= 0.5f)
             droneToggleBtn.triggerClick();
+        else if (cmd == "droneFilter" && droneFilterKnob != nullptr)
+            droneFilterKnob->setValue (norm, true);
+        else if (cmd == "droneVol" && droneVolKnob != nullptr)
+            droneVolKnob->setValue (norm, true);
+    }
+
+    void populateDronePackBox()
+    {
+        dronePackBox.clear (juce::dontSendNotification);
+        for (int i = 0; i < droneEngine.getNumOptions(); ++i)
+            dronePackBox.addItem (droneEngine.getOptionName (i), i + 1);
+        dronePackBox.addSeparator();
+        dronePackBox.addItem ("Load Drone Folder...", 9999);
+        const int sel = droneEngine.getSelectedOptionIndex();
+        if (sel >= 0 && sel < droneEngine.getNumOptions())
+            dronePackBox.setSelectedId (sel + 1, juce::dontSendNotification);
+    }
+
+    void browseDroneFolder()
+    {
+        droneFolderChooser = std::make_unique<juce::FileChooser> (
+            "Choose Drone Pads Folder (WAV / MP3 / AIFF)",
+            juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Samples"));
+        droneFolderChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                         [this] (const juce::FileChooser& fc)
+                                         {
+                                             auto dir = fc.getResult();
+                                             if (dir.isDirectory())
+                                             {
+                                                 droneEngine.scanAvailableDrones (dir);
+                                                 populateDronePackBox();
+                                                 if (droneEngine.getNumOptions() > 0)
+                                                 {
+                                                     droneEngine.selectDroneOption (0);
+                                                     dronePackBox.setSelectedId (1, juce::dontSendNotification);
+                                                 }
+                                             }
+                                             else
+                                             {
+                                                 dronePackBox.setSelectedId (droneEngine.getSelectedOptionIndex() + 1, juce::dontSendNotification);
+                                             }
+                                         });
     }
 
     /** Smartly maps Quick Macros & Nord FX knobs to real loaded VST3/AU plugin parameters (Valhalla, H-Delay, JUN-6, LA-2A, Pro-Q)! */
@@ -3804,7 +3957,15 @@ private:
     juce::TextButton newSongBtn  { "+ Song" }, addSongBtn { "Import" }, refreshSetlistBtn { "Refr" };
     juce::TextButton addPatchBtn { "+ Patch" }, dupPatchBtn { "Dup" };
     juce::TextButton saveRigBtn  { "Save" }, loadRigBtn { "Load" };
-    juce::TextButton droneToggleBtn { "DRONE ON" };
+    juce::TextButton droneToggleBtn { "ON" };
+    juce::TextButton droneFadeBtn   { "3s" };
+    juce::TextButton dronePrevBtn   { "<" };
+    juce::TextButton droneNextBtn   { ">" };
+    juce::ComboBox   dronePackBox;
+    std::unique_ptr<NordRotaryKnob> droneFilterKnob;
+    std::unique_ptr<NordRotaryKnob> droneVolKnob;
+    std::unique_ptr<juce::FileChooser> droneFolderChooser;
+    int droneFadeIdx = 1; // 0=2s, 1=3s, 2=5s, 3=8s
     std::array<juce::TextButton, 12> droneKeyBtns;
     juce::Rectangle<int> setlistBounds, patchesBounds, droneBounds;
 

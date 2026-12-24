@@ -9,26 +9,151 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace te = tracktion;
 
 /**
- * Real-time built-in Warm Ambient Tonic Drone Pad synthesizer (12 keys C..B).
- * 6 detuned warm voices (sub, root L/R, 5th L/R, octave shimmer) through a 2-pole
- * warmth low-pass filter with smooth 450 ms stage crossfading.
+ * Stage-grade Dual-Deck Crossfading Ambient Tonic Drone Engine (12 keys C..B):
+ *  - Smooth musical Fade-In & Fade-Out (configurable 2s / 3s / 5s / 8s equal-power curve)
+ *    when turning Drone ON/OFF, with ZERO clicks or abrupt cuts.
+ *  - Seamless Dual-Deck Crossfade when switching Keys (e.g. G -> D) or switching Drone
+ *    Packs while playing (old deck fades out while new deck blooms in!).
+ *  - Auto-loads Luke's real MultiTracks ~/Music/Samples/PADS-Free-Samples (all Major & Minor
+ *    pads, auto-transposed cleanly to all 12 keys with seamless 4-second infinite loop!)
+ *    plus WorshipKeys 12-key native sets and 4 built-in studio synth drone textures!
+ *  - Passes through a live 2-pole Warmth Low-Pass Filter so Macro / Remote warmth shapes
+ *    both sample drones and synth drones in real time.
  */
 class LiveAmbientDroneEngine : public juce::AudioIODeviceCallback
 {
 public:
+    struct DroneOption
+    {
+        juce::String id;
+        juce::String displayName;
+        bool isSample = false;
+        int synthVoiceMode = 0; // 0=Warm Analog, 1=Cathedral Shimmer, 2=Sub Organ, 3=Tape Choir
+        juce::File singleFile;
+        int singleFileRootPc = 2; // default D = 2 (C=0, C#=1, D=2, ..., B=11)
+        std::array<juce::File, 12> perKeyFiles; // for native 12-key packs
+    };
+
+    LiveAmbientDroneEngine()
+    {
+        formatManager.registerBasicFormats();
+        scanAvailableDrones();
+        // Default to Luke's real MultiTracks PADS 1 if present, else Warm Analog synth
+        int defaultIdx = 0;
+        for (int i = 0; i < static_cast<int> (options.size()); ++i)
+        {
+            if (options[static_cast<size_t> (i)].displayName.containsIgnoreCase ("Pads 1")
+                || options[static_cast<size_t> (i)].displayName.containsIgnoreCase ("Ambient"))
+            {
+                defaultIdx = i;
+                break;
+            }
+        }
+        selectDroneOption (defaultIdx);
+    }
+
+    void scanAvailableDrones (const juce::File& extraFolder = {})
+    {
+        options.clear();
+        auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+
+        auto addFolderSamples = [this] (const juce::File& dir, const juce::String& prefix)
+        {
+            if (! dir.isDirectory()) return;
+            juce::Array<juce::File> files;
+            dir.findChildFiles (files, juce::File::findFiles, false, "*.wav;*.mp3;*.aif;*.aiff;*.m4a;*.flac");
+            files.sort();
+            for (const auto& f : files)
+            {
+                if (f.getFileName().startsWith (".")) continue;
+                DroneOption opt;
+                opt.isSample = true;
+                opt.singleFile = f;
+                opt.singleFileRootPc = detectRootKeyFromFilename (f.getFileNameWithoutExtension());
+                opt.id = f.getFullPathName();
+                opt.displayName = cleanPadDisplayName (prefix, f.getFileNameWithoutExtension());
+                options.push_back (std::move (opt));
+            }
+        };
+
+        // 1. Luke's MultiTracks PADS-Free-Samples pack (highest priority!)
+        auto padsFreeDir = home.getChildFile ("Music").getChildFile ("Samples").getChildFile ("PADS-Free-Samples");
+        addFolderSamples (padsFreeDir, "MT ");
+
+        // 2. Optional user-browsed custom drone folder
+        if (extraFolder.isDirectory() && extraFolder != padsFreeDir)
+            addFolderSamples (extraFolder, "Pack: ");
+
+        // 3. Native 12-key WorshipKeys Playback drone sets if present
+        auto wkDir = home.getChildFile ("Music").getChildFile ("MainStage")
+                         .getChildFile ("WorshipKeys").getChildFile ("WorshipKeys.concert").getChildFile ("Playback");
+        if (wkDir.isDirectory())
+        {
+            addNative12KeyPack (wkDir, "WorshipKeys 12-Key Warm", ".wav", false);
+            addNative12KeyPack (wkDir, "WorshipKeys 12-Key Pad",  " Pad.mp3", true);
+        }
+
+        // 4. Built-in zero-disk Studio Synth Drone Engines (4 distinct textures)
+        const char* synthNames[4] = {
+            "Synth: Warm Analog Pad",
+            "Synth: Cathedral Shimmer",
+            "Synth: Sub Organ Glue",
+            "Synth: Tape Choir Bed"
+        };
+        for (int i = 0; i < 4; ++i)
+        {
+            DroneOption opt;
+            opt.id = "synth:" + juce::String (i);
+            opt.displayName = synthNames[i];
+            opt.isSample = false;
+            opt.synthVoiceMode = i;
+            options.push_back (std::move (opt));
+        }
+    }
+
+    int getNumOptions() const noexcept { return static_cast<int> (options.size()); }
+    juce::String getOptionName (int idx) const
+    {
+        if (idx >= 0 && idx < static_cast<int> (options.size()))
+            return options[static_cast<size_t> (idx)].displayName;
+        return "Warm Analog";
+    }
+    int getSelectedOptionIndex() const noexcept { return selectedOptionIdx; }
+
+    void selectDroneOption (int idx)
+    {
+        if (options.empty()) return;
+        idx = juce::jlimit (0, static_cast<int> (options.size()) - 1, idx);
+        selectedOptionIdx = idx;
+        triggerDeckTransition (targetKey.load (std::memory_order_relaxed), idx);
+    }
+
     void setEnabled (bool on)          { enabled.store (on, std::memory_order_relaxed); }
     bool isEnabled() const noexcept    { return enabled.load (std::memory_order_relaxed); }
-    void setKeyIndex (int pc0to11)     { targetKey.store (juce::jlimit (0, 11, pc0to11), std::memory_order_relaxed); }
+
+    void setKeyIndex (int pc0to11)
+    {
+        const int clamped = juce::jlimit (0, 11, pc0to11);
+        const int prev = targetKey.exchange (clamped, std::memory_order_relaxed);
+        if (prev != clamped)
+            triggerDeckTransition (clamped, selectedOptionIdx);
+    }
     int  getKeyIndex() const noexcept  { return targetKey.load (std::memory_order_relaxed); }
+
     void setLevel (float gain0to1)     { targetLevel.store (juce::jlimit (0.0f, 1.0f, gain0to1), std::memory_order_relaxed); }
     float getLevel() const noexcept    { return targetLevel.load (std::memory_order_relaxed); }
+
     void setWarmth (float cutoff0to1)  { targetWarmth.store (juce::jlimit (0.0f, 1.0f, cutoff0to1), std::memory_order_relaxed); }
     float getWarmth() const noexcept   { return targetWarmth.load (std::memory_order_relaxed); }
+
+    void setFadeSeconds (float sec)    { fadeSeconds.store (juce::jlimit (0.4f, 12.0f, sec), std::memory_order_relaxed); }
+    float getFadeSeconds() const noexcept { return fadeSeconds.load (std::memory_order_relaxed); }
 
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override
     {
@@ -49,74 +174,391 @@ public:
         if (numOutputChannels <= 0 || outputChannelData == nullptr)
             return;
 
+        // Pick up any pending deck transition (lock-free tryEnter so audio thread NEVER blocks!)
+        if (deckLock.tryEnter())
+        {
+            if (hasPendingDeck)
+            {
+                // Move current active deck into fading-out slot so transitions crossfade seamlessly!
+                if (activeDeck.gain > 0.002f && masterEnv > 0.002f)
+                {
+                    fadingDeck = activeDeck;
+                }
+                else
+                {
+                    fadingDeck.clear();
+                }
+
+                activeDeck = pendingDeck;
+                activeDeck.gain = (fadingDeck.gain > 0.002f) ? 0.0f : 1.0f;
+                hasPendingDeck = false;
+            }
+            deckLock.exit();
+        }
+
         const bool wantOn = enabled.load (std::memory_order_relaxed);
-        const float goalAmp = wantOn ? (targetLevel.load (std::memory_order_relaxed) * 0.22f) : 0.0f;
-        if (currentAmp < 1e-5f && goalAmp < 1e-5f)
+        const float goalMaster = wantOn ? 1.0f : 0.0f;
+        if (masterEnv < 1e-5f && goalMaster < 1e-5f)
             return;
 
-        const int pc = targetKey.load (std::memory_order_relaxed);
-        const double rootHz = 440.0 * std::pow (2.0, (static_cast<double> (36 + pc) - 69.0) / 12.0);
-        const double freqs[6] = {
-            rootHz * 1.000,
-            rootHz * 2.000 * 0.997,
-            rootHz * 2.000 * 1.003,
-            rootHz * 3.000 * 0.998,
-            rootHz * 3.000 * 1.002,
-            rootHz * 4.000
-        };
-        const double pansL[6] = { 0.70, 0.85, 0.45, 0.80, 0.45, 0.65 };
-        const double pansR[6] = { 0.70, 0.45, 0.85, 0.45, 0.80, 0.65 };
-        const double gains[6] = { 0.26, 0.24, 0.24, 0.16, 0.16, 0.10 };
+        const float lvl = targetLevel.load (std::memory_order_relaxed);
+        const float fadeSec = juce::jmax (0.4f, fadeSeconds.load (std::memory_order_relaxed));
+        const float masterStep = 1.0f / static_cast<float> (sampleRate * fadeSec);
+        const float xfadeStep  = 1.0f / static_cast<float> (sampleRate * juce::jmin (fadeSec, 3.5f));
 
         const float warmth = targetWarmth.load (std::memory_order_relaxed);
-        const double cutoffHz = 180.0 + std::pow (static_cast<double> (warmth), 2.0) * 2600.0;
+        // Sample pads sound best with a slightly wider top end than raw synth saws
+        const double maxHz = activeDeck.isSample ? 14500.0 : 3200.0;
+        const double cutoffHz = 220.0 + std::pow (static_cast<double> (warmth), 1.85) * maxHz;
         const double alpha = 1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * cutoffHz / sampleRate);
-        const double ampStep = 1.0 / (sampleRate * 0.45);
 
         float* outL = outputChannelData[0];
         float* outR = (numOutputChannels > 1 && outputChannelData[1] != nullptr) ? outputChannelData[1] : outL;
 
         for (int s = 0; s < numSamples; ++s)
         {
-            if (currentAmp < goalAmp) currentAmp = juce::jmin (goalAmp, currentAmp + static_cast<float> (ampStep));
-            else if (currentAmp > goalAmp) currentAmp = juce::jmax (goalAmp, currentAmp - static_cast<float> (ampStep));
+            // Smooth musical linear ramp -> shaped with equal-power S-curve (sin^2) for silky fade-in & fade-out!
+            if (masterEnv < goalMaster)      masterEnv = juce::jmin (goalMaster, masterEnv + masterStep);
+            else if (masterEnv > goalMaster) masterEnv = juce::jmax (goalMaster, masterEnv - masterStep);
 
-            lfoPhase += 0.14 / sampleRate;
-            if (lfoPhase >= 1.0) lfoPhase -= 1.0;
-            const double breathe = 0.86 + 0.14 * std::sin (lfoPhase * juce::MathConstants<double>::twoPi);
+            const float smoothMaster = 0.5f - 0.5f * std::cos (masterEnv * juce::MathConstants<float>::pi);
 
-            double sumL = 0.0, sumR = 0.0;
-            for (int v = 0; v < 6; ++v)
+            // Crossfade between activeDeck (ramping to 1) and fadingDeck (ramping to 0)
+            if (activeDeck.gain < 1.0f)
+                activeDeck.gain = juce::jmin (1.0f, activeDeck.gain + xfadeStep);
+            if (fadingDeck.gain > 0.0f)
             {
-                phases[v] += freqs[v] / sampleRate;
-                if (phases[v] >= 1.0) phases[v] -= 1.0;
-                const double ph = phases[v];
-                const double sig = (0.55 * std::sin (ph * juce::MathConstants<double>::twoPi) + 0.45 * (2.0 * ph - 1.0)) * gains[v];
-                sumL += sig * pansL[v];
-                sumR += sig * pansR[v];
+                fadingDeck.gain = juce::jmax (0.0f, fadingDeck.gain - xfadeStep);
+                if (fadingDeck.gain <= 0.0001f)
+                    fadingDeck.clear();
             }
 
+            double sumL = 0.0, sumR = 0.0;
+            renderDeckSample (activeDeck, sumL, sumR);
+            if (fadingDeck.gain > 0.0001f)
+                renderDeckSample (fadingDeck, sumL, sumR);
+
+            // 2-pole gentle warmth low-pass filter
             lpL  += alpha * (sumL - lpL);
             lp2L += alpha * (lpL  - lp2L);
             lpR  += alpha * (sumR - lpR);
             lp2R += alpha * (lpR  - lp2R);
 
-            const float env = currentAmp * static_cast<float> (breathe);
-            if (outL != nullptr) outL[s] += static_cast<float> (lp2L) * env;
-            if (outR != nullptr && outR != outL) outR[s] += static_cast<float> (lp2R) * env;
+            const float finalGain = smoothMaster * lvl * 0.42f;
+            if (outL != nullptr) outL[s] += static_cast<float> (lp2L) * finalGain;
+            if (outR != nullptr && outR != outL) outR[s] += static_cast<float> (lp2R) * finalGain;
         }
     }
 
 private:
-    std::atomic<bool>  enabled { false };
-    std::atomic<int>   targetKey { 7 };
-    std::atomic<float> targetLevel { 0.65f };
-    std::atomic<float> targetWarmth { 0.42f };
+    struct LoadedPadBuffer
+    {
+        juce::AudioBuffer<float> audio;
+        double sourceSampleRate = 44100.0;
+        int loopLength = 0; // seamless crossfaded loop length in samples
+    };
+
+    struct DeckState
+    {
+        bool isSample = false;
+        int keyPc = 7;
+        int synthMode = 0;
+        float gain = 0.0f;
+        std::shared_ptr<LoadedPadBuffer> sampleBuf;
+        double readPos = 0.0;
+        double readInc = 1.0;
+        double lfoPhase = 0.0;
+        double phases[6] = { 0.0, 0.17, 0.31, 0.53, 0.71, 0.89 };
+
+        void clear()
+        {
+            sampleBuf.reset();
+            gain = 0.0f;
+            readPos = 0.0;
+        }
+    };
+
+    void renderDeckSample (DeckState& d, double& outL, double& outR)
+    {
+        // Equal-power crossfade curve for seamless key/pack switching
+        const double deckAmp = std::sin (static_cast<double> (d.gain) * juce::MathConstants<double>::halfPi);
+        if (deckAmp <= 1e-5) return;
+
+        if (d.isSample && d.sampleBuf != nullptr && d.sampleBuf->loopLength > 8)
+        {
+            const auto& buf = d.sampleBuf->audio;
+            const int len = d.sampleBuf->loopLength;
+            const int i0 = static_cast<int> (d.readPos) % len;
+            const int i1 = (i0 + 1) % len;
+            const double frac = d.readPos - std::floor (d.readPos);
+
+            const float* chL = buf.getReadPointer (0);
+            const float* chR = buf.getNumChannels() > 1 ? buf.getReadPointer (1) : chL;
+
+            const double sL = static_cast<double> (chL[i0]) * (1.0 - frac) + static_cast<double> (chL[i1]) * frac;
+            const double sR = static_cast<double> (chR[i0]) * (1.0 - frac) + static_cast<double> (chR[i1]) * frac;
+
+            d.readPos += d.readInc;
+            while (d.readPos >= static_cast<double> (len))
+                d.readPos -= static_cast<double> (len);
+
+            outL += sL * deckAmp * 1.15;
+            outR += sR * deckAmp * 1.15;
+        }
+        else
+        {
+            // 4 Distinct Built-In Studio Synth Drone Voicings
+            const double rootHz = 440.0 * std::pow (2.0, (static_cast<double> (36 + d.keyPc) - 69.0) / 12.0);
+            double freqs[6] = {
+                rootHz * 1.000, rootHz * 2.000 * 0.997, rootHz * 2.000 * 1.003,
+                rootHz * 3.000 * 0.998, rootHz * 3.000 * 1.002, rootHz * 4.000
+            };
+            double gains[6] = { 0.26, 0.24, 0.24, 0.16, 0.16, 0.10 };
+            double sawMix = 0.42;
+
+            if (d.synthMode == 1) // Cathedral Shimmer (ethereal upper 5th + 2-octave shimmer)
+            {
+                freqs[0] = rootHz * 2.000;
+                freqs[3] = rootHz * 3.000 * 0.999;
+                freqs[4] = rootHz * 4.000 * 1.002;
+                freqs[5] = rootHz * 6.000 * 0.998;
+                gains[0] = 0.22; gains[3] = 0.22; gains[4] = 0.20; gains[5] = 0.15;
+                sawMix = 0.28;
+            }
+            else if (d.synthMode == 2) // Sub Organ Glue (deep warm organ foundation)
+            {
+                freqs[0] = rootHz * 0.500;
+                freqs[1] = rootHz * 1.000 * 0.9985;
+                freqs[2] = rootHz * 1.000 * 1.0015;
+                freqs[3] = rootHz * 1.500;
+                freqs[4] = rootHz * 2.000;
+                freqs[5] = rootHz * 3.000;
+                gains[0] = 0.30; gains[1] = 0.26; gains[2] = 0.26; gains[3] = 0.14; gains[4] = 0.14; gains[5] = 0.08;
+                sawMix = 0.14;
+            }
+            else if (d.synthMode == 3) // Tape Choir Bed (gentle detuned vocal-style cluster)
+            {
+                freqs[0] = rootHz * 1.000;
+                freqs[1] = rootHz * 2.000 * 0.994;
+                freqs[2] = rootHz * 2.000 * 1.006;
+                freqs[3] = rootHz * 3.000 * 0.995;
+                freqs[4] = rootHz * 3.000 * 1.005;
+                freqs[5] = rootHz * 4.000 * 0.997;
+                gains[0] = 0.20; gains[1] = 0.26; gains[2] = 0.26; gains[3] = 0.18; gains[4] = 0.18; gains[5] = 0.12;
+                sawMix = 0.32;
+            }
+
+            const double pansL[6] = { 0.70, 0.85, 0.45, 0.80, 0.45, 0.65 };
+            const double pansR[6] = { 0.70, 0.45, 0.85, 0.45, 0.80, 0.65 };
+
+            d.lfoPhase += 0.13 / sampleRate;
+            if (d.lfoPhase >= 1.0) d.lfoPhase -= 1.0;
+            const double breathe = 0.87 + 0.13 * std::sin (d.lfoPhase * juce::MathConstants<double>::twoPi);
+
+            double sL = 0.0, sR = 0.0;
+            for (int v = 0; v < 6; ++v)
+            {
+                d.phases[v] += freqs[v] / sampleRate;
+                if (d.phases[v] >= 1.0) d.phases[v] -= 1.0;
+                const double ph = d.phases[v];
+                const double sig = ((1.0 - sawMix) * std::sin (ph * juce::MathConstants<double>::twoPi) + sawMix * (2.0 * ph - 1.0)) * gains[v];
+                sL += sig * pansL[v];
+                sR += sig * pansR[v];
+            }
+            outL += sL * breathe * deckAmp * 0.68;
+            outR += sR * breathe * deckAmp * 0.68;
+        }
+    }
+
+    void triggerDeckTransition (int keyPc, int optionIdx)
+    {
+        if (optionIdx < 0 || optionIdx >= static_cast<int> (options.size())) return;
+        const auto& opt = options[static_cast<size_t> (optionIdx)];
+
+        DeckState next;
+        next.keyPc = keyPc;
+        next.isSample = opt.isSample;
+        next.synthMode = opt.synthVoiceMode;
+
+        if (opt.isSample)
+        {
+            juce::File targetFile;
+            int fileRootPc = opt.singleFileRootPc;
+            if (opt.perKeyFiles[static_cast<size_t> (keyPc)].existsAsFile())
+            {
+                targetFile = opt.perKeyFiles[static_cast<size_t> (keyPc)];
+                fileRootPc = keyPc; // Native 12-key file -> zero pitch shift!
+            }
+            else
+            {
+                targetFile = opt.singleFile;
+            }
+
+            if (auto loaded = loadOrGetCachedPad (targetFile))
+            {
+                next.sampleBuf = loaded;
+                // Nearest pitch-shift distance (-6..+5 semitones) for lush, natural transposition!
+                int semiDiff = (keyPc - fileRootPc) % 12;
+                if (semiDiff > 5)  semiDiff -= 12;
+                if (semiDiff < -6) semiDiff += 12;
+                const double pitchRatio = std::pow (2.0, static_cast<double> (semiDiff) / 12.0);
+                next.readInc = (loaded->sourceSampleRate / juce::jmax (8000.0, sampleRate)) * pitchRatio;
+                // Start ~1.5s into the pad (skip any intro silence) so it blooms right away!
+                const int skipSamples = juce::jmin (loaded->loopLength / 4, static_cast<int> (loaded->sourceSampleRate * 1.5));
+                next.readPos = static_cast<double> (skipSamples);
+            }
+            else
+            {
+                next.isSample = false; // graceful fallback to Warm Analog synth if file failed
+            }
+        }
+
+        const juce::SpinLock::ScopedLockType sl (deckLock);
+        pendingDeck = std::move (next);
+        hasPendingDeck = true;
+    }
+
+    std::shared_ptr<LoadedPadBuffer> loadOrGetCachedPad (const juce::File& file)
+    {
+        if (! file.existsAsFile()) return nullptr;
+        const auto key = file.getFullPathName();
+        auto it = sampleCache.find (key);
+        if (it != sampleCache.end())
+            return it->second;
+
+        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+        if (reader == nullptr || reader->lengthInSamples < 4096)
+            return nullptr;
+
+        // Cap at 90 seconds per pad (~16 MB stereo float) so loading is instant & RAM stays lean
+        const int maxSamples = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples,
+                                                                          static_cast<juce::int64> (reader->sampleRate * 90.0)));
+        auto pad = std::make_shared<LoadedPadBuffer>();
+        pad->sourceSampleRate = reader->sampleRate;
+        pad->audio.setSize (juce::jlimit (1, 2, static_cast<int> (reader->numChannels)), maxSamples);
+        reader->read (&pad->audio, 0, maxSamples, 0, true, true);
+
+        // Trim leading/trailing silence (< -50 dB) and build a silky 4-second equal-power crossfade loop!
+        int startIdx = 0;
+        const float* r0 = pad->audio.getReadPointer (0);
+        const int maxLeadSkip = juce::jmin (maxSamples / 4, static_cast<int> (reader->sampleRate * 4.0));
+        while (startIdx < maxLeadSkip && std::abs (r0[startIdx]) < 0.003f)
+            ++startIdx;
+
+        int endIdx = maxSamples - 1;
+        const int minEnd = juce::jmin (maxSamples - 1, startIdx + static_cast<int> (reader->sampleRate * 8.0));
+        while (endIdx > minEnd && std::abs (r0[endIdx]) < 0.003f)
+            --endIdx;
+
+        const int activeLen = endIdx - startIdx;
+        const int xfadeLen  = juce::jmin (activeLen / 4, static_cast<int> (reader->sampleRate * 4.0));
+        const int loopLen   = juce::jmax (1024, activeLen - xfadeLen);
+
+        juce::AudioBuffer<float> looped (pad->audio.getNumChannels(), loopLen);
+        for (int ch = 0; ch < pad->audio.getNumChannels(); ++ch)
+        {
+            const float* src = pad->audio.getReadPointer (ch);
+            float* dst = looped.getWritePointer (ch);
+            // Copy main body
+            std::memcpy (dst, src + startIdx, static_cast<size_t> (loopLen) * sizeof (float));
+            // Blend tail (src[startIdx + loopLen .. startIdx + loopLen + xfadeLen]) into loop head [0..xfadeLen]
+            for (int i = 0; i < xfadeLen; ++i)
+            {
+                const float t = static_cast<float> (i) / static_cast<float> (xfadeLen);
+                const float fadeIn  = std::sin (t * juce::MathConstants<float>::halfPi);
+                const float fadeOut = std::cos (t * juce::MathConstants<float>::halfPi);
+                dst[i] = dst[i] * fadeIn + src[startIdx + loopLen + i] * fadeOut;
+            }
+        }
+
+        // Gentle peak normalization to -6 dBFS so all drone packs match level seamlessly!
+        float peak = 0.001f;
+        for (int ch = 0; ch < looped.getNumChannels(); ++ch)
+            peak = juce::jmax (peak, looped.getMagnitude (ch, 0, loopLen));
+        const float normGain = juce::jlimit (0.25f, 3.0f, 0.50f / peak);
+        looped.applyGain (normGain);
+
+        pad->audio = std::move (looped);
+        pad->loopLength = loopLen;
+
+        // Keep cache bounded to 10 loaded pads (~120 MB max)
+        if (sampleCache.size() >= 10)
+            sampleCache.clear();
+        sampleCache[key] = pad;
+        return pad;
+    }
+
+    void addNative12KeyPack (const juce::File& dir, const juce::String& name, const juce::String& suffix, bool useFlats)
+    {
+        static const char* kSharps[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B" };
+        static const char* kFlats[12]  = { "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B" };
+        DroneOption opt;
+        opt.isSample = true;
+        opt.id = "12key:" + name;
+        opt.displayName = name;
+        int found = 0;
+        for (int pc = 0; pc < 12; ++pc)
+        {
+            auto f1 = dir.getChildFile (juce::String (useFlats ? kFlats[pc] : kSharps[pc]) + suffix);
+            auto f2 = dir.getChildFile (juce::String (useFlats ? kSharps[pc] : kFlats[pc]) + suffix);
+            if (f1.existsAsFile())      { opt.perKeyFiles[static_cast<size_t> (pc)] = f1; ++found; }
+            else if (f2.existsAsFile()) { opt.perKeyFiles[static_cast<size_t> (pc)] = f2; ++found; }
+        }
+        if (found >= 6)
+            options.push_back (std::move (opt));
+    }
+
+    static int detectRootKeyFromFilename (const juce::String& name)
+    {
+        auto lower = name.toLowerCase();
+        // Match "key_of_bm", "key_of_d", "key of f#", etc.
+        struct KeyMatch { const char* token; int pc; };
+        static const KeyMatch kMatches[] = {
+            { "key_of_c#", 1 }, { "key_of_db", 1 }, { "key_of_d#", 3 }, { "key_of_eb", 3 },
+            { "key_of_f#", 6 }, { "key_of_gb", 6 }, { "key_of_g#", 8 }, { "key_of_ab", 8 },
+            { "key_of_a#", 10 }, { "key_of_bb", 10 },
+            { "key_of_bm", 11 }, { "key_of_am", 9 }, { "key_of_em", 4 }, { "key_of_gm", 7 }, { "key_of_dm", 2 },
+            { "key_of_c", 0 }, { "key_of_d", 2 }, { "key_of_e", 4 }, { "key_of_f", 5 },
+            { "key_of_g", 7 }, { "key_of_a", 9 }, { "key_of_b", 11 }
+        };
+        for (const auto& m : kMatches)
+            if (lower.contains (m.token))
+                return m.pc;
+        return 2; // default D
+    }
+
+    static juce::String cleanPadDisplayName (const juce::String& prefix, const juce::String& raw)
+    {
+        auto s = raw.replace ("PADS_", "Pads ").replace ("PADS-", "Minor ")
+                    .replace ("_Key_of_D_AMBIENT", " (Ambient)")
+                    .replace ("_Key_of_D_Pads_3", " (Warm Motion)")
+                    .replace ("_Key_of_D_Pads", " (Shimmer)")
+                    .replace ("_Key_of_D", "")
+                    .replace ("_Key_of_Bm_Minor_Pads_3", " 3 (Minor)")
+                    .replace ("_Key_of_Bm", " (Minor)")
+                    .replace ("_", " ").trim();
+        return prefix + s;
+    }
+
+    juce::AudioFormatManager formatManager;
+    std::vector<DroneOption> options;
+    int selectedOptionIdx = 0;
+    std::map<juce::String, std::shared_ptr<LoadedPadBuffer>> sampleCache;
+
+    std::atomic<bool>  enabled      { false };
+    std::atomic<int>   targetKey    { 7 };
+    std::atomic<float> targetLevel  { 0.72f };
+    std::atomic<float> targetWarmth { 0.78f };
+    std::atomic<float> fadeSeconds  { 3.0f };
+
+    juce::SpinLock deckLock;
+    DeckState activeDeck;
+    DeckState fadingDeck;
+    DeckState pendingDeck;
+    bool hasPendingDeck = false;
 
     double sampleRate = 48000.0;
-    float currentAmp = 0.0f;
-    double lfoPhase = 0.0;
-    double phases[6] = { 0.0, 0.17, 0.31, 0.53, 0.71, 0.89 };
+    float masterEnv = 0.0f;
     double lpL = 0.0, lpR = 0.0, lp2L = 0.0, lp2R = 0.0;
 };
 
