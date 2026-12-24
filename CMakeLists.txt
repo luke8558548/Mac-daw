@@ -126,6 +126,7 @@ juce_add_gui_app(TabLogicLive
 target_sources(TabLogicLive PRIVATE
     Source/LiveAppMain.cpp
     Source/LiveControllerRouter.h
+    Source/LiveMidiMapper.h
     Source/LiveBluetoothRemote.h
     Source/LiveBluetoothRemote.mm
     Source/LiveKeysEngine.h

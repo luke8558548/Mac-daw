@@ -265,7 +265,7 @@ MainComponent::MainComponent()
     syncStatusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (syncStatusLabel);
 
-    shortcutHintLabel.setText ("Space: Play | A: Auto | B: Smart Controls | C: Cycle | I: Insp | E: Edit | X: Mix | L: Loop | Cmd+K: Keys",
+    shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | E: Editor | X: Mix | Cmd+2: Mixer Win | Cmd+K: Keys",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
     shortcutHintLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.75f));

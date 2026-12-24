@@ -169,7 +169,7 @@ private:
     static constexpr float kRulerH      = 22.0f;
     static constexpr float kMarkerH     = 22.0f;
     static constexpr float kTempoLaneH  = 54.0f;
-    static constexpr float kHeaderW     = 242.0f;
+    static constexpr float kHeaderW     = 258.0f;
 
     GridTool leftTool  = GridTool::Pointer;
     GridTool rightTool = GridTool::Scissors;
