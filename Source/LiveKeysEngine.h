@@ -152,8 +152,21 @@ public:
     void setWarmth (float cutoff0to1)  { targetWarmth.store (juce::jlimit (0.0f, 1.0f, cutoff0to1), std::memory_order_relaxed); }
     float getWarmth() const noexcept   { return targetWarmth.load (std::memory_order_relaxed); }
 
-    void setFadeSeconds (float sec)    { fadeSeconds.store (juce::jlimit (0.4f, 12.0f, sec), std::memory_order_relaxed); }
-    float getFadeSeconds() const noexcept { return fadeSeconds.load (std::memory_order_relaxed); }
+    void setFadeSeconds (float sec)      { setFadeInSeconds (sec); setFadeOutSeconds (sec); }
+    float getFadeSeconds() const noexcept { return fadeInSeconds.load (std::memory_order_relaxed); }
+
+    void setFadeInSeconds (float sec)    { fadeInSeconds.store (juce::jlimit (0.2f, 20.0f, sec), std::memory_order_relaxed); }
+    float getFadeInSeconds() const noexcept { return fadeInSeconds.load (std::memory_order_relaxed); }
+
+    void setFadeOutSeconds (float sec)   { fadeOutSeconds.store (juce::jlimit (0.2f, 20.0f, sec), std::memory_order_relaxed); }
+    float getFadeOutSeconds() const noexcept { return fadeOutSeconds.load (std::memory_order_relaxed); }
+
+    void setCrossfadeSeconds (float sec) { xfadeSeconds.store (juce::jlimit (0.3f, 15.0f, sec), std::memory_order_relaxed); }
+    float getCrossfadeSeconds() const noexcept { return xfadeSeconds.load (std::memory_order_relaxed); }
+
+    // 0 = Smooth S-Curve (default), 1 = Linear, 2 = Slow Bloom (Exponential)
+    void setFadeCurve (int curveMode)    { fadeCurveMode.store (juce::jlimit (0, 2, curveMode), std::memory_order_relaxed); }
+    int  getFadeCurve() const noexcept   { return fadeCurveMode.load (std::memory_order_relaxed); }
 
     juce::String getDebugInfo() const
     {
@@ -212,9 +225,13 @@ public:
             return;
 
         const float lvl = targetLevel.load (std::memory_order_relaxed);
-        const float fadeSec = juce::jmax (0.4f, fadeSeconds.load (std::memory_order_relaxed));
-        const float masterStep = 1.0f / static_cast<float> (sampleRate * fadeSec);
-        const float xfadeStep  = 1.0f / static_cast<float> (sampleRate * juce::jmin (fadeSec, 3.5f));
+        const float fadeInSec  = juce::jmax (0.2f, fadeInSeconds.load (std::memory_order_relaxed));
+        const float fadeOutSec = juce::jmax (0.2f, fadeOutSeconds.load (std::memory_order_relaxed));
+        const float xfadeSec   = juce::jmax (0.3f, xfadeSeconds.load (std::memory_order_relaxed));
+        const float fadeInStep  = 1.0f / static_cast<float> (sampleRate * fadeInSec);
+        const float fadeOutStep = 1.0f / static_cast<float> (sampleRate * fadeOutSec);
+        const float xfadeStep   = 1.0f / static_cast<float> (sampleRate * xfadeSec);
+        const int   curveMode   = fadeCurveMode.load (std::memory_order_relaxed);
 
         const float warmth = targetWarmth.load (std::memory_order_relaxed);
         // Sample pads sound best with a slightly wider top end than raw synth saws
@@ -227,11 +244,14 @@ public:
 
         for (int s = 0; s < numSamples; ++s)
         {
-            // Smooth musical linear ramp -> shaped with equal-power S-curve (sin^2) for silky fade-in & fade-out!
-            if (masterEnv < goalMaster)      masterEnv = juce::jmin (goalMaster, masterEnv + masterStep);
-            else if (masterEnv > goalMaster) masterEnv = juce::jmax (goalMaster, masterEnv - masterStep);
+            // Separate musical Fade-In and Fade-Out ramps with selectable Fade Curve!
+            if (masterEnv < goalMaster)      masterEnv = juce::jmin (goalMaster, masterEnv + fadeInStep);
+            else if (masterEnv > goalMaster) masterEnv = juce::jmax (goalMaster, masterEnv - fadeOutStep);
 
-            const float smoothMaster = 0.5f - 0.5f * std::cos (masterEnv * juce::MathConstants<float>::pi);
+            float smoothMaster = masterEnv;
+            if (curveMode == 0)      smoothMaster = 0.5f - 0.5f * std::cos (masterEnv * juce::MathConstants<float>::pi); // Smooth S-Curve
+            else if (curveMode == 2) smoothMaster = masterEnv * masterEnv * (2.0f - masterEnv); // Slow Bloom / Soft Tail
+            else                     smoothMaster = masterEnv; // Linear
 
             // Crossfade between activeDeck (ramping to 1) and fadingDeck (ramping to 0)
             if (activeDeck.gain < 1.0f)
@@ -566,7 +586,10 @@ private:
     std::atomic<int>   targetKey    { 7 };
     std::atomic<float> targetLevel  { 0.72f };
     std::atomic<float> targetWarmth { 0.78f };
-    std::atomic<float> fadeSeconds  { 3.0f };
+    std::atomic<float> fadeInSeconds  { 3.0f };
+    std::atomic<float> fadeOutSeconds { 5.0f };
+    std::atomic<float> xfadeSeconds   { 3.0f };
+    std::atomic<int>   fadeCurveMode  { 0 }; // 0=S-Curve, 1=Linear, 2=Slow Bloom
 
     juce::SpinLock deckLock;
     DeckState activeDeck;

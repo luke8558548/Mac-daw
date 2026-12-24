@@ -2043,7 +2043,10 @@ private:
         root->setAttribute ("controllerId", controllerBox.getSelectedId());
         root->setAttribute ("clickToIem34", clickToIem34);
         root->setAttribute ("droneOptionIdx", droneEngine.getSelectedOptionIndex());
-        root->setAttribute ("droneFadeIdx", droneFadeIdx);
+        root->setAttribute ("droneFadeInSec",  static_cast<double> (droneEngine.getFadeInSeconds()));
+        root->setAttribute ("droneFadeOutSec", static_cast<double> (droneEngine.getFadeOutSeconds()));
+        root->setAttribute ("droneXfadeSec",   static_cast<double> (droneEngine.getCrossfadeSeconds()));
+        root->setAttribute ("droneFadeCurve",  droneEngine.getFadeCurve());
         root->setAttribute ("droneFilter", static_cast<double> (droneEngine.getWarmth()));
         root->setAttribute ("droneVol", static_cast<double> (droneEngine.getLevel()));
         root->setAttribute ("droneAutoKey", droneAutoFollowKey);
@@ -2106,9 +2109,10 @@ private:
             if (savedOpt >= 0 && savedOpt < droneEngine.getNumOptions())
                 droneEngine.selectDroneOption (savedOpt);
             updateDroneQuickStyles();
-            static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
-            droneFadeIdx = juce::jlimit (0, 3, xml->getIntAttribute ("droneFadeIdx", 1));
-            droneEngine.setFadeSeconds (kFades[droneFadeIdx]);
+            droneEngine.setFadeInSeconds   (static_cast<float> (xml->getDoubleAttribute ("droneFadeInSec", 3.0)));
+            droneEngine.setFadeOutSeconds  (static_cast<float> (xml->getDoubleAttribute ("droneFadeOutSec", 5.0)));
+            droneEngine.setCrossfadeSeconds(static_cast<float> (xml->getDoubleAttribute ("droneXfadeSec", 3.0)));
+            droneEngine.setFadeCurve       (xml->getIntAttribute ("droneFadeCurve", 0));
             const float df = static_cast<float> (xml->getDoubleAttribute ("droneFilter", 0.78));
             const float dv = static_cast<float> (xml->getDoubleAttribute ("droneVol", 0.72));
             droneEngine.setWarmth (df);
@@ -2356,21 +2360,27 @@ private:
     void resolveThreeQuickDroneSlots()
     {
         const int n = droneEngine.getNumOptions();
-        auto findMatch = [this, n] (const juce::StringArray& kws, int fallback) -> int
+        std::array<bool, 64> used {};
+        auto findDistinct = [this, n, &used] (const juce::StringArray& exactNames, const juce::StringArray& kws, int fallback) -> int
         {
+            for (const auto& ex : exactNames)
+                for (int i = 0; i < n; ++i)
+                    if (i < 64 && ! used[static_cast<size_t> (i)] && droneEngine.getOptionName (i).equalsIgnoreCase (ex))
+                        { used[static_cast<size_t> (i)] = true; return i; }
             for (const auto& kw : kws)
                 for (int i = 0; i < n; ++i)
-                    if (droneEngine.getOptionName (i).containsIgnoreCase (kw))
-                        return i;
+                    if (i < 64 && ! used[static_cast<size_t> (i)] && droneEngine.getOptionName (i).containsIgnoreCase (kw))
+                        { used[static_cast<size_t> (i)] = true; return i; }
+            for (int i = 0; i < n; ++i)
+                if (i < 64 && ! used[static_cast<size_t> (i)])
+                    { used[static_cast<size_t> (i)] = true; return i; }
             return juce::jlimit (0, juce::jmax (0, n - 1), fallback);
         };
-        // 3 clean quick presets mapped to Luke's real PADS-Free-Samples pack (with graceful synth fallbacks)
-        droneQuickOptionIdx[0] = findMatch ({ "MT Pads 1", "Warm" }, 0);
-        for (int i = 0; i < n; ++i)
-            if (droneEngine.getOptionName (i).equalsIgnoreCase ("MT Pads 1"))
-                { droneQuickOptionIdx[0] = i; break; }
-        droneQuickOptionIdx[1] = findMatch ({ "Pads 7", "Ambient", "WorshipKeys" }, juce::jmin (1, n - 1));
-        droneQuickOptionIdx[2] = findMatch ({ "Pads 10", "Shimmer", "Pads 3" }, juce::jmin (2, n - 1));
+
+        // Guaranteed 3 COMPLETELY SEPARATE drone slots: Warm (Pads 1), Ambient (Pads 7), Shimmer (Pads 10)!
+        droneQuickOptionIdx[0] = findDistinct ({ "MT Pads 1", "Synth: Warm Analog Pad" }, { "Pads 2", "Warm" }, 0);
+        droneQuickOptionIdx[1] = findDistinct ({ "MT Pads 7 (Ambient)", "MT Pads 7" }, { "Ambient", "WorshipKeys" }, juce::jmin (1, n - 1));
+        droneQuickOptionIdx[2] = findDistinct ({ "MT Pads 10 (Shimmer)", "MT Pads 10" }, { "Shimmer", "Pads 3", "Cathedral" }, juce::jmin (2, n - 1));
     }
 
     void updateDroneQuickStyles()
@@ -2379,11 +2389,12 @@ private:
         bool matchesQuick = false;
         for (int qi = 0; qi < 3; ++qi)
         {
-            const bool sel = (cur == droneQuickOptionIdx[static_cast<size_t> (qi)]);
+            const bool sel = (! matchesQuick) && (cur == droneQuickOptionIdx[static_cast<size_t> (qi)]);
             if (sel) matchesQuick = true;
             auto& qb = droneQuickBtns[static_cast<size_t> (qi)];
             qb.setColour (juce::TextButton::buttonColourId, sel ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
             qb.setColour (juce::TextButton::textColourOffId, sel ? TabLogicTheme::kLcdText : TabLogicTheme::kMutedCream);
+            qb.repaint();
         }
         droneMoreBtn.setColour (juce::TextButton::buttonColourId,
                                 matchesQuick ? TabLogicTheme::kPanelDark : juce::Colour (0xff56412e));
@@ -2398,11 +2409,35 @@ private:
             m.addItem (i + 1, droneEngine.getOptionName (i), true, i == cur);
 
         m.addSeparator();
-        juce::PopupMenu fadeSub;
-        static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
-        for (int fi = 0; fi < 4; ++fi)
-            fadeSub.addItem (500 + fi, juce::String (static_cast<int> (kFades[fi])) + " sec Smooth Fade", true, fi == droneFadeIdx);
-        m.addSubMenu ("Fade-In / Fade-Out Speed (" + juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s)", fadeSub);
+        m.addSectionHeader ("FADE-IN / FADE-OUT & CROSSFADE");
+
+        static constexpr float kFadeInOpts[6]  = { 0.5f, 1.5f, 3.0f, 5.0f, 8.0f, 12.0f };
+        static const char*     kFadeInLbls[6]  = { "0.5s  (Instant Soft)", "1.5s  (Quick)", "3.0s  (Smooth)", "5.0s  (Slow Bloom)", "8.0s  (Worship Swell)", "12.0s  (Ultra-Slow)" };
+        static constexpr float kFadeOutOpts[7] = { 0.5f, 1.5f, 3.0f, 5.0f, 8.0f, 12.0f, 16.0f };
+        static const char*     kFadeOutLbls[7] = { "0.5s  (Quick Stop)", "1.5s  (Short Tail)", "3.0s  (Smooth)", "5.0s  (Long Tail)", "8.0s  (Cathedral Fade)", "12.0s  (Ultra-Slow)", "16.0s  (Infinite Fade)" };
+        static constexpr float kXfadeOpts[4]   = { 1.5f, 3.0f, 5.0f, 8.0f };
+        static const char*     kXfadeLbls[4]   = { "1.5s  (Quick Switch)", "3.0s  (Smooth Blend)", "5.0s  (Seamless)", "8.0s  (Long Morph)" };
+        static const char*     kCurveLbls[3]   = { "Smooth S-Curve (Cosine)", "Linear (Steady Ramp)", "Slow Bloom (Soft Entry/Tail)" };
+
+        juce::PopupMenu inSub, outSub, xfSub, crvSub;
+        const float curIn = droneEngine.getFadeInSeconds();
+        const float curOut = droneEngine.getFadeOutSeconds();
+        const float curXf = droneEngine.getCrossfadeSeconds();
+        const int   curCrv = droneEngine.getFadeCurve();
+
+        for (int i = 0; i < 6; ++i)
+            inSub.addItem (500 + i, kFadeInLbls[i], true, std::abs (curIn - kFadeInOpts[i]) < 0.15f);
+        for (int i = 0; i < 7; ++i)
+            outSub.addItem (520 + i, kFadeOutLbls[i], true, std::abs (curOut - kFadeOutOpts[i]) < 0.15f);
+        for (int i = 0; i < 4; ++i)
+            xfSub.addItem (540 + i, kXfadeLbls[i], true, std::abs (curXf - kXfadeOpts[i]) < 0.15f);
+        for (int i = 0; i < 3; ++i)
+            crvSub.addItem (560 + i, kCurveLbls[i], true, curCrv == i);
+
+        m.addSubMenu ("Fade-In Time  (" + juce::String (curIn, 1) + "s)", inSub);
+        m.addSubMenu ("Fade-Out Time  (" + juce::String (curOut, 1) + "s)", outSub);
+        m.addSubMenu ("Key / Pack Crossfade  (" + juce::String (curXf, 1) + "s)", xfSub);
+        m.addSubMenu ("Fade Curve  (" + juce::String (curCrv == 0 ? "S-Curve" : (curCrv == 1 ? "Linear" : "Slow Bloom")) + ")", crvSub);
 
         m.addSeparator();
         m.addItem (600, "Auto-Follow Song Key on Song Change", true, droneAutoFollowKey);
@@ -2416,11 +2451,24 @@ private:
                                  droneEngine.selectDroneOption (res - 1);
                                  updateDroneQuickStyles();
                              }
-                             else if (res >= 500 && res < 504)
+                             else if (res >= 500 && res < 506)
                              {
-                                 static constexpr float kFadeOpts[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
-                                 droneFadeIdx = res - 500;
-                                 droneEngine.setFadeSeconds (kFadeOpts[droneFadeIdx]);
+                                 static constexpr float kIn[6] = { 0.5f, 1.5f, 3.0f, 5.0f, 8.0f, 12.0f };
+                                 droneEngine.setFadeInSeconds (kIn[res - 500]);
+                             }
+                             else if (res >= 520 && res < 527)
+                             {
+                                 static constexpr float kOut[7] = { 0.5f, 1.5f, 3.0f, 5.0f, 8.0f, 12.0f, 16.0f };
+                                 droneEngine.setFadeOutSeconds (kOut[res - 520]);
+                             }
+                             else if (res >= 540 && res < 544)
+                             {
+                                 static constexpr float kXf[4] = { 1.5f, 3.0f, 5.0f, 8.0f };
+                                 droneEngine.setCrossfadeSeconds (kXf[res - 540]);
+                             }
+                             else if (res >= 560 && res < 563)
+                             {
+                                 droneEngine.setFadeCurve (res - 560);
                              }
                              else if (res == 600)
                              {
@@ -4190,7 +4238,6 @@ private:
     std::unique_ptr<NordRotaryKnob> droneFilterKnob;
     std::unique_ptr<NordRotaryKnob> droneVolKnob;
     std::unique_ptr<juce::FileChooser> droneFolderChooser;
-    int droneFadeIdx = 1; // 0=2s, 1=3s, 2=5s, 3=8s
     bool droneAutoFollowKey = true;
     int learnSplitLayerIdx = -1;
     int learnSplitStep = 0;

@@ -1224,12 +1224,15 @@ namespace TabLogicSelfTest
                      "Stage Live Chord Recognition (C, Gadd9, D/F#, Em7)",
                      chC + " | " + chGadd9 + " | " + chDFs + " | " + chEm7);
 
-            // 4B. Dual-Deck Crossfade Drone Engine with Luke's real PADS-Free-Samples + Smooth Fade-In/Out
+            // 4B. Dual-Deck Crossfade Drone Engine with Luke's real PADS-Free-Samples + Separate Fade-In/Out & Curves
             {
                 LiveAmbientDroneEngine drone;
                 const int nOpts = drone.getNumOptions();
                 drone.audioDeviceAboutToStart (nullptr);
-                drone.setFadeSeconds (0.5f);
+                drone.setFadeInSeconds (0.25f);
+                drone.setFadeOutSeconds (1.20f);
+                drone.setCrossfadeSeconds (2.5f);
+                drone.setFadeCurve (2); // Slow Bloom
                 drone.setLevel (0.85f);
                 drone.setWarmth (0.85f);
                 drone.setKeyIndex (7); // G
@@ -1238,32 +1241,39 @@ namespace TabLogicSelfTest
                 juce::AudioBuffer<float> buf (2, 512);
                 juce::AudioIODeviceCallbackContext ctx {};
 
-                // Render ~0.6s of fade-in audio
+                // Render ~0.35s of fast fade-in audio (should reach near full level quickly)
                 float earlyPeak = 0.0f, latePeak = 0.0f;
-                for (int blk = 0; blk < 60; ++blk)
+                for (int blk = 0; blk < 35; ++blk)
                 {
                     buf.clear();
                     float* chs[2] = { buf.getWritePointer (0), buf.getWritePointer (1) };
                     drone.audioDeviceIOCallbackWithContext (nullptr, 0, chs, 2, 512, ctx);
                     const float p = buf.getMagnitude (0, 512);
                     if (blk == 1)  earlyPeak = p;
-                    if (blk == 55) latePeak = p;
+                    if (blk == 32) latePeak = p;
                 }
-                // Now fade OFF cleanly over ~0.6s
+                // Now fade OFF over slower 1.2s tail: still audible at ~0.3s, silent by ~1.35s
                 drone.setEnabled (false);
-                float tailPeak = 1.0f;
-                for (int blk = 0; blk < 65; ++blk)
+                float midFadeOutPeak = 0.0f, tailPeak = 1.0f;
+                for (int blk = 0; blk < 130; ++blk)
                 {
                     buf.clear();
                     float* chs[2] = { buf.getWritePointer (0), buf.getWritePointer (1) };
                     drone.audioDeviceIOCallbackWithContext (nullptr, 0, chs, 2, 512, ctx);
-                    tailPeak = buf.getMagnitude (0, 512);
+                    const float p = buf.getMagnitude (0, 512);
+                    if (blk == 28) midFadeOutPeak = p;
+                    tailPeak = p;
                 }
-                const bool droneOk = (nOpts >= 4) && (latePeak > 0.01f) && (latePeak > earlyPeak * 2.0f) && (tailPeak < 0.002f);
+                const bool droneOk = (nOpts >= 4) && (latePeak > 0.01f) && (latePeak > earlyPeak * 2.0f)
+                                     && (midFadeOutPeak > 0.005f) && (tailPeak < 0.002f)
+                                     && std::abs (drone.getFadeInSeconds() - 0.25f) < 0.01f
+                                     && std::abs (drone.getFadeOutSeconds() - 1.20f) < 0.01f
+                                     && drone.getFadeCurve() == 2;
                 r.check (droneOk,
-                         "Stage Drone Engine (PADS-Free-Samples + Smooth Fade-In/Out + Filter/Vol)",
+                         "Stage Drone Engine (PADS-Free-Samples + Separate Fade-In 0.25s / Fade-Out 1.2s + Slow Bloom)",
                          "options=" + juce::String (nOpts) + ", early=" + juce::String (earlyPeak, 4)
-                         + ", late=" + juce::String (latePeak, 4) + ", afterFadeOut=" + juce::String (tailPeak, 5)
+                         + ", late=" + juce::String (latePeak, 4) + ", midOut=" + juce::String (midFadeOutPeak, 4)
+                         + ", afterFadeOut=" + juce::String (tailPeak, 5)
                          + " [" + drone.getDebugInfo() + "]");
             }
 
