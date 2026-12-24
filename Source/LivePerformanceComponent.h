@@ -49,6 +49,7 @@ public:
     }
     float getValue() const noexcept { return value; }
     void setActive (bool isOn) { active = isOn; repaint(); }
+    void setCompactInline (bool isCompact) { compactInline = isCompact; repaint(); }
 
     std::function<juce::String (float)> formatValue;
     std::function<void (float)> onValueChanged;
@@ -56,14 +57,26 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds();
-        auto topR = b.removeFromTop (11);
-        auto botR = b.removeFromBottom (11);
+        juce::Rectangle<int> topR, botR;
+        if (compactInline)
+        {
+            auto rightText = b.withTrimmedLeft (juce::jmin (b.getWidth() - 26, 28));
+            topR = rightText.removeFromTop (rightText.getHeight() / 2);
+            botR = rightText;
+            b = b.withWidth (juce::jmin (b.getWidth(), 28));
+        }
+        else
+        {
+            topR = b.removeFromTop (11);
+            botR = b.removeFromBottom (11);
+        }
 
         g.setColour (active ? TabLogicTheme::kMutedCream : TabLogicTheme::kMutedCream.withAlpha (0.38f));
-        g.setFont (TabLogicTheme::uiFont (7.8f, true));
-        g.drawText (label, topR, juce::Justification::centred, true);
+        g.setFont (TabLogicTheme::uiFont (compactInline ? 7.6f : 7.8f, true));
+        g.drawText (label, topR, compactInline ? juce::Justification::centredLeft : juce::Justification::centred, true);
 
-        const int sz = juce::jlimit (20, 38, juce::jmin (b.getWidth(), b.getHeight()));
+        const int maxSz = compactInline ? 24 : 38;
+        const int sz = juce::jlimit (18, maxSz, juce::jmin (b.getWidth(), b.getHeight()));
         auto kr = b.withSizeKeepingCentre (sz, sz).toFloat().reduced (1.5f);
         const float r = kr.getWidth() * 0.5f;
         const float cx = kr.getCentreX();
@@ -85,7 +98,7 @@ public:
         juce::Path bgArc;
         bgArc.addCentredArc (cx, cy, r - 0.8f, r - 0.8f, 0.0f, startAng, endAng, true);
         g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
-        g.strokePath (bgArc, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (bgArc, juce::PathStrokeType (compactInline ? 2.0f : 2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         const auto arcCol = active ? accent : TabLogicTheme::kMutedCream.withAlpha (0.28f);
         juce::Path valArc;
@@ -94,19 +107,19 @@ public:
         else if (value > 0.01f)
             valArc.addCentredArc (cx, cy, r - 0.8f, r - 0.8f, 0.0f, startAng, curAng, true);
         g.setColour (arcCol);
-        g.strokePath (valArc, juce::PathStrokeType (2.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (valArc, juce::PathStrokeType (compactInline ? 2.2f : 2.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         const float px = cx + std::sin (curAng) * (r - 3.0f);
         const float py = cy - std::cos (curAng) * (r - 3.0f);
         g.setColour (active ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.42f));
-        g.drawLine (cx, cy, px, py, 1.8f);
+        g.drawLine (cx, cy, px, py, compactInline ? 1.5f : 1.8f);
 
         juce::String valTxt = formatValue ? formatValue (value)
                                           : (bipolar ? ((value >= 0.5f ? "+" : "") + juce::String (juce::roundToInt ((value - 0.5f) * 24.0f)) + "dB")
                                                      : (juce::String (juce::roundToInt (value * 100.0f)) + "%"));
         g.setColour (dragging ? TabLogicTheme::kLcdText : (active ? arcCol.brighter (0.18f) : TabLogicTheme::kMutedCream.withAlpha (0.35f)));
-        g.setFont (TabLogicTheme::lcdFont (8.0f));
-        g.drawText (valTxt, botR, juce::Justification::centred, true);
+        g.setFont (TabLogicTheme::lcdFont (compactInline ? 7.8f : 8.0f));
+        g.drawText (valTxt, botR, compactInline ? juce::Justification::centredLeft : juce::Justification::centred, true);
     }
 
     void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }
@@ -131,7 +144,7 @@ private:
     juce::String label;
     juce::Colour accent;
     float defaultVal = 0.5f, value = 0.5f;
-    bool bipolar = false, active = true, hovered = false, dragging = false;
+    bool bipolar = false, active = true, hovered = false, dragging = false, compactInline = false;
     int startY = 0;
     float startVal = 0.5f;
 };
@@ -900,7 +913,7 @@ public:
         wireFxK (fxRevMixK,    [this] (float v) { fxParams.reverbMix = v; });
         wireFxK (fxCompAmtK,   [this] (float v) { fxParams.compAmt = v; });
 
-        // Stage Tonic Drone Pad (Smooth Fade-In/Out + MultiTracks PADS-Free-Samples + Filter + Volume!)
+        // Stage Tonic Drone Pad: 3 Quick Sounds (Warm / Ambient / Shimmer) + Deeper Dive (...) + Compact Filter & Vol Knobs!
         droneToggleBtn.setClickingTogglesState (true);
         droneToggleBtn.setButtonText ("ON");
         droneToggleBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
@@ -908,60 +921,32 @@ public:
         droneToggleBtn.onClick = [this] { droneEngine.setEnabled (droneToggleBtn.getToggleState()); updateDroneKeyStyles(); };
         addAndMakeVisible (droneToggleBtn);
 
-        droneFadeBtn.setButtonText ("3s");
-        droneFadeBtn.setTooltip ("Drone Fade-In / Fade-Out & Key Crossfade Time (click to cycle 2s / 3s / 5s / 8s)");
-        droneFadeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        droneFadeBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
-        droneFadeBtn.onClick = [this]
-        {
-            static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
-            droneFadeIdx = (droneFadeIdx + 1) % 4;
-            droneEngine.setFadeSeconds (kFades[droneFadeIdx]);
-            droneFadeBtn.setButtonText (juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s");
-        };
-        addAndMakeVisible (droneFadeBtn);
+        droneMoreBtn.setButtonText ("...");
+        droneMoreBtn.setTooltip ("Deeper Dive: All PADS-Free-Samples, WorshipKeys 12-Key, Built-In Synths, Fade Time & Custom Folder");
+        droneMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        droneMoreBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        droneMoreBtn.onClick = [this] { openDroneDeeperDiveMenu(); };
+        addAndMakeVisible (droneMoreBtn);
 
-        dronePrevBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        dronePrevBtn.onClick = [this]
+        resolveThreeQuickDroneSlots();
+        static const char* kQuickNames[3] = { "Warm", "Ambient", "Shimmer" };
+        for (int qi = 0; qi < 3; ++qi)
         {
-            const int n = droneEngine.getNumOptions();
-            if (n > 0)
+            auto& qb = droneQuickBtns[static_cast<size_t> (qi)];
+            qb.setButtonText (kQuickNames[qi]);
+            qb.onClick = [this, qi]
             {
-                const int next = (droneEngine.getSelectedOptionIndex() - 1 + n) % n;
-                droneEngine.selectDroneOption (next);
-                dronePackBox.setSelectedId (next + 1, juce::dontSendNotification);
-            }
-        };
-        addAndMakeVisible (dronePrevBtn);
-
-        droneNextBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        droneNextBtn.onClick = [this]
-        {
-            const int n = droneEngine.getNumOptions();
-            if (n > 0)
-            {
-                const int next = (droneEngine.getSelectedOptionIndex() + 1) % n;
-                droneEngine.selectDroneOption (next);
-                dronePackBox.setSelectedId (next + 1, juce::dontSendNotification);
-            }
-        };
-        addAndMakeVisible (droneNextBtn);
-
-        populateDronePackBox();
-        dronePackBox.onChange = [this]
-        {
-            const int id = dronePackBox.getSelectedId();
-            if (id == 9999)
-            {
-                browseDroneFolder();
-                return;
-            }
-            if (id >= 1 && id <= droneEngine.getNumOptions())
-                droneEngine.selectDroneOption (id - 1);
-        };
-        addAndMakeVisible (dronePackBox);
+                const int optIdx = droneQuickOptionIdx[static_cast<size_t> (qi)];
+                if (optIdx >= 0 && optIdx < droneEngine.getNumOptions())
+                    droneEngine.selectDroneOption (optIdx);
+                updateDroneQuickStyles();
+            };
+            addAndMakeVisible (qb);
+        }
+        updateDroneQuickStyles();
 
         droneFilterKnob = std::make_unique<NordRotaryKnob> ("FILTER", juce::Colour (0xff46b5d8), 0.78f, false);
+        droneFilterKnob->setCompactInline (true);
         droneFilterKnob->formatValue = [] (float v)
         {
             const float hz = 220.0f + std::pow (v, 1.85f) * 14500.0f;
@@ -970,7 +955,8 @@ public:
         droneFilterKnob->onValueChanged = [this] (float v) { droneEngine.setWarmth (v); };
         addAndMakeVisible (*droneFilterKnob);
 
-        droneVolKnob = std::make_unique<NordRotaryKnob> ("VOLUME", juce::Colour (0xff36c9b8), 0.72f, false);
+        droneVolKnob = std::make_unique<NordRotaryKnob> ("VOL", juce::Colour (0xff36c9b8), 0.72f, false);
+        droneVolKnob->setCompactInline (true);
         droneVolKnob->onValueChanged = [this] (float v) { droneEngine.setLevel (v); };
         addAndMakeVisible (*droneVolKnob);
 
@@ -1174,7 +1160,7 @@ public:
         auto leftSide = ws.removeFromLeft (222);
         ws.removeFromLeft (10);
 
-        droneBounds = leftSide.removeFromBottom (244);
+        droneBounds = leftSide.removeFromBottom (198);
         leftSide.removeFromBottom (8);
         setlistBounds = leftSide;
         patchesBounds = {};
@@ -1201,27 +1187,28 @@ public:
 
         {
             auto dr = droneBounds.reduced (8, 7);
-            auto dTop = dr.removeFromTop (21);
+            auto dTop = dr.removeFromTop (20);
             droneToggleBtn.setBounds (dTop.removeFromRight (44));
             dTop.removeFromRight (4);
-            droneFadeBtn.setBounds (dTop.removeFromRight (38));
+            droneMoreBtn.setBounds (dTop.removeFromRight (28));
             dr.removeFromTop (5);
 
-            // Drone Pack Selector (< [MT Pads 1 / PADS-Free-Samples / Synth] >)
-            auto packRow = dr.removeFromTop (22);
-            dronePrevBtn.setBounds (packRow.removeFromLeft (20));
-            packRow.removeFromLeft (2);
-            droneNextBtn.setBounds (packRow.removeFromRight (20));
-            packRow.removeFromRight (2);
-            dronePackBox.setBounds (packRow);
+            // Clean 3 Quick Drone Options (Warm | Ambient | Shimmer)
+            auto quickRow = dr.removeFromTop (21);
+            const int qw = (quickRow.getWidth() - 8) / 3;
+            for (int qi = 0; qi < 3; ++qi)
+            {
+                droneQuickBtns[static_cast<size_t> (qi)].setBounds (quickRow.removeFromLeft (qw));
+                if (qi < 2) quickRow.removeFromLeft (4);
+            }
             dr.removeFromTop (5);
 
-            // Dedicated Drone FILTER + VOLUME rotary knobs!
-            auto knobRow = dr.removeFromTop (54);
+            // Compact inline FILTER & VOL mini rotary knobs (only 30px tall!)
+            auto knobRow = dr.removeFromTop (30);
             const int halfW = knobRow.getWidth() / 2;
             if (droneFilterKnob != nullptr) droneFilterKnob->setBounds (knobRow.removeFromLeft (halfW));
             if (droneVolKnob    != nullptr) droneVolKnob->setBounds (knobRow);
-            dr.removeFromTop (4);
+            dr.removeFromTop (5);
 
             // 12-Key Tonic Pad Grid (C..B)
             const int kw = (dr.getWidth() - 12) / 4;
@@ -2085,14 +2072,11 @@ private:
         {
             const int savedOpt = xml->getIntAttribute ("droneOptionIdx", -1);
             if (savedOpt >= 0 && savedOpt < droneEngine.getNumOptions())
-            {
                 droneEngine.selectDroneOption (savedOpt);
-                dronePackBox.setSelectedId (savedOpt + 1, juce::dontSendNotification);
-            }
+            updateDroneQuickStyles();
             static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
             droneFadeIdx = juce::jlimit (0, 3, xml->getIntAttribute ("droneFadeIdx", 1));
             droneEngine.setFadeSeconds (kFades[droneFadeIdx]);
-            droneFadeBtn.setButtonText (juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s");
             const float df = static_cast<float> (xml->getDoubleAttribute ("droneFilter", 0.78));
             const float dv = static_cast<float> (xml->getDoubleAttribute ("droneVol", 0.72));
             droneEngine.setWarmth (df);
@@ -2270,16 +2254,76 @@ private:
             droneVolKnob->setValue (norm, true);
     }
 
-    void populateDronePackBox()
+    void resolveThreeQuickDroneSlots()
     {
-        dronePackBox.clear (juce::dontSendNotification);
+        const int n = droneEngine.getNumOptions();
+        auto findMatch = [this, n] (const juce::StringArray& kws, int fallback) -> int
+        {
+            for (const auto& kw : kws)
+                for (int i = 0; i < n; ++i)
+                    if (droneEngine.getOptionName (i).containsIgnoreCase (kw))
+                        return i;
+            return juce::jlimit (0, juce::jmax (0, n - 1), fallback);
+        };
+        // 3 clean quick presets mapped to Luke's real PADS-Free-Samples pack (with graceful synth fallbacks)
+        droneQuickOptionIdx[0] = findMatch ({ "Pads 1", "Warm" }, 0);
+        droneQuickOptionIdx[1] = findMatch ({ "Pads 7", "Ambient", "WorshipKeys" }, juce::jmin (1, n - 1));
+        droneQuickOptionIdx[2] = findMatch ({ "Pads 10", "Shimmer", "Pads 3" }, juce::jmin (2, n - 1));
+    }
+
+    void updateDroneQuickStyles()
+    {
+        const int cur = droneEngine.getSelectedOptionIndex();
+        bool matchesQuick = false;
+        for (int qi = 0; qi < 3; ++qi)
+        {
+            const bool sel = (cur == droneQuickOptionIdx[static_cast<size_t> (qi)]);
+            if (sel) matchesQuick = true;
+            auto& qb = droneQuickBtns[static_cast<size_t> (qi)];
+            qb.setColour (juce::TextButton::buttonColourId, sel ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
+            qb.setColour (juce::TextButton::textColourOffId, sel ? TabLogicTheme::kLcdText : TabLogicTheme::kMutedCream);
+        }
+        droneMoreBtn.setColour (juce::TextButton::buttonColourId,
+                                matchesQuick ? TabLogicTheme::kPanelDark : juce::Colour (0xff56412e));
+    }
+
+    void openDroneDeeperDiveMenu()
+    {
+        juce::PopupMenu m;
+        const int cur = droneEngine.getSelectedOptionIndex();
+        m.addSectionHeader ("All Drone Sounds (PADS-Free-Samples & Synths)");
         for (int i = 0; i < droneEngine.getNumOptions(); ++i)
-            dronePackBox.addItem (droneEngine.getOptionName (i), i + 1);
-        dronePackBox.addSeparator();
-        dronePackBox.addItem ("Load Drone Folder...", 9999);
-        const int sel = droneEngine.getSelectedOptionIndex();
-        if (sel >= 0 && sel < droneEngine.getNumOptions())
-            dronePackBox.setSelectedId (sel + 1, juce::dontSendNotification);
+            m.addItem (i + 1, droneEngine.getOptionName (i), true, i == cur);
+
+        m.addSeparator();
+        juce::PopupMenu fadeSub;
+        static constexpr float kFades[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
+        for (int fi = 0; fi < 4; ++fi)
+            fadeSub.addItem (500 + fi, juce::String (static_cast<int> (kFades[fi])) + " sec Smooth Fade", true, fi == droneFadeIdx);
+        m.addSubMenu ("Fade-In / Fade-Out Speed (" + juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s)", fadeSub);
+
+        m.addSeparator();
+        m.addItem (9999, "Load Custom Drone Folder...");
+
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&droneMoreBtn),
+                         [this] (int res)
+                         {
+                             if (res >= 1 && res <= droneEngine.getNumOptions())
+                             {
+                                 droneEngine.selectDroneOption (res - 1);
+                                 updateDroneQuickStyles();
+                             }
+                             else if (res >= 500 && res < 504)
+                             {
+                                 static constexpr float kFadeOpts[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
+                                 droneFadeIdx = res - 500;
+                                 droneEngine.setFadeSeconds (kFadeOpts[droneFadeIdx]);
+                             }
+                             else if (res == 9999)
+                             {
+                                 browseDroneFolder();
+                             }
+                         });
     }
 
     void browseDroneFolder()
@@ -2294,16 +2338,10 @@ private:
                                              if (dir.isDirectory())
                                              {
                                                  droneEngine.scanAvailableDrones (dir);
-                                                 populateDronePackBox();
+                                                 resolveThreeQuickDroneSlots();
                                                  if (droneEngine.getNumOptions() > 0)
-                                                 {
                                                      droneEngine.selectDroneOption (0);
-                                                     dronePackBox.setSelectedId (1, juce::dontSendNotification);
-                                                 }
-                                             }
-                                             else
-                                             {
-                                                 dronePackBox.setSelectedId (droneEngine.getSelectedOptionIndex() + 1, juce::dontSendNotification);
+                                                 updateDroneQuickStyles();
                                              }
                                          });
     }
@@ -3958,10 +3996,9 @@ private:
     juce::TextButton addPatchBtn { "+ Patch" }, dupPatchBtn { "Dup" };
     juce::TextButton saveRigBtn  { "Save" }, loadRigBtn { "Load" };
     juce::TextButton droneToggleBtn { "ON" };
-    juce::TextButton droneFadeBtn   { "3s" };
-    juce::TextButton dronePrevBtn   { "<" };
-    juce::TextButton droneNextBtn   { ">" };
-    juce::ComboBox   dronePackBox;
+    juce::TextButton droneMoreBtn   { "..." };
+    std::array<juce::TextButton, 3> droneQuickBtns;
+    std::array<int, 3> droneQuickOptionIdx { 0, 1, 2 };
     std::unique_ptr<NordRotaryKnob> droneFilterKnob;
     std::unique_ptr<NordRotaryKnob> droneVolKnob;
     std::unique_ptr<juce::FileChooser> droneFolderChooser;

@@ -1371,9 +1371,12 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, Cl
     if (pos.y > y + trackHeight)
         return nullptr; // inside expanded take lanes below main row
 
+    const bool trackIsFrozen = TabLogicTrackFreeze::isTrackFrozen (*track);
     for (int ci = track->getClips().size(); --ci >= 0;)
     {
         auto* clip = track->getClips().getUnchecked (ci);
+        if (trackIsFrozen && ! TabLogicTrackFreeze::isFreezeClip (*clip))
+            continue;
         const float rx  = timeToX (clip->getPosition().getStart().inSeconds(), gridX, gridW);
         const float rx2 = timeToX (clip->getPosition().getEnd().inSeconds(), gridX, gridW);
         juce::Rectangle<float> r (rx, y + 5.0f, juce::jmax (14.0f, rx2 - rx), trackHeight - 10.0f);
@@ -2434,7 +2437,44 @@ void TimelineView::paint (juce::Graphics& g)
         drawMiniBtn (30.0f, btnY, btnW, btnH, "S", track->isSolo (false),  TabLogicTheme::kPurplePlay);
         drawMiniBtn (50.0f, btnY, btnW, btnH, "R", isArmed,                TabLogicTheme::kRecordRed);
         drawMiniBtn (70.0f, btnY, btnW, btnH, "I", isMonOn,                juce::Colour (0xffd97b29));
-        drawMiniBtn (90.0f, btnY, btnW, btnH, "*", isFrozen,               juce::Colour (0xff4ea6d8));
+
+        // Crisp 6-Branch Crystalline Frost / Snowflake Freeze Button (Logic Pro style!)
+        {
+            juce::Rectangle<float> fr (90.0f, btnY, btnW, btnH);
+            if (isFrozen)
+            {
+                juce::ColourGradient fg (juce::Colour (0xff5cd8ff), fr.getX(), fr.getY(),
+                                         juce::Colour (0xff2684b8), fr.getX(), fr.getBottom(), false);
+                g.setGradientFill (fg);
+            }
+            else
+            {
+                g.setColour (TabLogicTheme::kPanelDark);
+            }
+            g.fillRoundedRectangle (fr, 3.0f);
+            g.setColour (isFrozen ? juce::Colour (0xffbdf0ff) : TabLogicTheme::kCreamText.withAlpha (0.45f));
+            g.drawRoundedRectangle (fr, 3.0f, isFrozen ? 1.1f : 0.8f);
+
+            const float cx = fr.getCentreX();
+            const float cy = fr.getCentreY();
+            const float rad = 5.4f;
+            const auto iceCol = isFrozen ? juce::Colours::white : juce::Colour (0xff8fd4ee).withAlpha (0.72f);
+            g.setColour (iceCol);
+            for (int arm = 0; arm < 6; ++arm)
+            {
+                const float ang = static_cast<float> (arm) * (juce::MathConstants<float>::pi / 3.0f);
+                const float dx = std::cos (ang);
+                const float dy = std::sin (ang);
+                g.drawLine (cx, cy, cx + dx * rad, cy + dy * rad, isFrozen ? 1.25f : 1.05f);
+                // Delicate crystal chevron barbs at 65% along each snowflake branch
+                const float bx = cx + dx * (rad * 0.62f);
+                const float by = cy + dy * (rad * 0.62f);
+                const float bLen = 2.1f;
+                g.drawLine (bx, by, bx + std::cos (ang + 0.78f) * bLen, by + std::sin (ang + 0.78f) * bLen, 0.9f);
+                g.drawLine (bx, by, bx + std::cos (ang - 0.78f) * bLen, by + std::sin (ang - 0.78f) * bLen, 0.9f);
+            }
+            g.fillEllipse (cx - 1.3f, cy - 1.3f, 2.6f, 2.6f);
+        }
 
         // Pro Logic-style Horizontal Track Volume Fader + Sculpted Thumb + Live dB Readout!
         const float volX = 112.0f;
@@ -2498,8 +2538,15 @@ void TimelineView::paint (juce::Graphics& g)
         g.reduceClipRegion (static_cast<int> (gridX), static_cast<int> (y),
                             static_cast<int> (gridW + 4.0f), static_cast<int> (trackHeight));
 
+        const bool trackIsFrozen = TabLogicTrackFreeze::isTrackFrozen (*track);
         for (auto* clip : track->getClips())
         {
+            const bool isFrozenStem = TabLogicTrackFreeze::isFreezeClip (*clip);
+            // When a track is frozen, hide its muted original clips cleanly so ONLY the frosted ice stem is shown!
+            if (trackIsFrozen && ! isFrozenStem)
+                continue;
+
+            const auto clipCol = isFrozenStem ? juce::Colour (0xff46bce6) : tCol;
             const double startS = clip->getPosition().getStart().inSeconds();
             const double endS   = clip->getPosition().getEnd().inSeconds();
             const float rx  = timeToX (startS, gridX, gridW);
@@ -2513,8 +2560,8 @@ void TimelineView::paint (juce::Graphics& g)
             g.fillRoundedRectangle (r.translated (0.0f, clip == draggedClip ? 3.5f : 1.5f), 5.5f);
 
             // Translucent dark tinted glass body so glowing waveforms & MIDI notes pop cleanly!
-            juce::ColourGradient glassGrad (tCol.darker (0.76f).withAlpha (isClipSel ? 0.92f : 0.85f), r.getX(), r.getY() + 16.0f,
-                                            tCol.darker (0.86f).withAlpha (isClipSel ? 0.95f : 0.90f), r.getX(), r.getBottom(), false);
+            juce::ColourGradient glassGrad (clipCol.darker (isFrozenStem ? 0.62f : 0.76f).withAlpha (isClipSel ? 0.92f : 0.85f), r.getX(), r.getY() + 16.0f,
+                                            clipCol.darker (isFrozenStem ? 0.78f : 0.86f).withAlpha (isClipSel ? 0.95f : 0.90f), r.getX(), r.getBottom(), false);
             g.setGradientFill (glassGrad);
             g.fillRoundedRectangle (r, 5.5f);
 
@@ -2523,23 +2570,38 @@ void TimelineView::paint (juce::Graphics& g)
             {
                 juce::Graphics::ScopedSaveState hdrSs (g);
                 g.reduceClipRegion (titleStrip.toNearestInt());
-                juce::ColourGradient hdrGrad (tCol.brighter (0.14f), r.getX(), r.getY(),
-                                              tCol.darker (0.08f),   r.getX(), r.getY() + 16.0f, false);
+                juce::ColourGradient hdrGrad (clipCol.brighter (0.14f), r.getX(), r.getY(),
+                                              clipCol.darker (0.08f),   r.getX(), r.getY() + 16.0f, false);
                 g.setGradientFill (hdrGrad);
                 g.fillRoundedRectangle (r, 5.5f);
             }
             // Crisp specular top bevel + hairline under header
-            g.setColour (juce::Colours::white.withAlpha (0.26f));
+            g.setColour (juce::Colours::white.withAlpha (isFrozenStem ? 0.42f : 0.26f));
             g.drawHorizontalLine (static_cast<int> (r.getY() + 1.0f), r.getX() + 4.0f, r.getRight() - 4.0f);
             g.setColour (juce::Colours::black.withAlpha (0.28f));
             g.drawHorizontalLine (static_cast<int> (r.getY() + 16.0f), r.getX() + 1.0f, r.getRight() - 1.0f);
 
-            const bool brightHdr = (tCol.getPerceivedBrightness() > 0.54f);
+            const bool brightHdr = (clipCol.getPerceivedBrightness() > 0.54f);
             g.setColour (brightHdr ? TabLogicTheme::kForestBg.darker (0.60f) : TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::uiFont (10.2f, true));
             const juce::String clipTitle = clip->getName() + (clip->isLooping() ? " [Loop]" : "");
             g.drawText (clipTitle, titleStrip.toNearestInt().reduced (6, 0),
                         juce::Justification::centredLeft, true);
+
+            // Frosted Ice Crystal Badge on Frozen Stem Regions
+            if (isFrozenStem && r.getWidth() >= 48.0f)
+            {
+                const float fcx = r.getRight() - 10.0f;
+                const float fcy = r.getY() + 8.0f;
+                g.setColour (juce::Colours::white.withAlpha (0.95f));
+                for (int arm = 0; arm < 6; ++arm)
+                {
+                    const float ang = static_cast<float> (arm) * (juce::MathConstants<float>::pi / 3.0f);
+                    g.drawLine (fcx, fcy, fcx + std::cos (ang) * 4.2f, fcy + std::sin (ang) * 4.2f, 1.0f);
+                }
+                g.setColour (juce::Colour (0xff8ce8ff).withAlpha (0.55f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 5.5f, 1.2f);
+            }
 
             // Take Folder pill badge in top-right of title strip for multi-take audio clips
             if (auto* wcTk = dynamic_cast<te::WaveAudioClip*> (clip))
@@ -3628,6 +3690,14 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         if (e.mods.isPopupMenu())
         {
             showClipContextMenu (*clip, hitTrack);
+            repaint();
+            return;
+        }
+
+        if (TabLogicTrackFreeze::isFreezeClip (*clip))
+        {
+            if (onStatusMessage)
+                onStatusMessage ("Track is frozen - click the Frost icon on the track header to unfreeze & edit.");
             repaint();
             return;
         }

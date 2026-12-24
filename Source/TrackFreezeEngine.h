@@ -27,11 +27,22 @@ namespace TabLogicTrackFreeze
 
     inline juce::File getFreezeDir (te::Edit& edit)
     {
-        auto dir = edit.editFileRetriever().getParentDirectory().getChildFile ("FreezeStems");
-        if (! dir.getParentDirectory().exists())
-            dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ProsodyStudio_Freeze");
+        auto editFile = edit.editFileRetriever();
+        juce::File dir;
+        if (editFile != juce::File() && editFile.getParentDirectory().isDirectory())
+            dir = editFile.getParentDirectory().getChildFile ("FreezeStems");
+        else
+            dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                      .getChildFile ("TabLogicDAW").getChildFile ("FreezeCache");
         dir.createDirectory();
         return dir;
+    }
+
+    inline bool isKeptLiveDuringFreeze (te::Plugin* p)
+    {
+        return dynamic_cast<te::VolumeAndPanPlugin*> (p) != nullptr
+            || dynamic_cast<te::LevelMeterPlugin*> (p)   != nullptr
+            || dynamic_cast<te::AuxSendPlugin*> (p)      != nullptr;
     }
 
     inline bool unfreezeTrack (te::Edit& edit, te::AudioTrack& track, juce::String* outMsg = nullptr)
@@ -41,11 +52,18 @@ namespace TabLogicTrackFreeze
 
         edit.getTransport().stop (false, false);
 
-        // 1. Remove locked freeze clip(s)
+        // 1. Remove locked freeze clip(s) and clean up temp freeze WAV on disk
         juce::Array<te::Clip*> toDelete;
+        juce::Array<juce::File> filesToClean;
         for (auto* c : track.getClips())
+        {
             if (isFreezeClip (*c))
+            {
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    filesToClean.addIfNotAlreadyThere (wc->getCurrentSourceFile());
                 toDelete.add (c);
+            }
+        }
         for (auto* c : toDelete)
             c->removeFromParent();
 
@@ -57,25 +75,28 @@ namespace TabLogicTrackFreeze
             c->state.removeProperty ("preFreezeMuted", nullptr);
         }
 
-        // 3. Re-enable plugins that were active before freeze
+        // 3. Re-enable all processing plugins that were active before freeze
         const juce::String savedMask = track.state.getProperty ("freezePluginMask", "").toString();
-        int extIdx = 0;
+        int pIdx = 0;
         for (auto* p : track.pluginList)
         {
-            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
-            {
-                const bool wasEnabled = (extIdx < savedMask.length()) ? (savedMask[extIdx] == '1') : true;
-                ext->setEnabled (wasEnabled);
-                ++extIdx;
-            }
+            if (p == nullptr || isKeptLiveDuringFreeze (p))
+                continue;
+            const bool wasEnabled = (pIdx < savedMask.length()) ? (savedMask[pIdx] == '1') : true;
+            p->setEnabled (wasEnabled);
+            ++pIdx;
         }
 
         track.state.setProperty ("isFrozen", false, nullptr);
         track.state.removeProperty ("freezePluginMask", nullptr);
         edit.restartPlayback();
 
+        for (const auto& f : filesToClean)
+            if (f.existsAsFile() && f.getFileName().startsWith ("freeze_"))
+                f.deleteFile();
+
         if (outMsg != nullptr)
-            *outMsg = "Unfroze '" + track.getName() + "' (all plugins & edits restored)";
+            *outMsg = "Unfroze '" + track.getName() + "' (plugins & clips restored)";
         return true;
     }
 
@@ -97,14 +118,24 @@ namespace TabLogicTrackFreeze
         double maxEnd   = 0.0;
         for (auto* c : track.getClips())
         {
+            if (c->isMuted()) continue;
             minStart = juce::jmin (minStart, c->getPosition().getStart().inSeconds());
             maxEnd   = juce::jmax (maxEnd,   c->getPosition().getEnd().inSeconds());
         }
         if (maxEnd <= minStart)
+        {
+            // Fallback if all clips happened to be muted
+            for (auto* c : track.getClips())
+            {
+                minStart = juce::jmin (minStart, c->getPosition().getStart().inSeconds());
+                maxEnd   = juce::jmax (maxEnd,   c->getPosition().getEnd().inSeconds());
+            }
+        }
+        if (maxEnd <= minStart)
             return false;
 
-        // Add 3.0 s reverb/delay tail
-        const double renderEnd = maxEnd + 3.0;
+        // Add 3.5 s reverb/delay tail
+        const double renderEnd = maxEnd + 3.5;
         auto outFile = getFreezeDir (edit).getChildFile (
             "freeze_" + track.getName().retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
             + "_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
@@ -114,6 +145,28 @@ namespace TabLogicTrackFreeze
         const int idx = allTracks.indexOf (&track);
         if (idx < 0) return false;
         trackBits.setBit (idx);
+
+        // Save & neutralize Mute/Solo across edit, plus bypass track Volume/Pan & Aux Sends during bounce
+        // so the frozen stem is pure PRE-FADER / POST-INSERT (fader, pan & sends stay live while frozen!).
+        struct SavedTrackState { te::AudioTrack* tr; bool mute; bool solo; };
+        std::vector<SavedTrackState> savedStates;
+        for (auto* tr : te::getAudioTracks (edit))
+        {
+            savedStates.push_back ({ tr, tr->isMuted (false), tr->isSolo (false) });
+            tr->setMute (false);
+            tr->setSolo (false);
+        }
+
+        std::vector<std::pair<te::Plugin*, bool>> savedPostPlugins;
+        for (auto* p : track.pluginList)
+        {
+            if (dynamic_cast<te::VolumeAndPanPlugin*> (p) != nullptr
+                || dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
+            {
+                savedPostPlugins.push_back ({ p, p->isEnabled() });
+                p->setEnabled (false);
+            }
+        }
 
         te::Renderer::Parameters params (edit);
         params.destFile = outFile;
@@ -128,26 +181,38 @@ namespace TabLogicTrackFreeze
         params.shouldNormalise = false;
 
         const auto rendered = te::Renderer::renderToFile ("Freezing " + track.getName(), params);
-        if (! rendered.existsAsFile())
+
+        // Always restore Volume/Pan, Aux Sends, and Mute/Solo states immediately after render
+        for (auto& sp : savedPostPlugins)
+            if (sp.first != nullptr) sp.first->setEnabled (sp.second);
+        for (const auto& st : savedStates)
+            if (st.tr != nullptr) { st.tr->setMute (st.mute); st.tr->setSolo (st.solo); }
+
+        if (! rendered.existsAsFile() || rendered.getSize() < 128)
         {
             if (outMsg != nullptr)
                 *outMsg = "Freeze render failed for '" + track.getName() + "'";
             return false;
         }
 
-        // Save plugin enabled states and bypass all heavy external plugins to reclaim CPU!
+        // Save enabled states & bypass ALL instruments + audio FX on the track to free CPU!
         juce::String mask;
+        int bypassedCount = 0;
         for (auto* p : track.pluginList)
         {
-            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+            if (p == nullptr || isKeptLiveDuringFreeze (p))
+                continue;
+            const bool wasOn = p->isEnabled();
+            mask += wasOn ? "1" : "0";
+            if (wasOn)
             {
-                mask += ext->isEnabled() ? "1" : "0";
-                ext->setEnabled (false);
+                p->setEnabled (false);
+                ++bypassedCount;
             }
         }
         track.state.setProperty ("freezePluginMask", mask, nullptr);
 
-        // Mute original clips so only the lightweight freeze stem plays
+        // Mute original clips so only the lightweight pre-fader freeze stem plays
         for (auto* c : track.getClips())
         {
             c->state.setProperty ("preFreezeMuted", c->isMuted(), nullptr);
@@ -162,14 +227,15 @@ namespace TabLogicTrackFreeze
         if (auto clip = track.insertWaveClip (track.getName() + " [Frozen]", outFile, pos, false))
         {
             clip->state.setProperty ("isFreezeClip", true, nullptr);
-            clip->setColour (juce::Colour (0xff4ea6d8));
+            clip->setColour (juce::Colour (0xff4cc4ed));
         }
 
         track.state.setProperty ("isFrozen", true, nullptr);
         edit.restartPlayback();
 
         if (outMsg != nullptr)
-            *outMsg = "Froze '" + track.getName() + "' (plugins bypassed to save CPU)";
+            *outMsg = "Froze '" + track.getName() + "' (" + juce::String (renderEnd - minStart, 1)
+                      + "s pre-fader stem, " + juce::String (bypassedCount) + " plugins bypassed)";
         return true;
     }
 }
