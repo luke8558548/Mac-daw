@@ -154,6 +154,8 @@ public:
         int droneKey = 7;
         int songIndex = 0;
         juce::StringArray songTitles;
+        int patchIndex = 0;
+        juce::StringArray patchNames;
         juce::StringArray sectionNames;
         int activeSection = 0;
         std::array<bool, 4> layerOn { true, false, false, false };
@@ -178,10 +180,12 @@ public:
         o->setProperty ("droneOn", s.droneOn);
         o->setProperty ("droneKey", s.droneKey);
         o->setProperty ("songIdx", s.songIndex);
+        o->setProperty ("patchIdx", s.patchIndex);
         o->setProperty ("activeSec", s.activeSection);
 
-        juce::Array<juce::var> songs, secs, lays, lvols, lnames, fxo, fxn, fxv, macs;
+        juce::Array<juce::var> songs, patches, secs, lays, lvols, lnames, fxo, fxn, fxv, macs;
         for (const auto& sn : s.songTitles) songs.add (sn);
+        for (const auto& pn : s.patchNames) patches.add (pn);
         for (const auto& sn : s.sectionNames) secs.add (sn);
         for (bool on : s.layerOn) lays.add (on);
         for (int lv : s.layerVols) lvols.add (lv);
@@ -192,6 +196,7 @@ public:
         for (int mv : s.macros) macs.add (mv);
 
         o->setProperty ("songs", songs);
+        o->setProperty ("patches", patches);
         o->setProperty ("sections", secs);
         o->setProperty ("layers", lays);
         o->setProperty ("layerVols", lvols);

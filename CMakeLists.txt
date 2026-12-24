@@ -21,6 +21,7 @@ juce_add_gui_app(TabLogicDAW
     PRODUCT_NAME "Prosody Studio"
     COMPANY_NAME "Activate Music"
     BUNDLE_ID "nz.activatemusic.prosodystudio"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Icons/prosody_studio_512.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Prosody Studio needs audio input access to record tracks."
 )
@@ -118,6 +119,7 @@ juce_add_gui_app(TabLogicLive
     PRODUCT_NAME "Prosody Stage"
     COMPANY_NAME "Activate Music"
     BUNDLE_ID "nz.activatemusic.prosodystage"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Icons/prosody_stage_512.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Prosody Stage needs audio input access for live performance."
     PLIST_TO_MERGE "<plist><dict><key>NSBluetoothAlwaysUsageDescription</key><string>Prosody Stage uses Bluetooth Low Energy to connect directly to Prosody Remote on your tablet without Wi-Fi.</string></dict></plist>"

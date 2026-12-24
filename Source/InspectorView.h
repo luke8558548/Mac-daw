@@ -31,6 +31,7 @@ public:
     ~InspectorView() override;
 
     void setSelectedTrackIndex (int idx);
+    void setSelectedClip (te::Clip* clip);
     void setFocusedAuxBus (int busIndex);
     int  getFocusedAuxBus() const noexcept { return focusedAuxBusIdx; }
     void refreshFromEdit();
@@ -46,6 +47,7 @@ public:
     std::function<void (int trackIdx, TabLogicPluginSlots::SlotKind)>  onOpenPluginBrowser;
     std::function<void ()>                                             onAddTrack;
     std::function<void ()>                                             onMixChanged;
+    std::function<void (te::Clip&)>                                    onReverseClip;
     std::function<void (const juce::String&)>                          onStatusMessage;
 
 private:
@@ -56,12 +58,24 @@ private:
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
-    int focusedAuxBusIdx = -1; // -1 = Stereo Out, 0..3 = Bus 1..4 Aux Strip!
+    te::Clip* inspectedClip = nullptr;
+    int focusedAuxBusIdx = -1; // -1 = Stereo Out, 0..15 = Bus 1..16 Aux Strip!
     int visibleFxSlots = 1;
     bool isSyncingControls = false;
+    float smoothedMasterLufs = -60.0f;
 
     juce::Label headerTitle;
     juce::TextButton settingBtn { "Setting" };
+
+    // Logic Pro Compact Region Inspector Card (Gain, Loop, Reverse, Fade!)
+    juce::Rectangle<int> regionCardBounds;
+    juce::Label      regionNameLabel;
+    juce::TextButton regionLoopBtn { "Loop" };
+    juce::TextButton regionRevBtn  { "Rev" };
+    juce::TextButton regionFadeBtn { "Fade" };
+    juce::Slider     regionGainSlider;
+    juce::Label      regionGainLabel;
+
     juce::Rectangle<int> eqThumbBounds;
     juce::Rectangle<int> dynBadgeBounds;
 
@@ -87,6 +101,7 @@ private:
 
     // Right strip: Stereo Out OR Clicked Aux Bus Strip (Logic Pro Dual Channel Strip Inspector!)
     juce::Label masterStripTitle { {}, "Stereo Out" };
+    juce::Label masterLufsLabel  { {}, "-inf LUFS" };
     juce::TextButton rightStripBackBtn { "St Out" };
     std::array<TabLogicPluginSlots::SlotButton, 3> masterFxSlots;
     TabLogicPanWheel auxPanWheel;

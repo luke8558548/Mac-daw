@@ -39,6 +39,8 @@ public:
         peakL = peakR = -60.0f;
     }
 
+    float getCurrentPeakDb() const noexcept { return juce::jmax (levelL, levelR); }
+
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat();

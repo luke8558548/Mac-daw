@@ -398,6 +398,10 @@ class StageConnectionManager(private val context: Context) {
                 val idx = a1.toIntOrNull() ?: cur.songIdx
                 cur.copy(songIdx = idx, songTitle = cur.songs.getOrElse(idx) { cur.songTitle })
             }
+            "patch" -> {
+                val idx = a1.toIntOrNull() ?: cur.patchIdx
+                cur.copy(patchIdx = idx)
+            }
             "layer" -> {
                 val idx = a1.toIntOrNull() ?: -1
                 if (idx in 0..3) cur.copy(layerOn = cur.layerOn.toMutableList().also { it[idx] = !it[idx] }) else cur

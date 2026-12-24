@@ -51,6 +51,7 @@ namespace
         kTrackDeleteClip,
         kTrackPackTakes,
         kTrackFreezeToggle,
+        kTrackCreateStack,
         kTrackOpenEq,
         kTrackOpenPluginGui,
         kTrackSavePreset,
@@ -345,10 +346,12 @@ void MainComponent::buildWorkspaceViews()
     inspectorView->onOpenEqForTrack    = [this] (int idx) { openEqWindow (idx); };
     inspectorView->onOpenPluginBrowser = openFilteredPlugins;
     inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
+    inspectorView->onReverseClip       = [this] (te::Clip& c) { timelineView->reverseClip (c); inspectorView->refreshFromEdit(); };
     inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
     inspectorView->onStatusMessage     = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
     timelineView->onTrackSelected      = [this] (int idx) { selectTrack (idx); };
+    timelineView->onClipSelected       = [this] (te::Clip* c) { if (inspectorView) inspectorView->setSelectedClip (c); };
     timelineView->onOpenClipInEditor   = [this] (int idx) { selectTrack (idx); setBottomPane (BottomPane::PianoRoll); };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
@@ -750,6 +753,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackToggleMute,    "Toggle Mute");
         m.addItem (kTrackToggleSolo,    "Toggle Solo");
         m.addItem (kTrackFreezeToggle,  "Freeze / Unfreeze Track (Save CPU)");
+        m.addItem (kTrackCreateStack,   "Create Track Stack (Route to Group Bus)");
         m.addSeparator();
         m.addSectionHeader ("REGIONS & TAKES");
         m.addItem (kTrackLoopClip,      "Loop Selected Region   L");
@@ -972,6 +976,21 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
                 inspectorView->refreshFromEdit();
                 timelineView->repaint();
                 if (fmsg.isNotEmpty()) syncStatusLabel.setText (fmsg, juce::dontSendNotification);
+            }
+            break;
+        case kTrackCreateStack:
+            if (curTrack != nullptr)
+            {
+                const int existingAux = TrackSendsState::getAuxBusTracks (*edit).size();
+                const int targetBus = juce::jlimit (0, TrackSendsState::kNumBuses - 1, existingAux);
+                if (auto* bus = TrackSendsState::ensureAuxBusTrack (*edit, targetBus))
+                {
+                    bus->setName (curTrack->getName() + " Stack");
+                    TrackSendsState::setTrackOutputBus (*edit, *curTrack, targetBus);
+                    inspectorView->refreshFromEdit();
+                    if (mixerView != nullptr) mixerView->rebuildStrips();
+                    syncStatusLabel.setText ("Created Track Stack '" + bus->getName() + "' (Bus " + juce::String (targetBus + 1) + ")", juce::dontSendNotification);
+                }
             }
             break;
         case kTrackOpenEq:        openEqWindow (selectedTrackIdx); break;

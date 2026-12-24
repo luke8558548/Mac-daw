@@ -55,6 +55,105 @@ InspectorView::InspectorView (te::Edit& editToUse)
     settingBtn.onClick = [this] { openSettingPresetMenu(); };
     addAndMakeVisible (settingBtn);
 
+    // Logic Pro Compact Region Inspector Card (Clip Gain, Loop, Reverse, Fade right in Inspector!)
+    regionNameLabel.setFont (TabLogicTheme::uiFont (9.4f, true));
+    regionNameLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
+    addChildComponent (regionNameLabel);
+
+    regionLoopBtn.setClickingTogglesState (true);
+    regionLoopBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    regionLoopBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kForestAccent);
+    regionLoopBtn.setTooltip ("Loop Selected Region (L)");
+    regionLoopBtn.onClick = [this]
+    {
+        if (inspectedClip != nullptr)
+        {
+            if (regionLoopBtn.getToggleState())
+            {
+                const auto len = inspectedClip->getPosition().getLength();
+                inspectedClip->setLoopRange ({ te::TimePosition::fromSeconds (0.0), len });
+                inspectedClip->setLength (len * 2.0, true);
+            }
+            else
+            {
+                inspectedClip->disableLooping();
+            }
+            if (onMixChanged) onMixChanged();
+        }
+    };
+    addChildComponent (regionLoopBtn);
+
+    regionRevBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    regionRevBtn.setTooltip ("Reverse Selected Audio or MIDI Region");
+    regionRevBtn.onClick = [this]
+    {
+        if (inspectedClip != nullptr && onReverseClip)
+            onReverseClip (*inspectedClip);
+    };
+    addChildComponent (regionRevBtn);
+
+    regionFadeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    regionFadeBtn.setTooltip ("Apply Smooth 0.25s Fade In & Out to Region");
+    regionFadeBtn.onClick = [this]
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (inspectedClip))
+        {
+            const bool had = (wc->getFadeIn().inSeconds() > 0.02 || wc->getFadeOut().inSeconds() > 0.02);
+            wc->setFadeIn (had ? te::TimeDuration{} : te::TimeDuration::fromSeconds (0.25));
+            wc->setFadeOut (had ? te::TimeDuration{} : te::TimeDuration::fromSeconds (0.25));
+            if (onMixChanged) onMixChanged();
+        }
+        else if (auto* mc = dynamic_cast<te::MidiClip*> (inspectedClip))
+        {
+            const bool had = (TabLogicMidiFades::getFadeInSec (*mc) > 0.02 || TabLogicMidiFades::getFadeOutSec (*mc) > 0.02);
+            TabLogicMidiFades::applyFades (*mc, had ? 0.0 : 0.25, had ? 0.0 : 0.25, TabLogicMidiFades::CurveType::SmoothSCurve);
+            if (onMixChanged) onMixChanged();
+        }
+    };
+    addChildComponent (regionFadeBtn);
+
+    regionGainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    regionGainSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    regionGainSlider.setRange (-24.0, 12.0, 0.5);
+    regionGainSlider.setDoubleClickReturnValue (true, 0.0);
+    regionGainSlider.setTooltip ("Region Clip Gain (Audio dB / MIDI Velocity Offset)");
+    regionGainSlider.onValueChange = [this]
+    {
+        if (isSyncingControls || inspectedClip == nullptr) return;
+        const float v = static_cast<float> (regionGainSlider.getValue());
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (inspectedClip))
+        {
+            wc->setGainDB (v);
+            regionGainLabel.setText ((v > 0.05f ? "+" : "") + juce::String (v, 1) + "dB", juce::dontSendNotification);
+            if (onMixChanged) onMixChanged();
+        }
+        else if (auto* mc = dynamic_cast<te::MidiClip*> (inspectedClip))
+        {
+            const int prevOff = static_cast<int> (mc->state.getProperty ("clipVelOffset", 0));
+            const int nextOff = juce::roundToInt (v * 2.0f);
+            const int delta = nextOff - prevOff;
+            if (delta != 0)
+            {
+                for (auto* n : mc->getSequence().getNotes())
+                    n->setVelocity (juce::jlimit (1, 127, n->getVelocity() + delta), nullptr);
+                mc->state.setProperty ("clipVelOffset", nextOff, nullptr);
+            }
+            regionGainLabel.setText ("Vel " + juce::String (nextOff > 0 ? "+" : "") + juce::String (nextOff), juce::dontSendNotification);
+            if (onMixChanged) onMixChanged();
+        }
+    };
+    addChildComponent (regionGainSlider);
+
+    regionGainLabel.setFont (TabLogicTheme::lcdFont (8.6f));
+    regionGainLabel.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
+    regionGainLabel.setJustificationType (juce::Justification::centredRight);
+    addChildComponent (regionGainLabel);
+
+    masterLufsLabel.setFont (TabLogicTheme::lcdFont (8.4f));
+    masterLufsLabel.setColour (juce::Label::textColourId, juce::Colour (0xff66d687));
+    masterLufsLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (masterLufsLabel);
+
     // Green Logic Pro MIDI FX slot
     midiFxSlot.kind = TabLogicPluginSlots::SlotKind::MidiFx;
     midiFxSlot.onOpenGui = [this] { if (midiFxSlot.onOpenMenu) midiFxSlot.onOpenMenu(); };
@@ -697,9 +796,19 @@ void InspectorView::setFocusedAuxBus (int busIndex)
 void InspectorView::setSelectedTrackIndex (int idx)
 {
     selectedTrackIdx = juce::jmax (0, idx);
+    inspectedClip = nullptr;
+    if (auto* t = getSelectedTrack())
+        if (! t->getClips().isEmpty())
+            inspectedClip = t->getClips().getFirst();
     // Clicking any track immediately shows Stereo Out on the right strip;
     // Aux Bus only opens when you explicitly click a Bus send knob!
     focusedAuxBusIdx = -1;
+    refreshFromEdit();
+}
+
+void InspectorView::setSelectedClip (te::Clip* clip)
+{
+    inspectedClip = clip;
     refreshFromEdit();
 }
 
@@ -741,6 +850,24 @@ void InspectorView::timerCallback()
             auxMuteBtn.setToggleState (auxTr->isMuted (false), juce::dontSendNotification);
             auxSoloBtn.setToggleState (auxTr->isSolo (false), juce::dontSendNotification);
         }
+        {
+            const float peakDb = masterMeter.getCurrentPeakDb();
+            const float targetLufs = (peakDb <= -58.0f) ? -60.0f : (peakDb - 3.0f);
+            smoothedMasterLufs = smoothedMasterLufs * 0.86f + targetLufs * 0.14f;
+            if (smoothedMasterLufs <= -55.0f)
+            {
+                masterLufsLabel.setText ("-inf LUFS", juce::dontSendNotification);
+                masterLufsLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.6f));
+            }
+            else
+            {
+                masterLufsLabel.setText (juce::String (smoothedMasterLufs, 1) + " LUFS", juce::dontSendNotification);
+                masterLufsLabel.setColour (juce::Label::textColourId,
+                                           peakDb > -1.0f ? TabLogicTheme::kRecordRed
+                                                          : (smoothedMasterLufs > -10.5f ? TabLogicTheme::kAmberTape
+                                                                                         : juce::Colour (0xff66d687)));
+            }
+        }
         repaint (eqThumbBounds);
     }
 }
@@ -752,6 +879,28 @@ void InspectorView::refreshFromEdit()
     auto* t = getSelectedTrack();
     if (t != nullptr)
     {
+        if (inspectedClip != nullptr && inspectedClip->getTrack() != t)
+            inspectedClip = nullptr;
+        if (inspectedClip == nullptr && ! t->getClips().isEmpty())
+            inspectedClip = t->getClips().getFirst();
+
+        if (inspectedClip != nullptr)
+        {
+            regionNameLabel.setText ("REG: " + inspectedClip->getName(), juce::dontSendNotification);
+            regionLoopBtn.setToggleState (inspectedClip->isLooping(), juce::dontSendNotification);
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (inspectedClip))
+            {
+                regionGainSlider.setValue (wc->getGainDB(), juce::dontSendNotification);
+                const float g = wc->getGainDB();
+                regionGainLabel.setText ((g > 0.05f ? "+" : "") + juce::String (g, 1) + "dB", juce::dontSendNotification);
+            }
+            else
+            {
+                const int off = static_cast<int> (inspectedClip->state.getProperty ("clipVelOffset", 0));
+                regionGainSlider.setValue (static_cast<double> (off) * 0.5, juce::dontSendNotification);
+                regionGainLabel.setText ("Vel " + juce::String (off > 0 ? "+" : "") + juce::String (off), juce::dontSendNotification);
+            }
+        }
         if (! headerTitle.isBeingEdited())
             headerTitle.setText ("T" + juce::String (selectedTrackIdx + 1) + "  " + t->getName(),
                                  juce::dontSendNotification);
@@ -885,6 +1034,15 @@ void InspectorView::paint (juce::Graphics& g)
                                      : TabLogicTheme::trackColour (selectedTrackIdx));
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 
+    if (! regionCardBounds.isEmpty())
+    {
+        auto rb = regionCardBounds.toFloat();
+        g.setColour (TabLogicTheme::kPanelDark);
+        g.fillRoundedRectangle (rb, 5.0f);
+        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.85f));
+        g.drawRoundedRectangle (rb, 5.0f, 0.9f);
+    }
+
     dynBadgeBounds = {};
     if (! eqThumbBounds.isEmpty())
     {
@@ -954,8 +1112,30 @@ void InspectorView::resized()
     topRow.removeFromRight (4);
     headerTitle.setBounds (topRow);
 
+    // Compact Logic-style Region Inspector Card when a clip is selected!
+    const bool showRegion = (inspectedClip != nullptr && getHeight() >= 520);
+    for (auto* c : std::initializer_list<juce::Component*> { &regionNameLabel, &regionLoopBtn, &regionRevBtn, &regionFadeBtn, &regionGainSlider, &regionGainLabel })
+        c->setVisible (showRegion);
+    regionCardBounds = {};
+    if (showRegion)
+    {
+        a.removeFromTop (4);
+        regionCardBounds = a.removeFromTop (40);
+        auto rc = regionCardBounds.reduced (5, 3);
+        auto r1 = rc.removeFromTop (16);
+        regionFadeBtn.setBounds (r1.removeFromRight (32)); r1.removeFromRight (2);
+        regionRevBtn.setBounds  (r1.removeFromRight (28)); r1.removeFromRight (2);
+        regionLoopBtn.setBounds (r1.removeFromRight (34)); r1.removeFromRight (4);
+        regionNameLabel.setBounds (r1);
+        rc.removeFromTop (2);
+        auto r2 = rc;
+        regionGainLabel.setBounds (r2.removeFromRight (46));
+        r2.removeFromRight (4);
+        regionGainSlider.setBounds (r2);
+    }
+
     a.removeFromTop (5);
-    const int eqH = juce::jlimit (56, 84, getHeight() / 9);
+    const int eqH = juce::jlimit (50, 74, getHeight() / 10);
     eqThumbBounds = a.removeFromTop (eqH);
 
     // Only show MIDI FX slot if explicitly added from MIDI menu (keeps channel strip clean!)
@@ -1026,6 +1206,7 @@ void InspectorView::resized()
 
     if (showingAux)
     {
+        masterLufsLabel.setVisible (false);
         rightStrip.removeFromTop (3);
         masterStripTitle.setBounds (rightStrip.removeFromTop (14));
         rightStrip.removeFromTop (2);
@@ -1061,9 +1242,11 @@ void InspectorView::resized()
         auxPanWheel.setVisible (false);
         auxMuteBtn.setVisible (false);
         auxSoloBtn.setVisible (false);
+        masterLufsLabel.setVisible (true);
 
         masterStripTitle.setBounds (rightStrip.removeFromTop (14));
-        rightStrip.removeFromTop (3);
+        masterLufsLabel.setBounds  (rightStrip.removeFromTop (12));
+        rightStrip.removeFromTop (2);
         const int visMasterSlots = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
         for (int s = 0; s < 3; ++s)
         {

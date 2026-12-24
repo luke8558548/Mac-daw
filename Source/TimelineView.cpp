@@ -1845,7 +1845,8 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
 void TimelineView::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
-    g.setColour (TabLogicTheme::kForestBg);
+    // Calmer deep studio forest-charcoal grid so coloured regions & luminous waveforms pop cleanly!
+    g.setColour (TabLogicTheme::kForestBg.darker (0.16f));
     g.fillRoundedRectangle (bounds, 8.0f);
 
     // Sub-toolbar background
@@ -3622,6 +3623,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         setSelectedTrackIndex (hitTrack);
         if (onTrackSelected) onTrackSelected (hitTrack);
         selectedClip = clip;
+        if (onClipSelected) onClipSelected (selectedClip);
 
         if (e.mods.isPopupMenu())
         {

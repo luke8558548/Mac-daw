@@ -83,7 +83,9 @@ public:
     void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override;
     bool keyPressed (const juce::KeyPress& key) override;
 
+    bool reverseClip (te::Clip& clip);
     std::function<void (int trackIdx)> onTrackSelected;
+    std::function<void (te::Clip*)>    onClipSelected;
     std::function<void (int trackIdx)> onOpenClipInEditor;
     std::function<void ()>             onAddTrack;
     std::function<void ()>             onMixChanged;
@@ -151,7 +153,6 @@ private:
     te::AutomatableParameter* getAutoParamForTrack (te::AudioTrack& track) const;
     const std::vector<float>& getWaveformPeaks (const juce::File& file);
     te::Clip* duplicateClipOntoTrack (te::Clip& src, double newStartSec);
-    bool reverseClip (te::Clip& clip);
     void showClipContextMenu (te::Clip& clip, int trackIdx);
 
     te::Edit& edit;

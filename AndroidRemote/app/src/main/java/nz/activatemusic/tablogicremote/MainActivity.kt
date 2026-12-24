@@ -10,9 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -25,12 +28,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -105,6 +115,8 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
     val savedHttpUrl by conn.httpUrl.collectAsState()
 
     var showConnectSheet by remember { mutableStateOf(false) }
+    // Dark Venue Stage Dimmer: 0 = 100% full bright, 1 = 60% dim, 2 = 30% stealth dark
+    var dimLevel by remember { mutableIntStateOf(0) }
 
     val requiredPerms = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -154,6 +166,8 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
                 scanning = scanning,
                 status = status,
                 compact = !isTabUltra && !isFoldUnfolded,
+                dimLevel = dimLevel,
+                onCycleDim = { dimLevel = (dimLevel + 1) % 3 },
                 onCmd = { c, a, b -> conn.sendCommand(c, a, b) },
                 onConnectionClick = { showConnectSheet = true }
             )
@@ -288,6 +302,14 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
                 }
             }
         }
+
+        // Pure visual Dark Venue Stage Dimmer overlay (does NOT intercept any touch gestures)
+        if (dimLevel > 0) {
+            val dimAlpha = if (dimLevel == 1) 0.42f else 0.70f
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(color = Color.Black.copy(alpha = dimAlpha))
+            }
+        }
     }
 
     if (showConnectSheet) {
@@ -314,9 +336,12 @@ private fun TopStageHeader(
     scanning: Boolean,
     status: String,
     compact: Boolean,
+    dimLevel: Int,
+    onCycleDim: () -> Unit,
     onCmd: (String, String, String) -> Unit,
     onConnectionClick: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -334,12 +359,21 @@ private fun TopStageHeader(
                 text = if (stage.playing) "STOP" else "PLAY",
                 bg = if (stage.playing) AmberTape.copy(alpha = 0.85f) else PlayGreen,
                 fg = if (stage.playing) Color.Black else Color.White,
-                onClick = { onCmd("play", "", "") }
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onCmd("play", "", "")
+                }
             )
 
             if (!compact) {
-                StageActionButton("<", CardBg, CreamText) { onCmd("prev", "", "") }
-                StageActionButton(">", CardBg, CreamText) { onCmd("next", "", "") }
+                StageActionButton("<", CardBg, CreamText) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCmd("prev", "", "")
+                }
+                StageActionButton(">", CardBg, CreamText) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCmd("next", "", "")
+                }
             }
 
             // OLED Song / BPM / Key Display
@@ -369,8 +403,27 @@ private fun TopStageHeader(
             }
 
             if (!compact) {
-                StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) { onCmd("click", "", "") }
-                StageTogglePill("LOOP", stage.loopOn, AmberTape) { onCmd("loop", "", "") }
+                StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCmd("click", "", "")
+                }
+                StageTogglePill(
+                    text = when (dimLevel) { 1 -> "DIM 60%"; 2 -> "DIM 30%"; else -> "DIM" },
+                    active = dimLevel > 0,
+                    accent = PurpleAccent
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCycleDim()
+                }
+            } else {
+                StageTogglePill(
+                    text = when (dimLevel) { 1 -> "60%"; 2 -> "30%"; else -> "DIM" },
+                    active = dimLevel > 0,
+                    accent = PurpleAccent
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCycleDim()
+                }
             }
 
             // Bluetooth / Connection Pill
@@ -398,7 +451,10 @@ private fun TopStageHeader(
                 )
             }
 
-            StageActionButton("PANIC", NordRed, Color.White) { onCmd("panic", "", "") }
+            StageActionButton("PANIC", NordRed, Color.White) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onCmd("panic", "", "")
+            }
         }
         // Signature Amber Tape Thread
         Box(
@@ -412,11 +468,18 @@ private fun TopStageHeader(
 
 @Composable
 private fun SceneBarCard(activeScene: Int, onSelect: (Int) -> Unit) {
+    val haptic = LocalHapticFeedback.current
     ConsoleCard(title = "NORD LAYER SCENES") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SceneButton("SCENE A", activeScene == 0, Color(0xFF275D73), CyanAccent, Modifier.weight(1f)) { onSelect(0) }
-            SceneButton("BOTH  A + B", activeScene == 2, Color(0xFF8C6223), AmberTape, Modifier.weight(1.15f)) { onSelect(2) }
-            SceneButton("SCENE B", activeScene == 1, Color(0xFF8F2D26), Color(0xFFFF7A70), Modifier.weight(1f)) { onSelect(1) }
+            SceneButton("SCENE A", activeScene == 0, Color(0xFF275D73), CyanAccent, Modifier.weight(1f)) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress); onSelect(0)
+            }
+            SceneButton("BOTH  A + B", activeScene == 2, Color(0xFF8C6223), AmberTape, Modifier.weight(1.15f)) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress); onSelect(2)
+            }
+            SceneButton("SCENE B", activeScene == 1, Color(0xFF8F2D26), Color(0xFFFF7A70), Modifier.weight(1f)) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress); onSelect(1)
+            }
         }
     }
 }
@@ -444,8 +507,9 @@ private fun SceneButton(label: String, active: Boolean, activeBg: Color, borderC
 
 @Composable
 private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManager) {
-    ConsoleCard(title = "SETLIST PRESETS  &  SECTION PADS") {
-        // Songs / Presets strip
+    val haptic = LocalHapticFeedback.current
+    ConsoleCard(title = "SETLIST SONGS, PATCHES  &  SECTIONS") {
+        // Songs strip
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(stage.songs) { idx, name ->
                 val sel = idx == stage.songIdx
@@ -454,7 +518,10 @@ private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManag
                         .clip(RoundedCornerShape(7.dp))
                         .background(if (sel) HeaderBg else CardDark)
                         .border(if (sel) 1.5.dp else 1.dp, if (sel) AmberTape else WalnutEdge, RoundedCornerShape(7.dp))
-                        .clickable { conn.sendCommand("song", idx.toString()) }
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            conn.sendCommand("song", idx.toString())
+                        }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
@@ -463,6 +530,33 @@ private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManag
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
+                }
+            }
+        }
+        // Song Patches strip (synced with MainStage Song -> Patch tree!)
+        if (stage.patches.isNotEmpty()) {
+            Spacer(Modifier.height(7.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(stage.patches) { idx, pName ->
+                    val sel = idx == stage.patchIdx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (sel) Color(0xFF244D60) else CardDark)
+                            .border(if (sel) 1.5.dp else 1.dp, if (sel) CyanAccent else WalnutEdge, RoundedCornerShape(7.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                conn.sendCommand("patch", idx.toString())
+                            }
+                            .padding(horizontal = 11.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = pName,
+                            color = if (sel) Color.White else CreamText,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }
@@ -480,7 +574,10 @@ private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManag
                         .clip(RoundedCornerShape(7.dp))
                         .background(if (act) col.copy(alpha = 0.35f) else CardDark)
                         .border(if (act) 2.dp else 1.dp, if (act) col else WalnutEdge, RoundedCornerShape(7.dp))
-                        .clickable { conn.sendCommand("sec", idx.toString()) },
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            conn.sendCommand("sec", idx.toString())
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -498,9 +595,101 @@ private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManag
 }
 
 @Composable
+private fun FatStageFader(
+    value: Float,
+    accent: Color,
+    enabled: Boolean = true,
+    height: Dp = 32.dp,
+    showUnityTick: Boolean = false,
+    onChange: (Float) -> Unit,
+    onChangeFinished: (Float) -> Unit = {}
+) {
+    val haptic = LocalHapticFeedback.current
+    var latestVal by remember { mutableFloatStateOf(value) }
+    var lastDetent by remember { mutableStateOf(false) }
+    LaunchedEffect(value) { latestVal = value }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(7.dp))
+            .background(BgDeepForest)
+            .border(1.dp, if (enabled) accent.copy(alpha = 0.45f) else WalnutEdge, RoundedCornerShape(7.dp))
+            .pointerInput(enabled) {
+                detectTapGestures { offset ->
+                    val norm = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    latestVal = norm
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onChange(norm)
+                    onChangeFinished(norm)
+                }
+            }
+            .pointerInput(enabled) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { onChangeFinished(latestVal) },
+                    onDragCancel = { onChangeFinished(latestVal) },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val nearUnity = showUnityTick && kotlin.math.abs(norm - 0.909f) < 0.025f
+                        if (nearUnity && !lastDetent) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        lastDetent = nearUnity
+                        latestVal = norm
+                        onChange(norm)
+                    }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val fillW = (w * value.coerceIn(0f, 1f)).coerceAtLeast(0f)
+            val fillCol = if (enabled) accent else MutedCream.copy(alpha = 0.35f)
+
+            // Glowing fill gradient bar
+            if (fillW > 2f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        listOf(fillCol.copy(alpha = 0.35f), fillCol.copy(alpha = 0.85f)),
+                        startX = 0f,
+                        endX = fillW
+                    ),
+                    size = Size(fillW, h),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+            }
+
+            // Optional 0 dB unity reference tick (at ~90.9% for -60..+6 dB range)
+            if (showUnityTick) {
+                val ux = w * 0.909f
+                drawLine(
+                    color = CreamText.copy(alpha = 0.45f),
+                    start = Offset(ux, 4f),
+                    end = Offset(ux, h - 4f),
+                    strokeWidth = 2f
+                )
+            }
+
+            // Tactile metallic thumb indicator line
+            val thumbX = fillW.coerceIn(6f, (w - 6f).coerceAtLeast(6f))
+            drawRoundRect(
+                color = if (enabled) Color.White else MutedCream,
+                topLeft = Offset(thumbX - 3f, 3f),
+                size = Size(6f, h - 6f),
+                cornerRadius = CornerRadius(4f, 4f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
-    ConsoleCard(title = "KEYS STACK LAYERS  (ON/OFF & VOLUME)") {
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    val haptic = LocalHapticFeedback.current
+    ConsoleCard(title = "KEYS STACK LAYERS  (ON / MUTE & FAT FADERS)") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (i in 0..3) {
                 val on = stage.layerOn.getOrElse(i) { false }
                 val vol = stage.layerVols.getOrElse(i) { 85 }
@@ -514,30 +703,33 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (on) HeaderBg else CardDark)
                         .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    // ON/OFF Toggle Button
+                    // ON / M (Mute) Toggle Button matching Prosody Stage desktop!
                     Box(
                         modifier = Modifier
-                            .width(54.dp)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (on) accent.copy(alpha = 0.85f) else BgDeepForest)
-                            .border(1.dp, if (on) Color.White.copy(alpha = 0.5f) else WalnutEdge, RoundedCornerShape(6.dp))
-                            .clickable { conn.sendCommand("layer", i.toString()) },
+                            .width(50.dp)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (on) accent.copy(alpha = 0.90f) else Color(0xFF4A201E))
+                            .border(1.5.dp, if (on) Color.White.copy(alpha = 0.55f) else NordRed, RoundedCornerShape(7.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                conn.sendCommand("layer", i.toString())
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (on) "ON" else "OFF",
-                            color = if (on) Color.Black else MutedCream,
+                            text = if (on) "ON" else "M",
+                            color = if (on) Color.Black else Color(0xFFFFB2AC),
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
+                            fontSize = 14.sp
                         )
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -552,25 +744,24 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
                                 text = dbLabel,
                                 color = if (on) accent else MutedCream,
                                 fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
                             )
                         }
-                        Slider(
+                        FatStageFader(
                             value = vol / 100f,
-                            onValueChange = { f ->
+                            accent = accent,
+                            enabled = on,
+                            height = 32.dp,
+                            showUnityTick = true,
+                            onChange = { f ->
                                 val pct = (f * 100f).toInt().coerceIn(0, 100)
                                 conn.sendCommand("lvol", i.toString(), pct.toString(), throttleKey = "lvol_$i")
                             },
-                            onValueChangeFinished = {
-                                val pct = stage.layerVols.getOrElse(i) { 85 }
+                            onChangeFinished = { f ->
+                                val pct = (f * 100f).toInt().coerceIn(0, 100)
                                 conn.sendCommand("lvol", i.toString(), pct.toString(), forceSend = true)
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = if (on) accent else MutedCream,
-                                activeTrackColor = if (on) accent else WalnutEdge,
-                                inactiveTrackColor = BgDeepForest
-                            ),
-                            modifier = Modifier.height(28.dp)
+                            }
                         )
                     }
                 }
@@ -751,7 +942,8 @@ private fun MacrosCard(stage: StageState, conn: StageConnectionManager, columns:
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(CardDark)
                                 .border(1.dp, WalnutEdge, RoundedCornerShape(7.dp))
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -760,22 +952,19 @@ private fun MacrosCard(stage: StageState, conn: StageConnectionManager, columns:
                                 Text(MacroNames[i], color = CreamText, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                                 Text("$pct%", color = col, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
                             }
-                            Slider(
+                            FatStageFader(
                                 value = pct / 100f,
-                                onValueChange = { f ->
+                                accent = col,
+                                enabled = true,
+                                height = 28.dp,
+                                onChange = { f ->
                                     val p = (f * 100f).toInt().coerceIn(0, 100)
                                     conn.sendCommand("macro", i.toString(), p.toString(), throttleKey = "mac_$i")
                                 },
-                                onValueChangeFinished = {
-                                    val p = stage.macros.getOrElse(i) { 50 }
+                                onChangeFinished = { f ->
+                                    val p = (f * 100f).toInt().coerceIn(0, 100)
                                     conn.sendCommand("macro", i.toString(), p.toString(), forceSend = true)
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = col,
-                                    activeTrackColor = col,
-                                    inactiveTrackColor = BgDeepForest
-                                ),
-                                modifier = Modifier.height(26.dp)
+                                }
                             )
                         }
                     }
