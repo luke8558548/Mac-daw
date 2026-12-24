@@ -200,12 +200,14 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
     val savedHttpUrl by conn.httpUrl.collectAsState()
 
     var showConnectSheet by remember { mutableStateOf(false) }
+    val prefs = remember { ctx.getSharedPreferences("prosody_remote_prefs", Context.MODE_PRIVATE) }
+    var showStartupMenu by remember { mutableStateOf(prefs.getBoolean("show_welcome_on_launch", true)) }
+    var showWelcomeOnLaunchPref by remember { mutableStateOf(prefs.getBoolean("show_welcome_on_launch", true)) }
     // Dark Venue Stage Dimmer: 0 = 100% full bright, 1 = 60% dim, 2 = 30% stealth dark
     var dimLevel by remember { mutableIntStateOf(0) }
     // Stage Safety Lock: prevents accidental Panic or Song Prev/Next bumps mid-chorus!
     var stageLocked by remember { mutableStateOf(false) }
     // Tab Ultra 14.6" / Fold Split-Screen PDF Chord Chart Viewer + Auto-Linked Chart Folder!
-    val prefs = remember { ctx.getSharedPreferences("prosody_remote_prefs", Context.MODE_PRIVATE) }
     var showChartsSplit by remember { mutableStateOf(false) }
     var chartPdfUri by remember { mutableStateOf<Uri?>(null) }
     var chartNightMode by remember { mutableStateOf(true) }
@@ -312,6 +314,7 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                 onCycleDim = { dimLevel = (dimLevel + 1) % 3 },
                 onToggleLock = { stageLocked = !stageLocked },
                 onToggleCharts = { showChartsSplit = !showChartsSplit },
+                onOpenHub = { showStartupMenu = true },
                 onCmd = { c, a, b -> conn.sendCommand(c, a, b) },
                 onConnectionClick = { showConnectSheet = true }
             )
@@ -507,6 +510,37 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                 drawRect(color = Color.Black.copy(alpha = dimAlpha))
             }
         }
+
+        // Prosody Remote Opening Launch Menu (Samsung Tab S12 Ultra & Fold)
+        if (showStartupMenu) {
+            RemoteOpeningMenuOverlay(
+                stage = stage,
+                connected = connected,
+                scanning = scanning,
+                status = status,
+                chartsCount = chartFolderFiles.size,
+                showOnLaunch = showWelcomeOnLaunchPref,
+                onToggleShowOnLaunch = { enabled ->
+                    showWelcomeOnLaunchPref = enabled
+                    prefs.edit().putBoolean("show_welcome_on_launch", enabled).apply()
+                },
+                onLaunchConsole = {
+                    showChartsSplit = false
+                    showStartupMenu = false
+                },
+                onLaunchChartsSplit = {
+                    showChartsSplit = true
+                    showStartupMenu = false
+                },
+                onConnectBle = { startBluetoothWithPermissions() },
+                onPickChartFolder = {
+                    showStartupMenu = false
+                    folderPickerLauncher.launch(null)
+                },
+                onOpenConnectionSheet = { showConnectSheet = true },
+                onDismiss = { showStartupMenu = false }
+            )
+        }
     }
 
     if (showConnectSheet) {
@@ -539,6 +573,7 @@ private fun TopStageHeader(
     onCycleDim: () -> Unit,
     onToggleLock: () -> Unit,
     onToggleCharts: () -> Unit,
+    onOpenHub: () -> Unit,
     onCmd: (String, String, String) -> Unit,
     onConnectionClick: () -> Unit
 ) {
@@ -646,6 +681,7 @@ private fun TopStageHeader(
             }
 
             if (!compact) {
+                StageActionButton("HUB", CardDark, AmberTape) { onOpenHub() }
                 StageTogglePill("CHARTS", chartsActive, CyanAccent) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleCharts()
@@ -1565,6 +1601,214 @@ private fun PdfChordChartPane(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RemoteOpeningMenuOverlay(
+    stage: StageState,
+    connected: Boolean,
+    scanning: Boolean,
+    status: String,
+    chartsCount: Int,
+    showOnLaunch: Boolean,
+    onToggleShowOnLaunch: (Boolean) -> Unit,
+    onLaunchConsole: () -> Unit,
+    onLaunchChartsSplit: () -> Unit,
+    onConnectBle: () -> Unit,
+    onPickChartFolder: () -> Unit,
+    onOpenConnectionSheet: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xE80A0F0D))
+            .clickable(enabled = false) {}
+            .padding(18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(CardBg)
+                .border(1.5.dp, WalnutBright, RoundedCornerShape(16.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = "Prosody Remote",
+                        color = LcdText,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 24.sp
+                    )
+                    Text(
+                        text = "Bluetooth Stage Desk & PDF Music Stand  |  Zero Wi-Fi Required",
+                        color = MutedCream,
+                        fontSize = 12.sp
+                    )
+                }
+                StageActionButton("CLOSE", CardDark, CreamText) { onDismiss() }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(Brush.horizontalGradient(listOf(WalnutEdge, AmberTape, WalnutEdge)))
+            )
+
+            // Live Bluetooth / Mac Link Status Banner
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CardDark)
+                    .border(1.dp, if (connected) CyanAccent else WalnutEdge, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(if (connected) Color(0xFF4CFF9B) else if (scanning) AmberTape else NordRed)
+                    )
+                    Column {
+                        Text(
+                            text = if (connected) "CONNECTED TO PROSODY STAGE" else status,
+                            color = if (connected) Color(0xFF4CFF9B) else LcdText,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = "${stage.songTitle}  |  ${stage.bpm} BPM  |  ${stage.songKey}  |  $chartsCount PDF Charts Linked",
+                            color = MutedCream,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StageActionButton(if (connected) "RESCAN" else "CONNECT BT", Color(0xFF1B4B5C), Color.White) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onConnectBle()
+                    }
+                    StageActionButton("USB / LINK", HeaderBg, AmberTape) { onOpenConnectionSheet() }
+                }
+            }
+
+            // 4 Giant Thumb-Friendly Launch Mode Cards (2x2 Grid)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RemoteLaunchCard(
+                    title = "FULL STAGE CONSOLE",
+                    subtitle = "Nord Scenes A/B, Songs & Patches, 4 Fat Layer Faders, Tonic Drone & 6 FX Modules",
+                    accent = AmberTape,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLaunchConsole()
+                }
+                RemoteLaunchCard(
+                    title = "CHORD CHARTS + STAGE",
+                    subtitle = "Split-Screen PDF Music Stand (auto-flips with Songs!) + Live Stage Controls",
+                    accent = CyanAccent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLaunchChartsSplit()
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RemoteLaunchCard(
+                    title = "LINK PDF CHARTS FOLDER",
+                    subtitle = "Pick your Open Heaven 26 - Charts folder once for automatic song-to-chart matching",
+                    accent = EmeraldAccent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onPickChartFolder()
+                }
+                RemoteLaunchCard(
+                    title = "CONNECTION & DEVICES",
+                    subtitle = "Switch between zero-Wi-Fi Bluetooth BLE and USB-C / Local Hotspot Link",
+                    accent = PurpleAccent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenConnectionSheet()
+                }
+            }
+
+            // Footer: Show on launch toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { onToggleShowOnLaunch(!showOnLaunch) }
+                ) {
+                    Checkbox(
+                        checked = showOnLaunch,
+                        onCheckedChange = { onToggleShowOnLaunch(it) },
+                        colors = CheckboxDefaults.colors(checkedColor = AmberTape, checkmarkColor = Color.Black)
+                    )
+                    Text("Show launch menu on startup", color = MutedCream, fontSize = 12.sp)
+                }
+                Text("Tap HUB in the top bar anytime to return here", color = MutedCream.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteLaunchCard(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .heightIn(min = 104.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(CardDark)
+            .border(1.3.dp, accent.copy(alpha = 0.78f), RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(34.dp)
+                .height(3.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(accent)
+        )
+        Text(title, color = CreamText, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+        Text(subtitle, color = MutedCream, fontSize = 11.5.sp, lineHeight = 15.sp)
     }
 }
 

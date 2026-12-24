@@ -102,11 +102,13 @@ public:
                               DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new MainComponent(), true);
+            auto* comp = new MainComponent();
+            setContentOwned (comp, true);
             setResizable (true, true);
             setResizeLimits (960, 620, 4096, 2560);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
+            comp->showWelcomeHubIfEnabled();
         }
 
         void closeButtonPressed() override

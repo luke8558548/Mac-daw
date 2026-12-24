@@ -7,6 +7,7 @@
 #include "LiveMidiMapper.h"
 #include "LiveMidiFeedback.h"
 #include "LiveStageRigSerializer.h"
+#include "StageWelcomeOverlay.h"
 #include "LiveControllerVisualWindow.h"
 #include "LiveBluetoothRemote.h"
 #include "LiveKeysEngine.h"
@@ -645,6 +646,12 @@ public:
         // =====================================================================
         // TOP STAGE HEADER + CONTROLLER PROFILE SWITCHER
         // =====================================================================
+        hubBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        hubBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        hubBtn.setTooltip ("Open Prosody Stage Welcome Launcher (Setlist, Starters & Rig Readiness)");
+        hubBtn.onClick = [this] { openWelcomeHub(); };
+        addAndMakeVisible (hubBtn);
+
         playBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlayBtnTop);
         playBtn.onClick = [this] { togglePlay(); };
         addAndMakeVisible (playBtn);
@@ -1201,7 +1208,9 @@ public:
         auto area = getLocalBounds();
         auto hdr = area.removeFromTop (64).reduced (10, 10);
 
-        playBtn.setBounds (hdr.removeFromLeft (62));
+        hubBtn.setBounds (hdr.removeFromLeft (38));
+        hdr.removeFromLeft (4);
+        playBtn.setBounds (hdr.removeFromLeft (56));
         hdr.removeFromLeft (4);
         stopBtn.setBounds (hdr.removeFromLeft (46));
         hdr.removeFromLeft (5);
@@ -1370,6 +1379,8 @@ public:
             }
             if (midiMapOverlay != nullptr)
                 midiMapOverlay->setBounds (getLocalBounds().withTrimmedTop (64));
+            if (welcomeOverlay != nullptr)
+                welcomeOverlay->setBounds (getLocalBounds());
             return;
         }
 
@@ -1547,6 +1558,101 @@ public:
 
         if (midiMapOverlay != nullptr)
             midiMapOverlay->setBounds (getLocalBounds().withTrimmedTop (64));
+        if (welcomeOverlay != nullptr)
+            welcomeOverlay->setBounds (getLocalBounds());
+    }
+
+    void openWelcomeHub()
+    {
+        if (welcomeOverlay == nullptr)
+        {
+            welcomeOverlay = std::make_unique<StageWelcomeOverlay>();
+            welcomeOverlay->onResumeBuildMode = [this]
+            {
+                welcomeOverlay->setVisible (false);
+                if (showPerformMode) performModeBtn.triggerClick();
+                grabKeyboardFocus();
+            };
+            welcomeOverlay->onLaunchPerformMode = [this]
+            {
+                welcomeOverlay->setVisible (false);
+                if (! showPerformMode) performModeBtn.triggerClick();
+                grabKeyboardFocus();
+            };
+            welcomeOverlay->onSelectSong = [this] (int idx)
+            {
+                welcomeOverlay->setVisible (false);
+                loadSongByIndex (idx);
+                grabKeyboardFocus();
+            };
+            welcomeOverlay->onLoadRigFile = [this]
+            {
+                welcomeOverlay->setVisible (false);
+                loadLiveRigPreset();
+            };
+            welcomeOverlay->onAudioMidiSetup = [this]
+            {
+                welcomeOverlay->setVisible (false);
+                openAudioMidiSettings();
+            };
+            welcomeOverlay->onStarterChosen = [this] (StageWelcomeOverlay::StarterMode mode)
+            {
+                welcomeOverlay->setVisible (false);
+                if (mode == StageWelcomeOverlay::StarterMode::SundayKeys4Layer)
+                {
+                    if (showPerformMode) performModeBtn.triggerClick();
+                    recallSceneMode (0);
+                }
+                else if (mode == StageWelcomeOverlay::StarterMode::MinimalPianoDrone)
+                {
+                    if (showPerformMode) performModeBtn.triggerClick();
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        keysLayers[static_cast<size_t> (i)].enableBtn.setToggleState (i == 0, juce::dontSendNotification);
+                        syncKeysLayerToTrack (i);
+                    }
+                    droneEngine.selectDroneOption (droneQuickOptionIdx[0]);
+                    updateDroneQuickStyles();
+                    droneEngine.setEnabled (true);
+                    droneToggleBtn.setToggleState (true, juce::dontSendNotification);
+                    updateDroneKeyStyles();
+                }
+                else if (mode == StageWelcomeOverlay::StarterMode::BackingTracksIem)
+                {
+                    if (showPerformMode) performModeBtn.triggerClick();
+                    if (! showTracksSection) tracksToggleBtn.triggerClick();
+                    clickToIem34 = true;
+                    updateMultiOutButtonLabel();
+                    applyClickOutputRouting();
+                }
+                else if (mode == StageWelcomeOverlay::StarterMode::HardwareRigView)
+                {
+                    if (showPerformMode) performModeBtn.triggerClick();
+                    if (hwControllerWindow == nullptr || ! hwControllerWindow->isVisible())
+                        openHardwareControllerWindow();
+                }
+                repaint();
+            };
+            welcomeOverlay->onDismiss = [this] { welcomeOverlay->setVisible (false); grabKeyboardFocus(); };
+            addChildComponent (*welcomeOverlay);
+        }
+
+        std::vector<StageWelcomeOverlay::SongSummary> sums;
+        for (const auto& s : setlist)
+            sums.push_back ({ s.title, s.bpm, s.key, static_cast<int> (s.patches.size()) });
+        const int midiIns = juce::MidiInput::getAvailableDevices().size();
+        const int midiOuts = LiveHardwareMidiFeedback::instance().getConnectedOutputCount();
+        welcomeOverlay->refreshRigInfo (sums, currentSongIdx, midiIns, midiOuts, droneEngine.getNumOptions(), true);
+        welcomeOverlay->setBounds (getLocalBounds());
+        welcomeOverlay->setVisible (true);
+        welcomeOverlay->toFront (true);
+        welcomeOverlay->grabKeyboardFocus();
+    }
+
+    void showWelcomeHubIfEnabled()
+    {
+        if (StageWelcomeOverlay::shouldShowOnStartup())
+            openWelcomeHub();
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -4109,6 +4215,12 @@ private:
         edit->getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
         queuedSectionIdx = -1;
         playBtn.setButtonText ("PLAY");
+        hubBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        hubBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        hubBtn.setTooltip ("Open Prosody Stage Welcome Launcher (Setlist, Starters & Rig Readiness)");
+        hubBtn.onClick = [this] { openWelcomeHub(); };
+        addAndMakeVisible (hubBtn);
+
         playBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlayBtnTop);
         repaint();
     }
@@ -4150,6 +4262,12 @@ private:
                     t->injectLiveMidiMessage (juce::MidiMessage::allNotesOff (ch), te::MPESourceID{});
         }
         playBtn.setButtonText ("PLAY");
+        hubBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        hubBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        hubBtn.setTooltip ("Open Prosody Stage Welcome Launcher (Setlist, Starters & Rig Readiness)");
+        hubBtn.onClick = [this] { openWelcomeHub(); };
+        addAndMakeVisible (hubBtn);
+
         playBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlayBtnTop);
     }
 
@@ -4656,6 +4774,7 @@ private:
     LiveBluetoothRemote    bleRemote;
 
     // Header
+    juce::TextButton hubBtn          { "Hub" };
     juce::TextButton playBtn         { "PLAY" };
     juce::TextButton stopBtn         { "STOP" };
     juce::TextButton prevSongBtn     { "<" };
@@ -4687,6 +4806,7 @@ private:
     std::unique_ptr<MixerView> liveMixerView;
     std::unique_ptr<juce::DocumentWindow> midiMapWindow;
     std::unique_ptr<InlineMidiMapOverlay> midiMapOverlay;
+    std::unique_ptr<StageWelcomeOverlay> welcomeOverlay;
 
     struct SetlistTreeRow { bool isSongHeader = false; int songIdx = 0; int patchIdx = -1; juce::Rectangle<int> bounds; };
     std::vector<SetlistTreeRow> setlistTreeRows;

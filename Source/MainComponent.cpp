@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "ArrangementMarkers.h"
 #include "SessionSync.h"
 #include "SampleProject.h"
 #include "EqWindow.h"
@@ -16,6 +17,7 @@ namespace
     {
         // File (Logic Pro exact File menu structure!)
         kFileNewProject = 100,
+        kFileWelcomeHub,
         kFileNewTrack,
         kFileOpen,
         kFileCloseProject,
@@ -512,6 +514,8 @@ void MainComponent::buildWorkspaceViews()
     dockSplitter.toFront (false);
     dockTitleLabel.toFront (false);
     dockHideBtn.toFront (false);
+    if (welcomeOverlay != nullptr && welcomeOverlay->isVisible())
+        welcomeOverlay->toFront (true);
 }
 
 void MainComponent::updateWindowTitle()
@@ -692,6 +696,135 @@ void MainComponent::newProject (const juce::String& name)
     syncStatusLabel.setText ("Created new project: " + currentSongName, juce::dontSendNotification);
 }
 
+void MainComponent::createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl)
+{
+    static const char* kTplPrefixes[5] = { "Empty_Project", "Worship_Keys", "Song_Sketch", "Full_Band", "Master_Session" };
+    const int ti = juce::jlimit (0, 4, static_cast<int> (tpl));
+    int n = 1;
+    juce::String projName;
+    do { projName = juce::String (kTplPrefixes[ti]) + "_" + juce::String (n++); }
+    while (syncRootDir.getChildFile (projName + ".lukedaw").exists());
+
+    newProject (projName);
+
+    auto addNamedTrack = [this] (const juce::String& name, bool isAudio, int colIdx)
+    {
+        NewTrackSpec sp;
+        sp.kind = isAudio ? NewTrackSpec::Kind::Audio : NewTrackSpec::Kind::SoftwareInstrument;
+        sp.count = 1;
+        sp.namePrefix = name;
+        const int idx = TabLogicTrackFactory::createTracks (*edit, sp);
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (idx >= 0 && idx < trs.size())
+        {
+            trs[idx]->setName (name);
+            trs[idx]->state.setProperty ("tabLogicColour", colIdx, nullptr);
+        }
+    };
+
+    auto trs0 = TrackSendsState::getMusicalTracks (*edit);
+    if (tpl == StudioWelcomeOverlay::TemplateId::Empty)
+    {
+        if (! trs0.isEmpty()) trs0[0]->setName ("Keys / Synth");
+        addNamedTrack ("Audio 1", true, 1);
+    }
+    else if (tpl == StudioWelcomeOverlay::TemplateId::WorshipKeysPads)
+    {
+        if (! trs0.isEmpty()) { trs0[0]->setName ("Grand Piano"); trs0[0]->state.setProperty ("tabLogicColour", 0, nullptr); }
+        addNamedTrack ("Warm Pad",   false, 3);
+        addNamedTrack ("Synth Lead", false, 5);
+        addNamedTrack ("Lead Vocal", true,  1);
+        TrackSendsState::ensureAuxBusTrack (*edit, 0);
+        TrackSendsState::ensureAuxBusTrack (*edit, 1);
+        setFocusMode (0);
+    }
+    else if (tpl == StudioWelcomeOverlay::TemplateId::SongwritingSketch)
+    {
+        if (! trs0.isEmpty()) { trs0[0]->setName ("Piano"); trs0[0]->state.setProperty ("tabLogicColour", 0, nullptr); }
+        addNamedTrack ("Vocal Sketch", true,  1);
+        addNamedTrack ("Drums",        false, 2);
+        addNamedTrack ("Bass",         false, 6);
+        std::vector<ArrangementMarkers::Marker> mk = {
+            { "Intro",   1,  4, "#46b5d8", 1.0,  4.0 },
+            { "Verse 1", 5,  8, "#46c77c", 5.0,  8.0 },
+            { "Chorus",  13, 8, "#e08b3e", 13.0, 8.0 },
+            { "Bridge",  21, 8, "#9b66e0", 21.0, 8.0 }
+        };
+        ArrangementMarkers::saveToEdit (*edit, mk);
+        setFocusMode (0);
+    }
+    else if (tpl == StudioWelcomeOverlay::TemplateId::FullBandMultitrack)
+    {
+        if (! trs0.isEmpty()) { trs0[0]->setName ("Drums"); trs0[0]->state.setProperty ("tabLogicColour", 2, nullptr); }
+        addNamedTrack ("Bass",            true,  6);
+        addNamedTrack ("Keys",            false, 0);
+        addNamedTrack ("Electric Guitar", true,  4);
+        addNamedTrack ("Lead Vocal",      true,  1);
+        addNamedTrack ("BGV Harmony",     true,  7);
+        for (int b = 0; b < 4; ++b) TrackSendsState::ensureAuxBusTrack (*edit, b);
+        setFocusMode (1);
+    }
+    else if (tpl == StudioWelcomeOverlay::TemplateId::MasteringSuite)
+    {
+        if (! trs0.isEmpty()) { trs0[0]->setName ("Stereo Mix Stem"); trs0[0]->state.setProperty ("tabLogicColour", 5, nullptr); }
+        addNamedTrack ("Vocal Stem", true, 1);
+        addNamedTrack ("Music Stem", true, 0);
+        setFocusMode (2);
+    }
+
+    inspectorView->refreshFromEdit();
+    mixerView->rebuildStrips();
+    timelineView->repaint();
+    syncStatusLabel.setText ("Started template: " + projName.replaceCharacter ('_', ' '), juce::dontSendNotification);
+}
+
+void MainComponent::openWelcomeHub()
+{
+    if (welcomeOverlay == nullptr)
+    {
+        welcomeOverlay = std::make_unique<StudioWelcomeOverlay>();
+        welcomeOverlay->onContinueSession = [this] { welcomeOverlay->setVisible (false); grabKeyboardFocus(); };
+        welcomeOverlay->onDismiss         = [this] { welcomeOverlay->setVisible (false); grabKeyboardFocus(); };
+        welcomeOverlay->onOpenRecent = [this] (const juce::File& f)
+        {
+            welcomeOverlay->setVisible (false);
+            openSessionPackage (f);
+        };
+        welcomeOverlay->onOpenProject = [this]
+        {
+            welcomeOverlay->setVisible (false);
+            onOpenProject();
+        };
+        welcomeOverlay->onImportLogic = [this]
+        {
+            welcomeOverlay->setVisible (false);
+            onImportLogicProject();
+        };
+        welcomeOverlay->onCreateTemplate = [this] (StudioWelcomeOverlay::TemplateId tpl)
+        {
+            welcomeOverlay->setVisible (false);
+            createProjectFromTemplate (tpl);
+        };
+        welcomeOverlay->onOpenStageApp = [this]
+        {
+            welcomeOverlay->setVisible (false);
+            menuItemSelected (kFileSendToLive, 0);
+        };
+        addChildComponent (*welcomeOverlay);
+    }
+    welcomeOverlay->refreshData (currentSongName, getBpm(), currentMusicalKey, getRecentSessions());
+    welcomeOverlay->setBounds (getLocalBounds());
+    welcomeOverlay->setVisible (true);
+    welcomeOverlay->toFront (true);
+    welcomeOverlay->grabKeyboardFocus();
+}
+
+void MainComponent::showWelcomeHubIfEnabled()
+{
+    if (StudioWelcomeOverlay::shouldShowOnStartup())
+        openWelcomeHub();
+}
+
 void MainComponent::onOpenProject()
 {
     activeFileChooser = std::make_unique<juce::FileChooser> (
@@ -756,6 +889,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     if (menuName == "File")
     {
         m.addSectionHeader ("PROJECT");
+        m.addItem (kFileWelcomeHub,    "Welcome Hub / Templates...");
         m.addItem (kFileNewProject,    "New Project   Shift+Cmd+N");
         m.addItem (kFileNewTrack,      "New Track...   Cmd+N");
         m.addItem (kFileOpen,          "Open Project...   Cmd+O");
@@ -1019,6 +1153,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
 
     switch (id)
     {
+        case kFileWelcomeHub:     openWelcomeHub(); break;
         case kFileNewProject:     newProject(); break;
         case kFileNewTrack:       showNewTrackDialog(); break;
         case kFileOpen:           onOpenProject(); break;
@@ -1553,6 +1688,7 @@ void MainComponent::openCommandPalette()
 {
     struct CmdItem { juce::String name; juce::String group; std::function<void()> run; };
     std::vector<CmdItem> cmds = {
+        { "Open Welcome Hub & Project Templates",   "Project",   [this] { openWelcomeHub(); } },
         { "New Audio / Software Track...",          "Track",     [this] { showNewTrackDialog(); } },
         { "Freeze / Unfreeze Selected Track",       "Track",     [this] { menuItemSelected (kTrackFreezeToggle, 2); } },
         { "Create Track Stack (Group Bus)",         "Track",     [this] { menuItemSelected (kTrackCreateStack, 2); } },
@@ -3112,4 +3248,7 @@ void MainComponent::resized()
         if (masteringSuiteView) masteringSuiteView->setBounds (dockArea);
         if (aiAssistantView) aiAssistantView->setBounds (dockArea);
     }
+
+    if (welcomeOverlay != nullptr)
+        welcomeOverlay->setBounds (getLocalBounds());
 }

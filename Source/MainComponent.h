@@ -19,6 +19,7 @@
 #include "AudioEditorView.h"
 #include "MasteringSuiteView.h"
 #include "LiveStageRigSerializer.h"
+#include "StudioWelcomeOverlay.h"
 #include "ClickSettings.h"
 
 #include <atomic>
@@ -75,6 +76,9 @@ public:
     void sendMidiPanic();
     bool captureRecentMidiNotes();
     void newProject (const juce::String& name = {});
+    void createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl);
+    void openWelcomeHub();
+    void showWelcomeHubIfEnabled();
     bool openSessionPackage (const juce::File& packageDir);
     std::vector<juce::File> getRecentSessions() const;
     juce::String getCurrentSongName() const noexcept { return currentSongName; }
@@ -424,6 +428,7 @@ private:
     std::unique_ptr<PluginHostView>     pluginHostView;
     std::unique_ptr<MasteringSuiteView> masteringSuiteView;
     std::unique_ptr<AiAssistantView>    aiAssistantView;
+    std::unique_ptr<StudioWelcomeOverlay> welcomeOverlay;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;
 

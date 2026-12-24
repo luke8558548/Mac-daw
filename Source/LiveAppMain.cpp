@@ -28,11 +28,13 @@ private:
             : DocumentWindow (name, TabLogicTheme::kForestBg, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new LivePerformanceComponent(), true);
+            auto* comp = new LivePerformanceComponent();
+            setContentOwned (comp, true);
             setResizable (true, true);
             setResizeLimits (1040, 680, 3840, 2160);
             centreWithSize (1280, 800);
             setVisible (true);
+            comp->showWelcomeHubIfEnabled();
         }
 
         void closeButtonPressed() override
