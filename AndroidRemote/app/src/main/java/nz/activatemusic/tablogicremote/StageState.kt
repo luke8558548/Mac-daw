@@ -12,6 +12,10 @@ data class StageState(
     val sceneMode: Int = 0, // 0=Scene A, 1=Scene B, 2=BOTH A+B
     val droneOn: Boolean = false,
     val droneKey: Int = 7,
+    val droneQuick: Int = 0,   // 0=Warm, 1=Ambient, 2=Shimmer
+    val droneFilter: Int = 78, // 0..100
+    val droneVol: Int = 72,    // 0..100
+    val liveChord: String = "",
     val songIdx: Int = 0,
     val songs: List<String> = listOf("Sunday Opener"),
     val patchIdx: Int = 0,
@@ -54,6 +58,10 @@ data class StageState(
                     sceneMode = o.optInt("scene", fallback.sceneMode),
                     droneOn = o.optBoolean("droneOn", fallback.droneOn),
                     droneKey = o.optInt("droneKey", fallback.droneKey),
+                    droneQuick = o.optInt("droneQuick", fallback.droneQuick),
+                    droneFilter = o.optInt("droneFilter", fallback.droneFilter),
+                    droneVol = o.optInt("droneVol", fallback.droneVol),
+                    liveChord = o.optString("chord", ""),
                     songIdx = o.optInt("songIdx", fallback.songIdx),
                     songs = strArr("songs", fallback.songs),
                     patchIdx = o.optInt("patchIdx", fallback.patchIdx),

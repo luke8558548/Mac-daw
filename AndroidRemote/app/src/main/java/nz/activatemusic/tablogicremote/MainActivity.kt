@@ -117,6 +117,8 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
     var showConnectSheet by remember { mutableStateOf(false) }
     // Dark Venue Stage Dimmer: 0 = 100% full bright, 1 = 60% dim, 2 = 30% stealth dark
     var dimLevel by remember { mutableIntStateOf(0) }
+    // Stage Safety Lock: prevents accidental Panic or Song Prev/Next bumps mid-chorus!
+    var stageLocked by remember { mutableStateOf(false) }
 
     val requiredPerms = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -167,7 +169,9 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager) {
                 status = status,
                 compact = !isTabUltra && !isFoldUnfolded,
                 dimLevel = dimLevel,
+                stageLocked = stageLocked,
                 onCycleDim = { dimLevel = (dimLevel + 1) % 3 },
+                onToggleLock = { stageLocked = !stageLocked },
                 onCmd = { c, a, b -> conn.sendCommand(c, a, b) },
                 onConnectionClick = { showConnectSheet = true }
             )
@@ -337,11 +341,30 @@ private fun TopStageHeader(
     status: String,
     compact: Boolean,
     dimLevel: Int,
+    stageLocked: Boolean,
     onCycleDim: () -> Unit,
+    onToggleLock: () -> Unit,
     onCmd: (String, String, String) -> Unit,
     onConnectionClick: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val tapTimes = remember { mutableStateListOf<Long>() }
+    fun handleTapTempo() {
+        val now = System.currentTimeMillis()
+        if (tapTimes.isNotEmpty() && now - tapTimes.last() > 2200L) tapTimes.clear()
+        tapTimes.add(now)
+        if (tapTimes.size > 5) tapTimes.removeAt(0)
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (tapTimes.size >= 2) {
+            val diffs = (1 until tapTimes.size).map { tapTimes[it] - tapTimes[it - 1] }
+            val avgMs = diffs.average()
+            if (avgMs in 260.0..1500.0) {
+                val bpm = (60000.0 / avgMs).toInt().coerceIn(40, 220)
+                onCmd("bpm", bpm.toString(), "")
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -366,43 +389,69 @@ private fun TopStageHeader(
             )
 
             if (!compact) {
-                StageActionButton("<", CardBg, CreamText) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCmd("prev", "", "")
+                StageActionButton("<", CardBg, if (stageLocked) MutedCream.copy(alpha = 0.35f) else CreamText) {
+                    if (!stageLocked) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCmd("prev", "", "")
+                    }
                 }
-                StageActionButton(">", CardBg, CreamText) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCmd("next", "", "")
+                StageActionButton(">", CardBg, if (stageLocked) MutedCream.copy(alpha = 0.35f) else CreamText) {
+                    if (!stageLocked) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCmd("next", "", "")
+                    }
                 }
             }
 
-            // OLED Song / BPM / Key Display
-            Column(
+            // OLED Song / BPM / Key / Live Chord Display
+            Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFF14110C))
                     .border(1.dp, WalnutBright.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = stage.songTitle,
-                    color = LcdText,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (compact) 13.sp else 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${stage.bpm} BPM  |  ${stage.songKey}",
-                    color = AmberTape,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    maxLines = 1
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stage.songTitle,
+                        color = LcdText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (compact) 13.sp else 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${stage.bpm} BPM  |  ${stage.songKey}",
+                        color = AmberTape,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                }
+                if (stage.liveChord.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(AmberTape.copy(alpha = 0.22f))
+                            .border(1.dp, AmberTape.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = stage.liveChord,
+                            color = LcdText,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
             }
 
             if (!compact) {
+                StageActionButton("TAP", Color(0xFF24342D), LcdText) { handleTapTempo() }
                 StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onCmd("click", "", "")
@@ -414,6 +463,10 @@ private fun TopStageHeader(
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onCycleDim()
+                }
+                StageTogglePill(if (stageLocked) "LOCKED" else "LOCK", stageLocked, AmberTape) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleLock()
                 }
             } else {
                 StageTogglePill(
@@ -451,9 +504,11 @@ private fun TopStageHeader(
                 )
             }
 
-            StageActionButton("PANIC", NordRed, Color.White) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onCmd("panic", "", "")
+            StageActionButton("PANIC", if (stageLocked) CardDark else NordRed, if (stageLocked) MutedCream else Color.White) {
+                if (!stageLocked) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onCmd("panic", "", "")
+                }
             }
         }
         // Signature Amber Tape Thread
@@ -976,15 +1031,72 @@ private fun MacrosCard(stage: StageState, conn: StageConnectionManager, columns:
 
 @Composable
 private fun DronePadCard(stage: StageState, conn: StageConnectionManager) {
+    val haptic = LocalHapticFeedback.current
     ConsoleCard(
-        title = "AMBIENT TONIC DRONE PAD",
+        title = "TONIC DRONE  (FADE + FILTER + VOL)",
         headerExtra = {
             StageTogglePill(if (stage.droneOn) "DRONE ON" else "DRONE OFF", stage.droneOn, CyanAccent) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 conn.sendCommand("droneToggle")
             }
         }
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            // 3 Clean Quick Drone Sounds (Warm | Ambient | Shimmer) synced with Stage PADS-Free-Samples!
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("WARM", "AMBIENT", "SHIMMER").forEachIndexed { qi, lbl ->
+                    StageTogglePill(lbl, stage.droneQuick == qi, AmberTape, Modifier.weight(1f)) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        conn.sendCommand("droneQuick", qi.toString())
+                    }
+                }
+            }
+
+            // Fat FILTER & VOL Faders right over Bluetooth!
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("FILTER", color = MutedCream, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text("${stage.droneFilter}%", color = CyanAccent, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    }
+                    FatStageFader(
+                        value = stage.droneFilter / 100f,
+                        accent = CyanAccent,
+                        enabled = stage.droneOn,
+                        height = 26.dp,
+                        onChange = { f ->
+                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                            conn.sendCommand("droneFilter", p.toString(), throttleKey = "df")
+                        },
+                        onChangeFinished = { f ->
+                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                            conn.sendCommand("droneFilter", p.toString(), forceSend = true)
+                        }
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("VOLUME", color = MutedCream, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text("${stage.droneVol}%", color = EmeraldAccent, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    }
+                    FatStageFader(
+                        value = stage.droneVol / 100f,
+                        accent = EmeraldAccent,
+                        enabled = stage.droneOn,
+                        height = 26.dp,
+                        onChange = { f ->
+                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                            conn.sendCommand("droneVol", p.toString(), throttleKey = "dv")
+                        },
+                        onChangeFinished = { f ->
+                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                            conn.sendCommand("droneVol", p.toString(), forceSend = true)
+                        }
+                    )
+                }
+            }
+
+            // 12-Key Grid (C..B)
             DroneKeys.chunked(6).forEachIndexed { rowIdx, keys ->
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     keys.forEachIndexed { colIdx, k ->
@@ -998,7 +1110,10 @@ private fun DronePadCard(stage: StageState, conn: StageConnectionManager) {
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(if (active) Color(0xFF2C7C96) else if (selected) HeaderBg else CardDark)
                                 .border(1.dp, if (active) CyanAccent else WalnutEdge, RoundedCornerShape(6.dp))
-                                .clickable { conn.sendCommand("droneKey", ki.toString()) },
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    conn.sendCommand("droneKey", ki.toString())
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(k, color = if (active) Color.White else CreamText, fontWeight = FontWeight.Bold, fontSize = 12.sp)

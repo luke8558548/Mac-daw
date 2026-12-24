@@ -152,6 +152,10 @@ public:
         int sceneMode = 0; // 0=A, 1=B, 2=Both A+B
         bool droneOn = false;
         int droneKey = 7;
+        int droneQuick = 0; // 0=Warm, 1=Ambient, 2=Shimmer
+        int droneFilter = 78; // 0..100
+        int droneVol = 72;    // 0..100
+        juce::String liveChord;
         int songIndex = 0;
         juce::StringArray songTitles;
         int patchIndex = 0;
@@ -179,6 +183,10 @@ public:
         o->setProperty ("scene", s.sceneMode);
         o->setProperty ("droneOn", s.droneOn);
         o->setProperty ("droneKey", s.droneKey);
+        o->setProperty ("droneQuick", s.droneQuick);
+        o->setProperty ("droneFilter", s.droneFilter);
+        o->setProperty ("droneVol", s.droneVol);
+        o->setProperty ("chord", s.liveChord);
         o->setProperty ("songIdx", s.songIndex);
         o->setProperty ("patchIdx", s.patchIndex);
         o->setProperty ("activeSec", s.activeSection);

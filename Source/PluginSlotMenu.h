@@ -199,6 +199,69 @@ namespace TabLogicPluginSlots
                 g.setColour (ledCol);
                 g.fillEllipse (b.getX() + 4.5f, b.getCentreY() - 2.75f, 5.5f, 5.5f);
                 textArea.removeFromLeft (11);
+
+                // UAD LUNA / Logic Smart Inline Mini Hardware Role Glyph (EQ / Comp / Verb / Delay / Pitch)
+                if (kind == SlotKind::AudioFx && ! isBypassed)
+                {
+                    const auto low = labelText.toLowerCase();
+                    const float gx = static_cast<float> (textArea.getX());
+                    const float gy = b.getCentreY();
+                    bool drewBadge = false;
+
+                    if (low.contains ("eq") || low.contains ("pro-q") || low.contains ("pultec") || low.contains ("1073") || low.contains ("550"))
+                    {
+                        juce::Path eqp;
+                        eqp.startNewSubPath (gx, gy + 2.5f);
+                        eqp.cubicTo (gx + 3.0f, gy + 2.5f, gx + 4.0f, gy - 3.5f, gx + 6.5f, gy - 2.5f);
+                        eqp.cubicTo (gx + 8.5f, gy - 1.5f, gx + 9.5f, gy + 2.0f, gx + 12.0f, gy + 0.5f);
+                        g.setColour (TabLogicTheme::kAmberTape);
+                        g.strokePath (eqp, juce::PathStrokeType (1.35f));
+                        drewBadge = true;
+                    }
+                    else if (low.contains ("comp") || low.contains ("la-2a") || low.contains ("la2a") || low.contains ("1176")
+                             || low.contains ("ssl") || low.contains ("ozone") || low.contains ("limit") || low.contains ("distress"))
+                    {
+                        juce::Path vu;
+                        vu.addCentredArc (gx + 6.0f, gy + 3.5f, 5.2f, 5.2f, 0.0f, -0.95f, 0.95f, true);
+                        g.setColour (juce::Colour (0xffe89c3e));
+                        g.strokePath (vu, juce::PathStrokeType (1.25f));
+                        g.drawLine (gx + 6.0f, gy + 3.5f, gx + 8.5f, gy - 1.2f, 1.2f);
+                        drewBadge = true;
+                    }
+                    else if (low.contains ("verb") || low.contains ("valhalla") || low.contains ("room")
+                             || low.contains ("plate") || low.contains ("hall") || low.contains ("space") || low.contains ("lexicon"))
+                    {
+                        g.setColour (juce::Colour (0xffb56ef5));
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            const float rArc = 3.0f + static_cast<float> (k) * 2.8f;
+                            juce::Path arc;
+                            arc.addCentredArc (gx + 2.0f, gy, rArc, rArc, 0.0f, 0.7f, 2.4f, true);
+                            g.strokePath (arc, juce::PathStrokeType (1.1f));
+                        }
+                        drewBadge = true;
+                    }
+                    else if (low.contains ("delay") || low.contains ("echo") || low.contains ("tape"))
+                    {
+                        g.setColour (juce::Colour (0xff58c98e));
+                        g.fillEllipse (gx + 1.0f, gy - 2.2f, 4.4f, 4.4f);
+                        g.setColour (juce::Colour (0xff58c98e).withAlpha (0.65f));
+                        g.fillEllipse (gx + 6.0f, gy - 1.7f, 3.4f, 3.4f);
+                        g.setColour (juce::Colour (0xff58c98e).withAlpha (0.35f));
+                        g.fillEllipse (gx + 10.0f, gy - 1.2f, 2.4f, 2.4f);
+                        drewBadge = true;
+                    }
+                    else if (low.contains ("melodyne") || low.contains ("tune") || low.contains ("pitch"))
+                    {
+                        g.setColour (juce::Colour (0xff5cd4f2));
+                        g.fillRoundedRectangle (gx + 0.5f, gy - 2.5f, 5.0f, 2.4f, 1.0f);
+                        g.fillRoundedRectangle (gx + 6.5f, gy + 0.5f, 5.0f, 2.4f, 1.0f);
+                        drewBadge = true;
+                    }
+
+                    if (drewBadge)
+                        textArea.removeFromLeft (15);
+                }
             }
 
             auto arrowArea = textArea.removeFromRight (14);

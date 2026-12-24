@@ -427,6 +427,10 @@ class StageConnectionManager(private val context: Context) {
             }
             "droneToggle" -> cur.copy(droneOn = !cur.droneOn)
             "droneKey" -> cur.copy(droneKey = a1.toIntOrNull() ?: cur.droneKey, droneOn = true)
+            "droneQuick" -> cur.copy(droneQuick = a1.toIntOrNull() ?: cur.droneQuick)
+            "droneFilter" -> cur.copy(droneFilter = a1.toIntOrNull() ?: cur.droneFilter)
+            "droneVol" -> cur.copy(droneVol = a1.toIntOrNull() ?: cur.droneVol)
+            "bpm" -> cur.copy(bpm = a1.toIntOrNull() ?: cur.bpm)
             else -> cur
         }
     }

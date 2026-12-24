@@ -187,6 +187,7 @@ public:
     std::array<ChainZone, 4> zones;
     std::function<void (int chainIdx)> onZoneChanged;
     std::function<void (int midiNote, bool isDown)> onKeyboardPlayNote;
+    std::function<void (int chainIdx)> onRequestLearnSplit;
 
     void paint (juce::Graphics& g) override
     {
@@ -437,6 +438,8 @@ public:
         {
             juce::PopupMenu m;
             m.addSectionHeader (z.name + "  KEY SPLIT & CROSSFADE");
+            m.addItem (8, "Learn Split from Keyboard (Play Low -> High)...");
+            m.addSeparator();
             m.addItem (1, "No Fade (Hard Split)",         true, z.fadeLow == 0 && z.fadeHigh == 0);
             m.addItem (2, "Fade-In Low Edge (6 notes)",   true, z.fadeLow > 0 && z.fadeHigh == 0);
             m.addItem (3, "Fade-Out High Edge (6 notes)",  true, z.fadeHigh > 0 && z.fadeLow == 0);
@@ -449,6 +452,11 @@ public:
             m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, idx] (int id)
             {
                 if (safeThis == nullptr || id == 0) return;
+                if (id == 8)
+                {
+                    if (safeThis->onRequestLearnSplit) safeThis->onRequestLearnSplit (idx);
+                    return;
+                }
                 auto& zn = safeThis->zones[static_cast<size_t> (idx)];
                 if (id == 1)      { zn.fadeLow = 0; zn.fadeHigh = 0; }
                 else if (id == 2) { zn.fadeLow = 6; zn.fadeHigh = 0; }
@@ -747,6 +755,13 @@ public:
         keyZoneMap.onKeyboardPlayNote = [this] (int midiNote, bool isDown)
         {
             injectLiveKeyboardNote (midiNote, isDown);
+        };
+        keyZoneMap.onRequestLearnSplit = [this] (int idx)
+        {
+            learnSplitLayerIdx = idx;
+            learnSplitStep = 0;
+            lastLearnedNoteSerial = LiveMidiActivityTracker::instance().noteSerial.load (std::memory_order_relaxed);
+            repaint (stageLcdBounds);
         };
         addAndMakeVisible (keyZoneMap);
 
@@ -1067,13 +1082,21 @@ public:
             g.setFont (TabLogicTheme::uiFont (13.0f, true));
             g.drawText (pNum + songTitle, leftZ.removeFromTop (19.0f).toNearestInt(), juce::Justification::centredLeft, true);
 
-            const juce::String secStatus = queuedSectionIdx >= 0 && queuedSectionIdx < static_cast<int> (markers.size())
-                                               ? ("NEXT -> " + markers[static_cast<size_t> (queuedSectionIdx)].name.toUpperCase())
-                                               : (activeSectionIdx >= 0 && activeSectionIdx < static_cast<int> (markers.size())
-                                                      ? ("NOW: " + markers[static_cast<size_t> (activeSectionIdx)].name.toUpperCase())
-                                                      : "STAGE READY");
-            g.setColour (queuedSectionIdx >= 0 ? TabLogicTheme::kAmberTape : juce::Colour (0xff46b5d8));
-            g.setFont (TabLogicTheme::lcdFont (10.4f));
+            const auto liveChord = LiveMidiActivityTracker::instance().detectHeldChordName();
+            const juce::String secStatus = (learnSplitLayerIdx >= 0)
+                                               ? ("SPLIT LEARN (L" + juce::String (learnSplitLayerIdx + 1) + "): PLAY "
+                                                  + (learnSplitStep == 0 ? "LOWEST KEY..." : "HIGHEST KEY..."))
+                                               : (liveChord.isNotEmpty()
+                                                      ? ("CHORD: " + liveChord)
+                                                      : (queuedSectionIdx >= 0 && queuedSectionIdx < static_cast<int> (markers.size())
+                                                             ? ("NEXT -> " + markers[static_cast<size_t> (queuedSectionIdx)].name.toUpperCase())
+                                                             : (activeSectionIdx >= 0 && activeSectionIdx < static_cast<int> (markers.size())
+                                                                    ? ("NOW: " + markers[static_cast<size_t> (activeSectionIdx)].name.toUpperCase())
+                                                                    : "STAGE READY")));
+            g.setColour (learnSplitLayerIdx >= 0 ? juce::Colour (0xfff04c4c)
+                                                 : (liveChord.isNotEmpty() ? TabLogicTheme::kAmberTape
+                                                                           : (queuedSectionIdx >= 0 ? TabLogicTheme::kAmberTape : juce::Colour (0xff46b5d8))));
+            g.setFont (TabLogicTheme::lcdFont (liveChord.isNotEmpty() ? 12.2f : 10.4f));
             g.drawText (secStatus, leftZ.toNearestInt(), juce::Justification::centredLeft, true);
 
             g.setColour (TabLogicTheme::kLcdText);
@@ -2015,6 +2038,7 @@ private:
         root->setAttribute ("droneFadeIdx", droneFadeIdx);
         root->setAttribute ("droneFilter", static_cast<double> (droneEngine.getWarmth()));
         root->setAttribute ("droneVol", static_cast<double> (droneEngine.getLevel()));
+        root->setAttribute ("droneAutoKey", droneAutoFollowKey);
 
         auto writeSceneXml = [] (juce::XmlElement* parent, const char* tag, const LiveSceneSnapshot& sc)
         {
@@ -2083,6 +2107,7 @@ private:
             droneEngine.setLevel (dv);
             if (droneFilterKnob != nullptr) droneFilterKnob->setValue (df, false);
             if (droneVolKnob    != nullptr) droneVolKnob->setValue (dv, false);
+            droneAutoFollowKey = xml->getBoolAttribute ("droneAutoKey", true);
         }
 
         auto readSceneXml = [this] (juce::XmlElement* sEl, LiveSceneSnapshot& sc)
@@ -2157,29 +2182,53 @@ private:
 
         juce::String songTitle = "Prosody Stage";
         juce::String patchName = "Live Patch";
+        juce::String nextPatchName;
         if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
         {
             const auto& s = setlist[static_cast<size_t> (currentSongIdx)];
             songTitle = s.title;
             if (s.activePatchIdx >= 0 && s.activePatchIdx < static_cast<int> (s.patches.size()))
+            {
                 patchName = s.patches[static_cast<size_t> (s.activePatchIdx)].name;
+                if (s.activePatchIdx + 1 < static_cast<int> (s.patches.size()))
+                    nextPatchName = s.patches[static_cast<size_t> (s.activePatchIdx + 1)].name;
+            }
         }
 
+        const auto liveChord = LiveMidiActivityTracker::instance().detectHeldChordName();
         auto left = banner.reduced (18.0f, 10.0f);
-        auto right = left.removeFromRight (240.0f);
+        auto right = left.removeFromRight (260.0f);
         g.setColour (TabLogicTheme::kLcdText);
-        g.setFont (TabLogicTheme::uiFont (32.0f, true));
-        g.drawText (songTitle, left.removeFromTop (44.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        g.setFont (TabLogicTheme::uiFont (30.0f, true));
+        g.drawText (songTitle, left.removeFromTop (40.0f).toNearestInt(), juce::Justification::centredLeft, true);
         g.setColour (juce::Colour (0xff5cd4f2));
-        g.setFont (TabLogicTheme::uiFont (20.0f, true));
-        g.drawText ("PATCH:  " + patchName, left.toNearestInt(), juce::Justification::centredLeft, true);
+        g.setFont (TabLogicTheme::uiFont (18.5f, true));
+        g.drawText ("NOW:  " + patchName, left.removeFromTop (24.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        if (nextPatchName.isNotEmpty())
+        {
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.78f));
+            g.setFont (TabLogicTheme::uiFont (13.0f, false));
+            g.drawText ("NEXT ->  " + nextPatchName, left.toNearestInt(), juce::Justification::centredLeft, true);
+        }
 
-        g.setColour (TabLogicTheme::kAmberTape);
-        g.setFont (TabLogicTheme::lcdFont (28.0f));
-        g.drawText (juce::String (getCurrentBpm(), 0) + " BPM", right.removeFromTop (44.0f).toNearestInt(), juce::Justification::centredRight);
+        if (liveChord.isNotEmpty())
+        {
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.setFont (TabLogicTheme::lcdFont (30.0f));
+            g.drawText (liveChord, right.removeFromTop (42.0f).toNearestInt(), juce::Justification::centredRight);
+        }
+        else
+        {
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.setFont (TabLogicTheme::lcdFont (28.0f));
+            g.drawText (juce::String (getCurrentBpm(), 0) + " BPM", right.removeFromTop (42.0f).toNearestInt(), juce::Justification::centredRight);
+        }
         g.setColour (TabLogicTheme::kCreamText);
-        g.setFont (TabLogicTheme::uiFont (18.0f, true));
-        g.drawText (currentSongKey, right.toNearestInt(), juce::Justification::centredRight);
+        g.setFont (TabLogicTheme::uiFont (16.5f, true));
+        const juce::String trStr = (globalTransposeSt == 0) ? ""
+                                   : ("  [" + juce::String (globalTransposeSt > 0 ? "+" : "") + juce::String (globalTransposeSt) + "st]");
+        g.drawText (juce::String (getCurrentBpm(), 0) + " BPM  |  " + currentSongKey + trStr,
+                    right.toNearestInt(), juce::Justification::centredRight, true);
 
         // Paint 4 oversized Layer Cards for Perform Mode
         for (int i = 0; i < 4; ++i)
@@ -2303,6 +2352,7 @@ private:
         m.addSubMenu ("Fade-In / Fade-Out Speed (" + juce::String (static_cast<int> (kFades[droneFadeIdx])) + "s)", fadeSub);
 
         m.addSeparator();
+        m.addItem (600, "Auto-Follow Song Key on Song Change", true, droneAutoFollowKey);
         m.addItem (9999, "Load Custom Drone Folder...");
 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&droneMoreBtn),
@@ -2318,6 +2368,10 @@ private:
                                  static constexpr float kFadeOpts[4] = { 2.0f, 3.0f, 5.0f, 8.0f };
                                  droneFadeIdx = res - 500;
                                  droneEngine.setFadeSeconds (kFadeOpts[droneFadeIdx]);
+                             }
+                             else if (res == 600)
+                             {
+                                 droneAutoFollowKey = ! droneAutoFollowKey;
                              }
                              else if (res == 9999)
                              {
@@ -2522,6 +2576,33 @@ private:
             droneToggleBtn.setToggleState (true, juce::dontSendNotification);
             updateDroneKeyStyles();
         }
+        else if (cmd == "droneQuick")
+        {
+            const int qi = juce::jlimit (0, 2, a1.getIntValue());
+            const int optIdx = droneQuickOptionIdx[static_cast<size_t> (qi)];
+            if (optIdx >= 0 && optIdx < droneEngine.getNumOptions())
+                droneEngine.selectDroneOption (optIdx);
+            updateDroneQuickStyles();
+        }
+        else if (cmd == "droneFilter")
+        {
+            const float val = juce::jlimit (0.0f, 1.0f, a1.getFloatValue() / 100.0f);
+            if (droneFilterKnob != nullptr) droneFilterKnob->setValue (val, true);
+        }
+        else if (cmd == "droneVol")
+        {
+            const float val = juce::jlimit (0.0f, 1.0f, a1.getFloatValue() / 100.0f);
+            if (droneVolKnob != nullptr) droneVolKnob->setValue (val, true);
+        }
+        else if (cmd == "bpm")
+        {
+            const double newBpm = juce::jlimit (40.0, 220.0, a1.getDoubleValue());
+            if (edit != nullptr && edit->tempoSequence.getNumTempos() > 0)
+                edit->tempoSequence.getTempo (0)->setBpm (newBpm);
+            if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+                setlist[static_cast<size_t> (currentSongIdx)].bpm = newBpm;
+            repaint (stageLcdBounds);
+        }
 
         // Push immediate confirmation snapshot back over Bluetooth!
         pushRemoteStateSnapshot (cmd == "sync");
@@ -2543,9 +2624,16 @@ private:
         snap.clickOn   = clickBtn.getToggleState();
         snap.loopOn    = loopSectionBtn.getToggleState();
         snap.sceneMode = activeSceneMode;
-        snap.droneOn   = droneEngine.isEnabled();
-        snap.droneKey  = droneEngine.getKeyIndex();
-        snap.songIndex = juce::jmax (0, currentSongIdx);
+        snap.droneOn     = droneEngine.isEnabled();
+        snap.droneKey    = droneEngine.getKeyIndex();
+        snap.droneQuick  = 0;
+        for (int qi = 0; qi < 3; ++qi)
+            if (droneEngine.getSelectedOptionIndex() == droneQuickOptionIdx[static_cast<size_t> (qi)])
+                snap.droneQuick = qi;
+        snap.droneFilter = juce::roundToInt (droneEngine.getWarmth() * 100.0f);
+        snap.droneVol    = juce::roundToInt (droneEngine.getLevel() * 100.0f);
+        snap.liveChord   = LiveMidiActivityTracker::instance().detectHeldChordName();
+        snap.songIndex   = juce::jmax (0, currentSongIdx);
         snap.activeSection = activeSectionIdx;
         for (const auto& s : setlist) snap.songTitles.add (s.title);
         if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
@@ -3174,9 +3262,12 @@ private:
         if (song.bpm >= 40.0 && song.bpm <= 240.0 && edit->tempoSequence.getNumTempos() > 0)
             edit->tempoSequence.getTempo (0)->setBpm (song.bpm);
 
-        static const char* kKeys[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
-        for (int k = 0; k < 12; ++k)
-            if (currentSongKey.startsWithIgnoreCase (kKeys[k])) droneEngine.setKeyIndex (k);
+        if (droneAutoFollowKey)
+        {
+            static const char* kKeys[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+            for (int k = 0; k < 12; ++k)
+                if (currentSongKey.startsWithIgnoreCase (kKeys[k])) droneEngine.setKeyIndex (k);
+        }
         updateDroneKeyStyles();
 
         markers = ArrangementMarkers::loadFromEdit (*edit);
@@ -3924,6 +4015,38 @@ private:
                 keysLayers[static_cast<size_t> (i)].volSlider.setValue (-60.0 + norm * 66.0, juce::sendNotificationSync);
             }
 
+        // 1.5. Nord-Style "Learn Split" listener (right-click a layer row -> play Lowest then Highest key on Roland!)
+        if (learnSplitLayerIdx >= 0 && learnSplitLayerIdx < 4)
+        {
+            auto& trk = LiveMidiActivityTracker::instance();
+            const uint32_t ser = trk.noteSerial.load (std::memory_order_relaxed);
+            if (ser != lastLearnedNoteSerial)
+            {
+                lastLearnedNoteSerial = ser;
+                const int played = juce::jlimit (21, 108, trk.lastNote.load (std::memory_order_relaxed));
+                if (learnSplitStep == 0)
+                {
+                    learnSplitFirstNote = played;
+                    learnSplitStep = 1;
+                }
+                else
+                {
+                    const int lo = juce::jmin (learnSplitFirstNote, played);
+                    const int hi = juce::jmax (learnSplitFirstNote, played);
+                    auto& z = keyZoneMap.zones[static_cast<size_t> (learnSplitLayerIdx)];
+                    z.lowNote = lo;
+                    z.highNote = hi;
+                    auto& L = keysLayers[static_cast<size_t> (learnSplitLayerIdx)];
+                    L.lowNote = lo; L.highNote = hi;
+                    syncKeysLayerToTrack (learnSplitLayerIdx);
+                    learnSplitLayerIdx = -1;
+                    learnSplitStep = 0;
+                    keyZoneMap.repaint();
+                }
+                repaint (stageLcdBounds);
+            }
+        }
+
         // 2. Quantized Bar-1 Section Jump & Active Section Tracking
         if (edit != nullptr)
         {
@@ -4003,6 +4126,11 @@ private:
     std::unique_ptr<NordRotaryKnob> droneVolKnob;
     std::unique_ptr<juce::FileChooser> droneFolderChooser;
     int droneFadeIdx = 1; // 0=2s, 1=3s, 2=5s, 3=8s
+    bool droneAutoFollowKey = true;
+    int learnSplitLayerIdx = -1;
+    int learnSplitStep = 0;
+    int learnSplitFirstNote = 21;
+    uint32_t lastLearnedNoteSerial = 0;
     std::array<juce::TextButton, 12> droneKeyBtns;
     juce::Rectangle<int> setlistBounds, patchesBounds, droneBounds;
 

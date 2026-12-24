@@ -580,6 +580,7 @@ struct LiveMidiActivityTracker
         if (noteNum < 64) heldLow.fetch_or (1ULL << noteNum, std::memory_order_relaxed);
         else              heldHigh.fetch_or (1ULL << (noteNum - 64), std::memory_order_relaxed);
         lastNote.store (noteNum, std::memory_order_relaxed);
+        noteSerial.fetch_add (1, std::memory_order_relaxed);
     }
 
     void noteOff (int noteNum) noexcept
@@ -602,9 +603,86 @@ struct LiveMidiActivityTracker
         return (heldHigh.load (std::memory_order_relaxed) & (1ULL << (noteNum - 64))) != 0;
     }
 
+    /** Real-time live chord analyzer (Major, Minor, sus2/4, add9, maj7, m7, 7, dim, aug, slash inversions!) */
+    juce::String detectHeldChordName() const
+    {
+        static const char* kNames[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+        const uint64_t lo = heldLow.load (std::memory_order_relaxed);
+        const uint64_t hi = heldHigh.load (std::memory_order_relaxed);
+        if (lo == 0 && hi == 0) return {};
+
+        int lowestNote = -1;
+        uint16_t pcMask = 0;
+        int pcCount = 0;
+        for (int n = 0; n < 128; ++n)
+        {
+            const bool held = (n < 64) ? ((lo & (1ULL << n)) != 0) : ((hi & (1ULL << (n - 64))) != 0);
+            if (! held) continue;
+            if (lowestNote < 0) lowestNote = n;
+            const uint16_t bit = static_cast<uint16_t> (1u << (n % 12));
+            if ((pcMask & bit) == 0) { pcMask |= bit; ++pcCount; }
+        }
+        if (lowestNote < 0) return {};
+        const int bassPc = lowestNote % 12;
+        if (pcCount == 1) return kNames[bassPc];
+        if (pcCount == 2)
+        {
+            const uint32_t m32 = static_cast<uint32_t> (pcMask);
+            const uint16_t rel = static_cast<uint16_t> (((m32 >> static_cast<uint32_t> (bassPc))
+                                                        | (m32 << static_cast<uint32_t> (12 - bassPc))) & 0x0FFFu);
+            if (rel == ((1u << 0) | (1u << 7))) return juce::String (kNames[bassPc]) + "5";
+            return {};
+        }
+
+        struct ChordPattern { uint16_t mask; const char* suffix; int priority; };
+        static const ChordPattern kPats[] = {
+            { (1u<<0)|(1u<<4)|(1u<<7),             "",      10 }, // Major
+            { (1u<<0)|(1u<<3)|(1u<<7),             "m",     10 }, // Minor
+            { (1u<<0)|(1u<<2)|(1u<<4)|(1u<<7),     "add9",  12 }, // add9
+            { (1u<<0)|(1u<<2)|(1u<<3)|(1u<<7),     "m(add9)",12 },
+            { (1u<<0)|(1u<<5)|(1u<<7),             "sus4",   9 },
+            { (1u<<0)|(1u<<2)|(1u<<7),             "sus2",   9 },
+            { (1u<<0)|(1u<<4)|(1u<<7)|(1u<<11),    "maj7",  13 },
+            { (1u<<0)|(1u<<3)|(1u<<7)|(1u<<10),    "m7",    13 },
+            { (1u<<0)|(1u<<4)|(1u<<7)|(1u<<10),    "7",     12 },
+            { (1u<<0)|(1u<<2)|(1u<<4)|(1u<<7)|(1u<<11), "maj9", 14 },
+            { (1u<<0)|(1u<<2)|(1u<<3)|(1u<<7)|(1u<<10), "m9",   14 },
+            { (1u<<0)|(1u<<3)|(1u<<6),             "dim",    8 },
+            { (1u<<0)|(1u<<4)|(1u<<8),             "aug",    8 },
+            { (1u<<0)|(1u<<4)|(1u<<7)|(1u<<9),     "6",      9 },
+            { (1u<<0)|(1u<<3)|(1u<<7)|(1u<<9),     "m6",     9 }
+        };
+
+        int bestScore = -1;
+        juce::String bestName;
+        for (int root = 0; root < 12; ++root)
+        {
+            if ((pcMask & (1u << root)) == 0) continue;
+            const uint32_t m32 = static_cast<uint32_t> (pcMask);
+            const uint16_t rel = static_cast<uint16_t> (((m32 >> static_cast<uint32_t> (root))
+                                                        | (m32 << static_cast<uint32_t> (12 - root))) & 0x0FFFu);
+            for (const auto& p : kPats)
+            {
+                if (rel == p.mask)
+                {
+                    const int score = p.priority + (root == bassPc ? 6 : 0);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestName = juce::String (kNames[root]) + p.suffix;
+                        if (root != bassPc)
+                            bestName += "/" + juce::String (kNames[bassPc]);
+                    }
+                }
+            }
+        }
+        return bestName;
+    }
+
     std::atomic<uint64_t> heldLow { 0 };
     std::atomic<uint64_t> heldHigh { 0 };
     std::atomic<int>      lastNote { -1 };
+    std::atomic<uint32_t> noteSerial { 0 };
 };
 
 /**

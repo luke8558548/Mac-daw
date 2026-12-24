@@ -172,7 +172,9 @@ private:
     juce::ComboBox    laneModeBox;
     LogicToolSelector toolSelector;
     juce::TextButton  ghostBtn      { "Ghost" };
-    juce::TextButton  foldBtn       { "Fold" };
+    juce::TextButton  foldBtn       { "Collapse" };
+    juce::TextButton  strumBtn      { "Strum" };
+    juce::TextButton  humanBtn      { "Human" };
 
     // Dedicated Horizontal & Vertical Zoom controls (Logic Pro top-right)
     juce::Label  hZoomLabel { {}, "H" };

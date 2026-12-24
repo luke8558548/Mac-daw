@@ -66,6 +66,9 @@ namespace
         kViewTogglePlay,
         kViewTogglePlugins,
         kViewToggleAiStudio,
+        kViewCommandPalette,
+        kViewLoadReferenceTrack,
+        kViewToggleReferenceAB,
         kViewToggleAutomation,
         kViewToggleFlex,
         kViewToggleTempoTrack,
@@ -253,7 +256,27 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible (clickBtn);
 
-    // Right Control Bar utilities
+    // Right Control Bar utilities: Calm Workspace Focus Mode (Write | Mix | Master) + Ref A/B + Tuner + Sync
+    auto styleFocusBtn = [this] (juce::TextButton& b, int modeIdx, const juce::String& tip)
+    {
+        b.setTooltip (tip);
+        b.onClick = [this, modeIdx] { setFocusMode (modeIdx); };
+        addAndMakeVisible (b);
+    };
+    styleFocusBtn (focusWriteBtn,  0, "WRITE Focus: Clean arrangement + Piano Roll editor");
+    styleFocusBtn (focusMixBtn,    1, "MIX Focus: Console strips, buses, sends & UAD channel strips");
+    styleFocusBtn (focusMasterBtn, 2, "MASTER Focus: Stereo Out LUFS, Ozone 12 & Reference Track A/B");
+
+    refAbBtn.setTooltip ("Studio One Reference A/B: Compare your mix vs a commercial reference (bypasses Master chain)");
+    refAbBtn.onClick = [this]
+    {
+        if (refAudioBuffer.getNumSamples() <= 0)
+            loadReferenceTrack();
+        else
+            toggleReferenceAB();
+    };
+    addAndMakeVisible (refAbBtn);
+
     addAndMakeVisible (tunerCard);
 
     saveSyncBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.22f));
@@ -266,7 +289,7 @@ MainComponent::MainComponent()
     syncStatusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (syncStatusLabel);
 
-    shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | E: Editor | X: Mix | Cmd+2: Mixer Win | Cmd+K: Keys",
+    shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | Cmd+Shift+P: Commands | Cmd+2: Mixer Win | Cmd+K: Keys",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
     shortcutHintLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.75f));
@@ -722,6 +745,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSubMenu ("Bounce", bounceMenu);
 
         m.addItem (kFileSendToLive,    "Send Song to Prosody Stage (Live App)...");
+        m.addItem (kViewLoadReferenceTrack, "Load Reference Track for Master A/B...");
 
         m.addSeparator();
         m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
@@ -833,6 +857,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewTogglePlay,          "Show MIDI Keys, Pedals & Learn",     true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",                true, activeBottomPane == BottomPane::Plugins);
         m.addItem (kViewToggleAiStudio,      "Show AI Studio & Ozone 12",          true, activeBottomPane == BottomPane::AiStudio);
+        m.addItem (kViewCommandPalette,      "Quick Command Palette...   Cmd+Shift+P");
+        m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
         m.addSectionHeader ("ARRANGEMENT & OVERLAYS");
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A",          true, timelineView->isAutomationVisible());
@@ -1007,6 +1033,9 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
         case kViewToggleAiStudio:      toggleBottomPane (BottomPane::AiStudio); break;
+        case kViewCommandPalette:      openCommandPalette(); break;
+        case kViewLoadReferenceTrack:  loadReferenceTrack(); break;
+        case kViewToggleReferenceAB:   toggleReferenceAB(); break;
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
         case kViewToggleFlex:          timelineView->toggleFlexView(); break;
         case kViewToggleTempoTrack:    timelineView->toggleTempoTrack(); menuItemsChanged(); break;
@@ -1153,6 +1182,35 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputC
         for (int ch = 0; ch < numOutputChannels; ++ch)
             if (float* dst = outputChannelData[ch])
                 juce::FloatVectorOperations::clear (dst, numSamples);
+
+        // Stream Studio One-style Reference Track A/B cleanly straight to output (bypasses Master Ozone chain!)
+        if (refAbActive.load (std::memory_order_relaxed) && refLock.tryEnter())
+        {
+            const int len = refAudioBuffer.getNumSamples();
+            if (len > 4)
+            {
+                const double sr = juce::jmax (8000.0, audioSampleRate.load (std::memory_order_relaxed));
+                const double inc = refSourceSampleRate / sr;
+                const float* srcL = refAudioBuffer.getReadPointer (0);
+                const float* srcR = refAudioBuffer.getNumChannels() > 1 ? refAudioBuffer.getReadPointer (1) : srcL;
+                float* dstL = outputChannelData[0];
+                float* dstR = (numOutputChannels > 1 && outputChannelData[1] != nullptr) ? outputChannelData[1] : dstL;
+
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    const int i0 = static_cast<int> (refReadPos) % len;
+                    const int i1 = (i0 + 1) % len;
+                    const float frac = static_cast<float> (refReadPos - std::floor (refReadPos));
+                    const float l = (srcL[i0] * (1.0f - frac) + srcL[i1] * frac) * 0.78f;
+                    const float r = (srcR[i0] * (1.0f - frac) + srcR[i1] * frac) * 0.78f;
+                    if (dstL != nullptr) dstL[s] += l;
+                    if (dstR != nullptr && dstR != dstL) dstR[s] += r;
+                    refReadPos += inc;
+                    while (refReadPos >= static_cast<double> (len)) refReadPos -= static_cast<double> (len);
+                }
+            }
+            refLock.exit();
+        }
     }
 
     if (inputChannelData == nullptr || numInputChannels <= 0 || numSamples <= 0)
@@ -1251,6 +1309,232 @@ void MainComponent::openDetachedMixerWindow()
     detachedMixerWindow->centreWithSize (1180, 560);
     detachedMixerWindow->setVisible (true);
     syncStatusLabel.setText ("Opened separate Mixer Window for dual-screen setup (Cmd+2)", juce::dontSendNotification);
+}
+
+void MainComponent::setFocusMode (int modeIndex)
+{
+    activeFocusMode = juce::jlimit (0, 2, modeIndex);
+    if (activeFocusMode == 0) // WRITE
+    {
+        showInspector = true;
+        setBottomPane (BottomPane::PianoRoll);
+        syncStatusLabel.setText ("WRITE Focus: Clean arrangement + Piano Roll Editor", juce::dontSendNotification);
+    }
+    else if (activeFocusMode == 1) // MIX
+    {
+        showInspector = true;
+        setBottomPane (BottomPane::Mixer);
+        syncStatusLabel.setText ("MIX Focus: Console strips, buses, sends & UAD channel strips", juce::dontSendNotification);
+    }
+    else // MASTER
+    {
+        showInspector = true;
+        if (inspectorView != nullptr) inspectorView->setFocusedAuxBus (-1);
+        setBottomPane (BottomPane::AiStudio);
+        syncStatusLabel.setText ("MASTER Focus: Stereo Out LUFS, Ozone 12 & Reference Track A/B", juce::dontSendNotification);
+    }
+    updateToolbarStates();
+    resized();
+}
+
+void MainComponent::loadReferenceTrack()
+{
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Load Reference Track for Master A/B (WAV / MP3 / AIFF)",
+        juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+        "*.wav;*.mp3;*.aif;*.aiff;*.m4a;*.flac");
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr) return;
+            const auto file = fc.getResult();
+            if (! file.existsAsFile()) return;
+
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+            if (reader == nullptr || reader->lengthInSamples < 1024)
+            {
+                safeThis->syncStatusLabel.setText ("Could not decode reference audio file.", juce::dontSendNotification);
+                return;
+            }
+            const int maxSamples = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples,
+                                                                              static_cast<juce::int64> (reader->sampleRate * 360.0)));
+            juce::AudioBuffer<float> buf (juce::jlimit (1, 2, static_cast<int> (reader->numChannels)), maxSamples);
+            reader->read (&buf, 0, maxSamples, 0, true, true);
+            {
+                const juce::SpinLock::ScopedLockType sl (safeThis->refLock);
+                safeThis->refAudioBuffer = std::move (buf);
+                safeThis->refSourceSampleRate = reader->sampleRate;
+                safeThis->refReadPos = 0.0;
+                safeThis->refTrackName = file.getFileNameWithoutExtension();
+            }
+            safeThis->syncStatusLabel.setText ("Loaded Reference Track: " + safeThis->refTrackName + " - click 'Ref A/B' to compare!",
+                                               juce::dontSendNotification);
+            safeThis->updateToolbarStates();
+        });
+}
+
+void MainComponent::toggleReferenceAB()
+{
+    if (refAudioBuffer.getNumSamples() <= 0)
+    {
+        loadReferenceTrack();
+        return;
+    }
+
+    const bool next = ! refAbActive.load();
+    if (auto* mv = edit != nullptr ? edit->getMasterVolumePlugin().get() : nullptr)
+    {
+        if (next)
+        {
+            savedMasterVolBeforeRef = mv->getVolumeDb();
+            mv->setVolumeDb (-96.0f);
+        }
+        else
+        {
+            mv->setVolumeDb (savedMasterVolBeforeRef);
+        }
+    }
+    refAbActive.store (next);
+    syncStatusLabel.setText (next ? ("LISTENING TO REFERENCE: " + refTrackName + " (Master Ozone bypassed)")
+                                  : ("Back to YOUR MIX (" + currentSongName + ")"),
+                             juce::dontSendNotification);
+    updateToolbarStates();
+}
+
+void MainComponent::openCommandPalette()
+{
+    struct CmdItem { juce::String name; juce::String group; std::function<void()> run; };
+    std::vector<CmdItem> cmds = {
+        { "New Audio / Software Track...",          "Track",     [this] { showNewTrackDialog(); } },
+        { "Freeze / Unfreeze Selected Track",       "Track",     [this] { menuItemSelected (kTrackFreezeToggle, 2); } },
+        { "Create Track Stack (Group Bus)",         "Track",     [this] { menuItemSelected (kTrackCreateStack, 2); } },
+        { "Open Channel EQ (Pro-Q / Revamp EQ)",    "Mix",       [this] { openEqWindow (selectedTrackIdx); } },
+        { "Open Detached Mixer Window (Dual Screen)","View",     [this] { openDetachedMixerWindow(); } },
+        { "Focus Mode: WRITE (Clean Arrangement)",  "Workspace", [this] { setFocusMode (0); } },
+        { "Focus Mode: MIX (Console & Buses)",      "Workspace", [this] { setFocusMode (1); } },
+        { "Focus Mode: MASTER (LUFS & Ozone 12)",   "Workspace", [this] { setFocusMode (2); } },
+        { "Load Reference Track for Master A/B...", "Master",    [this] { loadReferenceTrack(); } },
+        { "Toggle Reference Track A/B",             "Master",    [this] { toggleReferenceAB(); } },
+        { "Capture Recent MIDI (Shift+R)",          "MIDI",      [this] { captureRecentMidiNotes(); } },
+        { "Toggle Editor Collapse Mode",            "Editor",    [this] { if (pianoRollView) pianoRollView->setScaleFoldEnabled (! pianoRollView->isScaleFoldEnabled()); } },
+        { "Apply MIDI Chord Strum",                 "Editor",    [this] { if (pianoRollView) pianoRollView->applyStrumSelection (true, 0.045); } },
+        { "Humanize MIDI Velocities",               "Editor",    [this] { if (pianoRollView) pianoRollView->applyHumanizeVelocity(); } },
+        { "Toggle Flex Rhythm & Warp View",         "Audio",     [this] { if (timelineView) timelineView->toggleFlexView(); } },
+        { "Send Song to Prosody Stage (Live App)",  "Stage",     [this] { menuItemSelected (kFileSendToLive, 0); } },
+        { "Save & Sync (.lukedaw Package)",         "File",      [this] { onSaveAndSync(); } },
+        { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
+        { "Audio / MIDI Device Settings...",        "Settings",  [this] { if (pluginHostView) pluginHostView->openAudioSettings(); } },
+        { "Click / Metronome Settings...",          "Transport", [this] { TabLogicClick::openSettingsDialog (*edit, [this] { menuItemsChanged(); }); } },
+        { "MIDI Panic (All Notes Off)",             "MIDI",      [this] { sendMidiPanic(); } },
+    };
+
+    class PalettePanel : public juce::Component, private juce::ListBoxModel
+    {
+    public:
+        std::vector<CmdItem> allCmds;
+        std::vector<int> filtered;
+        juce::TextEditor searchBox;
+        juce::ListBox listBox;
+
+        PalettePanel (std::vector<CmdItem> c) : allCmds (std::move (c))
+        {
+            searchBox.setTextToShowWhenEmpty ("Type a command (e.g. Freeze, Stack, Ozone, Reference, Stage, Mixer)...",
+                                              TabLogicTheme::kMutedCream.withAlpha (0.55f));
+            searchBox.setFont (TabLogicTheme::uiFont (13.0f, false));
+            searchBox.onTextChange = [this] { refilter(); };
+            searchBox.onReturnKey  = [this] { runSelected(); };
+            searchBox.onEscapeKey  = [this] { closeSelf(); };
+            addAndMakeVisible (searchBox);
+
+            listBox.setModel (this);
+            listBox.setRowHeight (30);
+            listBox.setColour (juce::ListBox::backgroundColourId, TabLogicTheme::kPanelDark);
+            addAndMakeVisible (listBox);
+
+            refilter();
+            setSize (520, 360);
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<PalettePanel> (this)]
+            {
+                if (safe != nullptr) safe->searchBox.grabKeyboardFocus();
+            });
+        }
+
+        void refilter()
+        {
+            filtered.clear();
+            const auto q = searchBox.getText().trim().toLowerCase();
+            for (int i = 0; i < static_cast<int> (allCmds.size()); ++i)
+                if (q.isEmpty() || allCmds[static_cast<size_t> (i)].name.toLowerCase().contains (q)
+                    || allCmds[static_cast<size_t> (i)].group.toLowerCase().contains (q))
+                    filtered.push_back (i);
+            listBox.updateContent();
+            if (! filtered.empty()) listBox.selectRow (0);
+        }
+
+        void runSelected()
+        {
+            const int r = listBox.getSelectedRow();
+            if (r >= 0 && r < static_cast<int> (filtered.size()))
+            {
+                auto fn = allCmds[static_cast<size_t> (filtered[static_cast<size_t> (r)])].run;
+                closeSelf();
+                if (fn) fn();
+            }
+        }
+
+        void closeSelf()
+        {
+            if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+            {
+                dw->exitModalState (0);
+                dw->setVisible (false);
+            }
+        }
+
+        int getNumRows() override { return static_cast<int> (filtered.size()); }
+        void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+        {
+            if (row < 0 || row >= static_cast<int> (filtered.size())) return;
+            const auto& item = allCmds[static_cast<size_t> (filtered[static_cast<size_t> (row)])];
+            g.fillAll (selected ? TabLogicTheme::kHeaderBg.brighter (0.14f) : TabLogicTheme::kPanelDark);
+            if (selected)
+            {
+                g.setColour (TabLogicTheme::kAmberTape);
+                g.fillRect (0, 2, 3, h - 4);
+            }
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+            g.setFont (TabLogicTheme::lcdFont (9.5f));
+            g.drawText (item.group.toUpperCase(), w - 84, 0, 74, h, juce::Justification::centredRight);
+            g.setColour (selected ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (12.0f, selected));
+            g.drawText (item.name, 12, 0, w - 100, h, juce::Justification::centredLeft, true);
+        }
+        void listBoxItemClicked (int row, const juce::MouseEvent&) override
+        {
+            listBox.selectRow (row);
+            runSelected();
+        }
+        void resized() override
+        {
+            auto b = getLocalBounds().reduced (10);
+            searchBox.setBounds (b.removeFromTop (34));
+            b.removeFromTop (8);
+            listBox.setBounds (b);
+        }
+    };
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.content.setOwned (new PalettePanel (std::move (cmds)));
+    opts.dialogTitle = "Prosody Studio - Quick Command Palette (Cmd+Shift+P)";
+    opts.dialogBackgroundColour = TabLogicTheme::kForestBg;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+    opts.launchAsync();
 }
 
 void MainComponent::timerCallback()
@@ -1752,6 +2036,22 @@ void MainComponent::updateToolbarStates()
     countInBtn.setToggleState (isCountInEnabled(), juce::dontSendNotification);
     auto* metro = edit != nullptr ? edit->getMasterPluginList().findFirstPluginOfType<TabLogicMetronomePlugin>() : nullptr;
     clickBtn.setToggleState   (metro != nullptr && metro->isClickEnabled(), juce::dontSendNotification);
+
+    auto styleMode = [] (juce::TextButton& b, bool active)
+    {
+        b.setColour (juce::TextButton::buttonColourId, active ? TabLogicTheme::kAmberTape.darker (0.28f) : TabLogicTheme::kPanelDark);
+        b.setColour (juce::TextButton::textColourOffId, active ? TabLogicTheme::kLcdText : TabLogicTheme::kMutedCream);
+    };
+    styleMode (focusWriteBtn,  activeFocusMode == 0);
+    styleMode (focusMixBtn,    activeFocusMode == 1);
+    styleMode (focusMasterBtn, activeFocusMode == 2);
+
+    const bool refOn = refAbActive.load();
+    refAbBtn.setButtonText (refOn ? "REF ON" : "Ref A/B");
+    refAbBtn.setColour (juce::TextButton::buttonColourId,
+                        refOn ? juce::Colour (0xff275d73)
+                              : (refAudioBuffer.getNumSamples() > 0 ? TabLogicTheme::kForestAccent.darker (0.25f) : TabLogicTheme::kPanelDark));
+    refAbBtn.setColour (juce::TextButton::textColourOffId, refOn ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
 }
 
 void MainComponent::onRewindToStart()
@@ -2153,6 +2453,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             inspectorView->refreshFromEdit();
             return true;
         }
+        if (c == 'p' && key.getModifiers().isShiftDown())
+        {
+            openCommandPalette();
+            return true;
+        }
         if (c == 'p' && key.getModifiers().isCtrlDown())
         {
             menuItemSelected (kPlugQuickSearch, 5);
@@ -2518,11 +2823,18 @@ void MainComponent::resized()
         lt.removeFromLeft (3);
     }
 
-    // 2. Right clean utilities (Tuner + Sync)
-    saveSyncBtn.setBounds (header.removeFromRight (compact ? 60 : 68).reduced (0, 3));
+    // 2. Right clean utilities (Focus Modes: Write | Mix | Master + Ref A/B + Tuner + Sync)
+    saveSyncBtn.setBounds (header.removeFromRight (compact ? 54 : 62).reduced (0, 4));
+    header.removeFromRight (6);
+    refAbBtn.setBounds (header.removeFromRight (compact ? 54 : 60).reduced (0, 4));
+    header.removeFromRight (6);
+    const int fmW = compact ? 42 : 48;
+    focusMasterBtn.setBounds (header.removeFromRight (fmW).reduced (0, 4));
+    focusMixBtn.setBounds    (header.removeFromRight (fmW - 6).reduced (0, 4));
+    focusWriteBtn.setBounds  (header.removeFromRight (fmW).reduced (0, 4));
     header.removeFromRight (8);
-    tunerCard.setBounds (header.removeFromRight (compact ? 128 : 154).withHeight (38));
-    header.removeFromRight (12);
+    tunerCard.setBounds (header.removeFromRight (compact ? 112 : 136).withHeight (38));
+    header.removeFromRight (10);
 
     // 3. Center Hardware Transport Tray + 3-Zone Studio LCD (7 buttons: Rew | Play | Rec | Capture | Cycle | 1234 | Click)
     header.removeFromLeft (8);

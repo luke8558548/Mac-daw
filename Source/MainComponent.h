@@ -318,6 +318,10 @@ private:
 
     void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
     void openDetachedMixerWindow();
+    void openCommandPalette();
+    void setFocusMode (int modeIndex); // 0=WRITE, 1=MIX, 2=MASTER
+    void loadReferenceTrack();
+    void toggleReferenceAB();
     void timerCallback() override;
     void routeMidiInputsToSelectedTrack();
     void releaseAllMusicalTypingNotes();
@@ -370,9 +374,23 @@ private:
     juce::Rectangle<int> leftTrayBounds, transportTrayBounds, lcdBounds;
     te::Edit::CountIn preferredCountIn = te::Edit::CountIn::oneBar;
 
-    // Right utilities (clean & breathable!)
+    // Right utilities (Workspace Focus Mode: WRITE | MIX | MASTER + Ref A/B + Tuner + Sync)
+    juce::TextButton focusWriteBtn  { "Write" };
+    juce::TextButton focusMixBtn    { "Mix" };
+    juce::TextButton focusMasterBtn { "Master" };
+    juce::TextButton refAbBtn       { "Ref A/B" };
+    int activeFocusMode = 0; // 0=Write, 1=Mix, 2=Master
     TunerCard tunerCard;
     juce::TextButton saveSyncBtn { "Sync" };
+
+    // Studio One-style Reference Track A/B engine (bypasses Master Ozone chain cleanly!)
+    juce::AudioBuffer<float> refAudioBuffer;
+    double refSourceSampleRate = 44100.0;
+    double refReadPos = 0.0;
+    juce::String refTrackName;
+    juce::SpinLock refLock;
+    std::atomic<bool> refAbActive { false };
+    float savedMasterVolBeforeRef = 0.0f;
 
     // Logic Pro Bottom Dock Tab Strip (Piano Roll | Smart Controls | Mixer | MIDI | AI Studio)
     juce::Rectangle<int> dockHeaderBounds;

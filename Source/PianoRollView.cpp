@@ -151,10 +151,28 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     };
     addAndMakeVisible (ghostBtn);
 
-    // Ableton Live 12–style Scale Fold toggle: hide out-of-scale rows so every key is in-key!
-    foldBtn.setTooltip ("Scale Fold (Ableton-style): Show only notes in the selected scale");
+    // Logic Pro 11.2 Collapse Mode: hides unused empty rows so wide piano voicings fit on one screen!
+    foldBtn.setTooltip ("Collapse Mode (Logic 11.2): Hide unused empty rows to show only played notes");
     foldBtn.onClick = [this] { setScaleFoldEnabled (! scaleFoldEnabled); };
     addAndMakeVisible (foldBtn);
+
+    strumBtn.setTooltip ("MIDI Strum (Ableton 12): Gently roll chords upward with natural spacing");
+    strumBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    strumBtn.onClick = [this]
+    {
+        applyStrumSelection (true, 0.045);
+        if (onStatusMessage) onStatusMessage ("Applied gentle chord strum!");
+    };
+    addAndMakeVisible (strumBtn);
+
+    humanBtn.setTooltip ("MIDI Humanize: Add subtle organic velocity & feel variation");
+    humanBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    humanBtn.onClick = [this]
+    {
+        applyHumanizeVelocity();
+        if (onStatusMessage) onStatusMessage ("Humanized note velocities for natural feel!");
+    };
+    addAndMakeVisible (humanBtn);
 
     // Top-right Horizontal & Vertical Zoom Sliders (Logic Pro style)
     auto styleZoomLabel = [] (juce::Label& l)
@@ -468,6 +486,25 @@ std::vector<int> PianoRollView::getVisiblePitchRows() const
 {
     std::vector<int> rows;
     rows.reserve (static_cast<size_t> (kMaxNote - kMinNote + 1));
+    if (scaleFoldEnabled)
+    {
+        // Logic Pro 11.2 Collapse Mode: show ONLY pitches actually played in this track's MIDI clip!
+        std::set<int> usedNotes;
+        if (auto* t = getSelectedTrack())
+            for (auto* c : t->getClips())
+                if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                    for (auto* n : mc->getSequence().getNotes())
+                        usedNotes.insert (n->getNoteNumber());
+
+        if (! usedNotes.empty())
+        {
+            for (int n = kMaxNote; n >= kMinNote; --n)
+                if (usedNotes.count (n) > 0)
+                    rows.push_back (n);
+            if (! rows.empty())
+                return rows;
+        }
+    }
     const bool foldActive = scaleFoldEnabled && (scaleBox.getSelectedId() > 1);
     for (int n = kMaxNote; n >= kMinNote; --n)
     {
@@ -1806,9 +1843,13 @@ void PianoRollView::resized()
         laneModeBox.setBounds (bar.removeFromLeft (106));
         bar.removeFromLeft (6);
     }
-    ghostBtn.setBounds (bar.removeFromLeft (46));
+    ghostBtn.setBounds (bar.removeFromLeft (44));
     bar.removeFromLeft (4);
-    foldBtn.setBounds  (bar.removeFromLeft (44));
+    foldBtn.setBounds  (bar.removeFromLeft (56));
+    bar.removeFromLeft (4);
+    strumBtn.setBounds (bar.removeFromLeft (44));
+    bar.removeFromLeft (4);
+    humanBtn.setBounds (bar.removeFromLeft (48));
 
     // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
     const int toolW = 84;
