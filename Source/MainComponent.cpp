@@ -289,16 +289,25 @@ MainComponent::MainComponent()
     addAndMakeVisible (tunerCard);
 
     saveSyncBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.22f));
+    saveSyncBtn.setTooltip ("Save session & sync stems/MIDI to your Prosody folder (Cmd+S)");
     saveSyncBtn.onClick = [this] { onSaveAndSync(); };
     addAndMakeVisible (saveSyncBtn);
 
-    // Bottom status bar
-    syncStatusLabel.setText ("iCloud sync: " + syncRootDir.getFullPathName(), juce::dontSendNotification);
+    dockHideBtn.setTooltip ("Close bottom dock pane");
+
+    // Bottom status bar + clickable Quick Command Palette pill
+    syncStatusLabel.setText ("Prosody Studio  |  Sync: " + syncRootDir.getFullPathName(), juce::dontSendNotification);
     syncStatusLabel.setFont (TabLogicTheme::uiFont (10.5f, false));
     syncStatusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
     addAndMakeVisible (syncStatusLabel);
 
-    shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | Cmd+Shift+P: Commands | Cmd+2: Mixer Win | Cmd+K: Keys",
+    cmdPaletteBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    cmdPaletteBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+    cmdPaletteBtn.setTooltip ("Open Quick Command Palette (Cmd+Shift+P): instant search for Freeze, Focus Modes, Stems, Send to Stage & more");
+    cmdPaletteBtn.onClick = [this] { openCommandPalette(); };
+    addAndMakeVisible (cmdPaletteBtn);
+
+    shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | Cmd+2: Mixer Win | Cmd+K: Keys",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
     shortcutHintLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.75f));
@@ -336,6 +345,11 @@ MainComponent::~MainComponent()
 
 void MainComponent::destroyWorkspaceViews()
 {
+    if (boundMasterMeasurer != nullptr)
+    {
+        boundMasterMeasurer->removeClient (masterMeterClient);
+        boundMasterMeasurer = nullptr;
+    }
     detachedMixerWindow.reset();
     inspectorView.reset();
     timelineView.reset();
@@ -355,6 +369,11 @@ void MainComponent::buildWorkspaceViews()
     // (keep built-in Tracktion clickTrackEnabled=false during playback so Count-In works without double-clicks!)
     edit->clickTrackEnabled = false;
     TabLogicClick::getOrCreateMetronome (*edit);
+    if (auto* lm = edit->getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
+    {
+        boundMasterMeasurer = &lm->measurer;
+        boundMasterMeasurer->addClient (masterMeterClient);
+    }
 
     inspectorView     = std::make_unique<InspectorView> (*edit);
     timelineView      = std::make_unique<TimelineView> (*edit);
@@ -632,7 +651,7 @@ void MainComponent::newProject (const juce::String& name)
 void MainComponent::onOpenProject()
 {
     activeFileChooser = std::make_unique<juce::FileChooser> (
-        "Open TabLogicDAW Project (.lukedaw)",
+        "Open Prosody Studio Project (.lukedaw)",
         syncRootDir,
         "*.lukedaw");
 
@@ -1634,8 +1653,16 @@ void MainComponent::timerCallback()
     while (! recentLiveNotes.empty() && (nowSec - recentLiveNotes.front().timeSec) > 60.0)
         recentLiveNotes.erase (recentLiveNotes.begin());
 
+    if (boundMasterMeasurer != nullptr)
+    {
+        const float rawL = masterMeterClient.getAndClearAudioLevel (0).dB;
+        const float rawR = masterMeterClient.getAndClearAudioLevel (1).dB;
+        masterMeterDbL = juce::jlimit (-60.0f, 6.0f, juce::jmax (rawL, masterMeterDbL - 2.6f));
+        masterMeterDbR = juce::jlimit (-60.0f, 6.0f, juce::jmax (rawR, masterMeterDbR - 2.6f));
+    }
+
     if (! lcdBounds.isEmpty())
-        repaint (lcdBounds);
+        repaint (lcdBounds.withRight (juce::jmin (getWidth(), lcdBounds.getRight() + 80)));
     updateToolbarStates();
 }
 
@@ -1859,7 +1886,7 @@ void MainComponent::showNewTrackDialog()
 
     juce::DialogWindow::LaunchOptions opts;
     opts.content.setOwned (sheet);
-    opts.dialogTitle = "New Tracks - TabLogicDAW";
+    opts.dialogTitle = "New Tracks - Prosody Studio";
     opts.dialogBackgroundColour = TabLogicTheme::kPanelBg;
     opts.escapeKeyTriggersCloseButton = true;
     opts.useNativeTitleBar = true;
@@ -2736,6 +2763,7 @@ void MainComponent::paint (juce::Graphics& g)
     };
     drawTray (leftTrayBounds);
     drawTray (transportTrayBounds);
+    drawTray (focusTrayBounds);
 
     // 3-Zone Studio Hardware LCD Module (Warm Option 1 Amber-Bronze Vacuum-Fluorescent Bezel!)
     if (! lcdBounds.isEmpty())
@@ -2841,6 +2869,43 @@ void MainComponent::paint (juce::Graphics& g)
             g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
             g.setFont (TabLogicTheme::lcdFont (7.0f));
             g.drawText ("CPU", cpuBox.withTrimmedTop (22.0f).toNearestInt(), juce::Justification::centred);
+
+            // Live Stereo Master Output Mini-Meter (L / R) right next to CPU when width permits!
+            const int outX = cpuX + 34;
+            if (cpuLimit - outX >= 28)
+            {
+                const float normL = juce::jlimit (0.0f, 1.0f, (masterMeterDbL + 48.0f) / 51.0f);
+                const float normR = juce::jlimit (0.0f, 1.0f, (masterMeterDbR + 48.0f) / 51.0f);
+                juce::Rectangle<float> outBox (static_cast<float> (outX), static_cast<float> (lcdBounds.getY() + 3),
+                                               24.0f, static_cast<float> (lcdBounds.getHeight() - 6));
+                g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
+                g.fillRoundedRectangle (outBox, 4.0f);
+                g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+                g.drawRoundedRectangle (outBox, 4.0f, 0.8f);
+
+                auto drawBar = [&] (float bx, float norm)
+                {
+                    const float barH = 19.0f;
+                    const float barY = outBox.getY() + 3.0f;
+                    g.setColour (juce::Colour (0xff0a0e0c));
+                    g.fillRoundedRectangle (bx, barY, 5.5f, barH, 1.2f);
+                    const float fillH = barH * norm;
+                    if (fillH > 1.0f)
+                    {
+                        const juce::Colour mc = (norm > 0.92f) ? TabLogicTheme::kRecordRed
+                                              : (norm > 0.75f) ? TabLogicTheme::kAmberTape
+                                                               : juce::Colour (0xff5cd68d);
+                        g.setColour (mc);
+                        g.fillRoundedRectangle (bx, barY + barH - fillH, 5.5f, fillH, 1.2f);
+                    }
+                };
+                drawBar (outBox.getX() + 5.0f,  normL);
+                drawBar (outBox.getX() + 13.5f, normR);
+
+                g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
+                g.setFont (TabLogicTheme::lcdFont (7.0f));
+                g.drawText ("OUT", outBox.withTrimmedTop (22.0f).toNearestInt(), juce::Justification::centred);
+            }
         }
     }
 
@@ -2908,9 +2973,12 @@ void MainComponent::resized()
     refAbBtn.setBounds (header.removeFromRight (compact ? 54 : 60).reduced (0, 4));
     header.removeFromRight (6);
     const int fmW = compact ? 42 : 48;
-    focusMasterBtn.setBounds (header.removeFromRight (fmW).reduced (0, 4));
-    focusMixBtn.setBounds    (header.removeFromRight (fmW - 6).reduced (0, 4));
-    focusWriteBtn.setBounds  (header.removeFromRight (fmW).reduced (0, 4));
+    const int fmTotalW = fmW * 3 - 6 + 6;
+    focusTrayBounds = header.removeFromRight (fmTotalW).reduced (0, 2);
+    auto ft = focusTrayBounds.reduced (3, 2);
+    focusMasterBtn.setBounds (ft.removeFromRight (fmW));
+    focusMixBtn.setBounds    (ft.removeFromRight (fmW - 6));
+    focusWriteBtn.setBounds  (ft);
     header.removeFromRight (8);
     tunerCard.setBounds (header.removeFromRight (compact ? 112 : 136).withHeight (38));
     header.removeFromRight (10);
@@ -2930,9 +2998,12 @@ void MainComponent::resized()
 
     lcdBounds = header.withSizeKeepingCentre (juce::jlimit (220, 340, header.getWidth()), 40);
 
-    // 4. Bottom status bar
+    // 4. Bottom status bar with clickable Quick Command Palette pill
     auto footer = area.removeFromBottom (24).reduced (12, 2);
-    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (580, footer.getWidth() / 2)));
+    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (470, footer.getWidth() * 44 / 100)));
+    footer.removeFromRight (8);
+    cmdPaletteBtn.setBounds (footer.removeFromRight (168).reduced (0, 1));
+    footer.removeFromRight (8);
     syncStatusLabel.setBounds (footer);
 
     // 5. Main Split Workspace

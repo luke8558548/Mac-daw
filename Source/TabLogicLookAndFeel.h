@@ -88,6 +88,15 @@ namespace TabLogicTheme
                               bounds.getX() + radius, bounds.getRight() - radius);
     }
 
+    /** Fills a studio hardware module card with subtle anodized slate depth gradient. */
+    inline void fillConsoleCard (juce::Graphics& g, juce::Rectangle<float> bounds, float radius = 8.0f)
+    {
+        juce::ColourGradient bg (kPanelBg.brighter (0.045f), bounds.getX(), bounds.getY(),
+                                 kPanelDark.darker (0.06f), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (bg);
+        g.fillRoundedRectangle (bounds, radius);
+    }
+
     template <typename TrackType>
     inline juce::Colour colourForTrack (const TrackType& track, int fallbackIndex)
     {
@@ -137,6 +146,176 @@ public:
         setColour (juce::TextEditor::outlineColourId, TabLogicTheme::kWalnutEdge);
         setColour (juce::ListBox::backgroundColourId, TabLogicTheme::kPanelDark);
         setColour (juce::ListBox::outlineColourId, TabLogicTheme::kWalnutEdge);
+        setColour (juce::ComboBox::backgroundColourId, TabLogicTheme::kPanelDark);
+        setColour (juce::ComboBox::textColourId, TabLogicTheme::kCreamText);
+        setColour (juce::ComboBox::outlineColourId, TabLogicTheme::kWalnutRail);
+        setColour (juce::ComboBox::arrowColourId, TabLogicTheme::kAmberTape);
+        setColour (juce::PopupMenu::backgroundColourId, TabLogicTheme::kPanelBg);
+        setColour (juce::PopupMenu::textColourId, TabLogicTheme::kCreamText);
+        setColour (juce::PopupMenu::headerTextColourId, TabLogicTheme::kAmberTape);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, TabLogicTheme::kMenuActive);
+        setColour (juce::PopupMenu::highlightedTextColourId, TabLogicTheme::kLcdText);
+        setColour (juce::TooltipWindow::backgroundColourId, TabLogicTheme::kPanelDark);
+        setColour (juce::TooltipWindow::textColourId, TabLogicTheme::kCreamText);
+        setColour (juce::TooltipWindow::outlineColourId, TabLogicTheme::kWalnutRail);
+    }
+
+    void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
+                       int /*buttonX*/, int /*buttonY*/, int /*buttonW*/, int /*buttonH*/,
+                       juce::ComboBox& box) override
+    {
+        auto b = juce::Rectangle<float> (0.5f, 0.5f, static_cast<float> (width) - 1.0f, static_cast<float> (height) - 1.0f);
+        auto base = box.findColour (juce::ComboBox::backgroundColourId);
+        if (isButtonDown) base = base.brighter (0.12f);
+        else if (box.isMouseOver()) base = base.brighter (0.06f);
+
+        juce::ColourGradient grad (base.brighter (0.07f), b.getX(), b.getY(),
+                                   base.darker (0.12f),   b.getX(), b.getBottom(), false);
+        g.setGradientFill (grad);
+        g.fillRoundedRectangle (b, 4.5f);
+
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 3.0f, b.getRight() - 3.0f);
+
+        g.setColour (box.isMouseOver() ? TabLogicTheme::kAmberTape.withAlpha (0.78f)
+                                       : TabLogicTheme::kWalnutRail.withAlpha (0.85f));
+        g.drawRoundedRectangle (b, 4.5f, 0.95f);
+
+        // Crisp vintage amber chevron arrow
+        const float ax = static_cast<float> (width) - 12.0f;
+        const float ay = static_cast<float> (height) * 0.5f - 1.5f;
+        juce::Path chev;
+        chev.startNewSubPath (ax - 3.5f, ay);
+        chev.lineTo (ax, ay + 3.8f);
+        chev.lineTo (ax + 3.5f, ay);
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (box.isEnabled() ? 0.92f : 0.35f));
+        g.strokePath (chev, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    juce::Font getComboBoxFont (juce::ComboBox& box) override
+    {
+        return TabLogicTheme::uiFont (juce::jlimit (9.5f, 11.8f, static_cast<float> (box.getHeight()) * 0.46f), true);
+    }
+
+    void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override
+    {
+        auto b = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height));
+        juce::ColourGradient bg (TabLogicTheme::kHeaderBg.brighter (0.04f), 0.0f, 0.0f,
+                                 TabLogicTheme::kForestBg.darker (0.05f), 0.0f, b.getBottom(), false);
+        g.setGradientFill (bg);
+        g.fillRoundedRectangle (b, 6.0f);
+        g.setColour (TabLogicTheme::kWalnutRail);
+        g.drawRoundedRectangle (b.reduced (0.6f), 6.0f, 1.2f);
+        TabLogicTheme::drawTapeThread (g, 4.0f, 1.0f, b.getWidth() - 8.0f);
+    }
+
+    void drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& sectionName) override
+    {
+        g.setFont (TabLogicTheme::uiFont (9.4f, true));
+        g.setColour (TabLogicTheme::kAmberTape);
+        g.drawFittedText (sectionName.toUpperCase(), area.reduced (10, 2), juce::Justification::centredLeft, 1);
+        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.55f));
+        g.drawHorizontalLine (area.getBottom() - 1, static_cast<float> (area.getX() + 8), static_cast<float> (area.getRight() - 8));
+    }
+
+    void drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area,
+                            const bool isSeparator, const bool isActive, const bool isHighlighted,
+                            const bool isTicked, const bool hasSubMenu, const juce::String& text,
+                            const juce::String& shortcutKeyText, const juce::Drawable* icon,
+                            const juce::Colour* textColourToUse) override
+    {
+        if (isSeparator)
+        {
+            auto r = area.reduced (10, 0).withSizeKeepingCentre (area.getWidth() - 20, 1);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+            g.fillRect (r);
+            return;
+        }
+
+        auto r = area.reduced (4, 1);
+        if (isHighlighted && isActive)
+        {
+            g.setColour (TabLogicTheme::kMenuActive.brighter (0.10f));
+            g.fillRoundedRectangle (r.toFloat(), 4.5f);
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.fillRoundedRectangle (static_cast<float> (r.getX() + 1), static_cast<float> (r.getY() + 3),
+                                    2.5f, static_cast<float> (r.getHeight() - 6), 1.2f);
+        }
+
+        auto content = r.reduced (8, 0);
+        if (icon != nullptr)
+        {
+            icon->drawWithin (g, content.removeFromLeft (18).toFloat().reduced (2.0f), juce::RectanglePlacement::centred, 1.0f);
+            content.removeFromLeft (4);
+        }
+        else if (isTicked)
+        {
+            auto dotR = content.removeFromLeft (14);
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.fillEllipse (dotR.toFloat().getCentreX() - 3.2f, dotR.toFloat().getCentreY() - 3.2f, 6.4f, 6.4f);
+        }
+        else
+        {
+            content.removeFromLeft (14);
+        }
+
+        if (hasSubMenu)
+        {
+            auto arrowR = content.removeFromRight (14).toFloat();
+            juce::Path p;
+            p.startNewSubPath (arrowR.getCentreX() - 2.0f, arrowR.getCentreY() - 3.5f);
+            p.lineTo (arrowR.getCentreX() + 2.5f, arrowR.getCentreY());
+            p.lineTo (arrowR.getCentreX() - 2.0f, arrowR.getCentreY() + 3.5f);
+            g.setColour (isHighlighted ? TabLogicTheme::kLcdText : TabLogicTheme::kAmberTape.withAlpha (0.78f));
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        if (shortcutKeyText.isNotEmpty())
+        {
+            g.setFont (TabLogicTheme::lcdFont (9.4f));
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.80f));
+            g.drawText (shortcutKeyText, content.removeFromRight (68), juce::Justification::centredRight, true);
+        }
+
+        g.setFont (TabLogicTheme::uiFont (11.2f, isTicked || isHighlighted));
+        const auto txtCol = textColourToUse != nullptr ? *textColourToUse
+                          : (! isActive ? TabLogicTheme::kMutedCream.withAlpha (0.40f)
+                          : (isHighlighted ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText));
+        g.setColour (txtCol);
+        g.drawFittedText (text, content, juce::Justification::centredLeft, 1);
+    }
+
+    juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea) override
+    {
+        juce::TextLayout tl;
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::centredLeft);
+        s.append (tipText, TabLogicTheme::uiFont (11.0f, false), TabLogicTheme::kCreamText);
+        tl.createLayout (s, 310.0f);
+        const int w = static_cast<int> (std::ceil (tl.getWidth())) + 20;
+        const int h = static_cast<int> (std::ceil (tl.getHeight())) + 14;
+        return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 14,
+                                     screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 10) : screenPos.y + 18,
+                                     w, h).constrainedWithin (parentArea);
+    }
+
+    void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override
+    {
+        auto b = juce::Rectangle<float> (0.5f, 0.5f, static_cast<float> (width) - 1.0f, static_cast<float> (height) - 1.0f);
+        juce::ColourGradient bg (TabLogicTheme::kHeaderBg.brighter (0.08f), 0.0f, 0.0f,
+                                 TabLogicTheme::kForestBg.darker (0.10f), 0.0f, b.getBottom(), false);
+        g.setGradientFill (bg);
+        g.fillRoundedRectangle (b, 5.5f);
+        g.setColour (TabLogicTheme::kWalnutRail);
+        g.drawRoundedRectangle (b, 5.5f, 1.1f);
+        TabLogicTheme::drawTapeThread (g, 4.0f, 1.2f, b.getWidth() - 8.0f);
+
+        juce::TextLayout tl;
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::centredLeft);
+        s.append (text, TabLogicTheme::uiFont (11.0f, false), TabLogicTheme::kCreamText);
+        tl.createLayout (s, static_cast<float> (width - 18));
+        tl.draw (g, juce::Rectangle<float> (9.0f, 6.0f, static_cast<float> (width - 18), static_cast<float> (height - 10)));
     }
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -337,6 +516,60 @@ public:
             // Crisp glowing amber/cream center hairline
             g.setColour (TabLogicTheme::kCreamText);
             g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.8f, cap.getWidth() - 6.0f, 1.6f);
+            return;
+        }
+
+        if (style == juce::Slider::LinearHorizontal)
+        {
+            const bool isDbSlider = (slider.getMinimum() <= -55.0 && slider.getMaximum() >= 5.0);
+            const float capW = 14.0f;
+            const float capH = juce::jlimit (12.0f, 18.0f, static_cast<float> (height) - 3.0f);
+            const float leftX  = static_cast<float> (x) + capW * 0.5f + 2.0f;
+            const float rightX = static_cast<float> (x + width) - capW * 0.5f - 2.0f;
+            const float trackW = juce::jmax (10.0f, rightX - leftX);
+            const float cy     = static_cast<float> (y) + static_cast<float> (height) * 0.5f;
+            const float grooveH = 5.0f;
+
+            // Recessed charcoal slot track
+            g.setColour (juce::Colour (0xff0a0d0b));
+            g.fillRoundedRectangle (leftX, cy - grooveH * 0.5f, trackW, grooveH, 2.5f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.55f));
+            g.drawRoundedRectangle (leftX, cy - grooveH * 0.5f, trackW, grooveH, 2.5f, 0.75f);
+
+            const float prop = static_cast<float> (slider.valueToProportionOfLength (slider.getValue()));
+            const float thumbX = leftX + juce::jlimit (0.0f, 1.0f, prop) * trackW;
+
+            // Warm glowing fill bar from left to thumb
+            if (thumbX > leftX + 1.0f)
+            {
+                juce::ColourGradient fg (TabLogicTheme::kForestAccent.withAlpha (0.75f), leftX, cy,
+                                         TabLogicTheme::kAmberTape.withAlpha (0.95f),    thumbX, cy, false);
+                g.setGradientFill (fg);
+                g.fillRoundedRectangle (leftX + 0.6f, cy - grooveH * 0.5f + 0.7f,
+                                        (thumbX - leftX) - 0.6f, grooveH - 1.4f, 1.8f);
+            }
+
+            // Crisp 0 dB unity gold tick mark when dB fader
+            if (isDbSlider)
+            {
+                const float uProp = static_cast<float> (slider.valueToProportionOfLength (0.0));
+                const float ux = leftX + uProp * trackW;
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+                g.drawVerticalLine (juce::roundToInt (ux), cy - capH * 0.5f, cy + capH * 0.5f);
+            }
+
+            // Machined metallic horizontal fader cap
+            juce::Rectangle<float> cap (thumbX - capW * 0.5f, cy - capH * 0.5f, capW, capH);
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.fillRoundedRectangle (cap.translated (0.0f, 1.8f), 3.0f);
+            juce::ColourGradient cg (TabLogicTheme::kHeaderBg.brighter (0.34f), cap.getX(), cap.getY(),
+                                     TabLogicTheme::kPanelDark.darker (0.14f), cap.getX(), cap.getBottom(), false);
+            g.setGradientFill (cg);
+            g.fillRoundedRectangle (cap, 3.0f);
+            g.setColour (slider.isMouseOverOrDragging() ? TabLogicTheme::kLcdText : TabLogicTheme::kAmberEdge.withAlpha (0.78f));
+            g.drawRoundedRectangle (cap, 3.0f, 0.95f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.fillRect (cap.getCentreX() - 0.8f, cap.getY() + 3.0f, 1.6f, cap.getHeight() - 6.0f);
             return;
         }
 

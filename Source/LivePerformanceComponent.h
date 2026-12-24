@@ -989,15 +989,28 @@ public:
         droneMoreBtn.setTooltip ("Deeper Dive: All PADS-Free-Samples, WorshipKeys 12-Key, Built-In Synths, Fade Time & Custom Folder");
         droneMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         droneMoreBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        droneMoreBtn.setTooltip ("Deeper Dive: All 13 PADS-Free-Samples, Fade-In/Out, Fade Curve, Dual-Pad Layer B Blend & Auto-Key");
         droneMoreBtn.onClick = [this] { openDroneDeeperDiveMenu(); };
         addAndMakeVisible (droneMoreBtn);
 
+        droneToggleBtn.setTooltip ("Smoothly fade the Tonic Drone ON or OFF using your configured Fade-In / Fade-Out times");
+        hwViewBtn.setTooltip ("Open Interactive Hardware Controller Replica Window (Launch Control XL 3, Roland JUNO-DS88, Nektar)");
+        ctrlInfoBtn.setTooltip ("Ableton-Style MIDI Map Mode (Cmd+M): Click any control on stage then twist a hardware knob/fader to map");
+        tapTempoBtn.setTooltip ("Tap Tempo: click repeatedly in time to set song BPM");
+        panicBtn.setTooltip ("All Notes Off + Stop Drone immediately");
+
         resolveThreeQuickDroneSlots();
         static const char* kQuickNames[3] = { "Warm", "Ambient", "Shimmer" };
+        static const char* kQuickTips[3]  = {
+            "Warm Drone Pad (MT Pads 1 from PADS-Free-Samples)",
+            "Ambient Drone Pad (MT Pads 7 Ambient from PADS-Free-Samples)",
+            "Shimmer Drone Pad (MT Pads 10 Shimmer from PADS-Free-Samples)"
+        };
         for (int qi = 0; qi < 3; ++qi)
         {
             auto& qb = droneQuickBtns[static_cast<size_t> (qi)];
             qb.setButtonText (kQuickNames[qi]);
+            qb.setTooltip (kQuickTips[qi]);
             qb.onClick = [this, qi]
             {
                 const int optIdx = droneQuickOptionIdx[static_cast<size_t> (qi)];
@@ -1234,7 +1247,7 @@ public:
         auto leftSide = ws.removeFromLeft (222);
         ws.removeFromLeft (10);
 
-        droneBounds = leftSide.removeFromBottom (198);
+        droneBounds = leftSide.removeFromBottom (212);
         leftSide.removeFromBottom (8);
         setlistBounds = leftSide;
         patchesBounds = {};
@@ -1274,7 +1287,7 @@ public:
             droneToggleBtn.setBounds (dTop.removeFromRight (44));
             dTop.removeFromRight (4);
             droneMoreBtn.setBounds (dTop.removeFromRight (28));
-            dr.removeFromTop (5);
+            dr.removeFromTop (15); // clean breathing room for active Pad / Fade-In / Fade-Out subtitle!
 
             // Clean 3 Quick Drone Options (Warm | Ambient | Shimmer)
             auto quickRow = dr.removeFromTop (21);
@@ -2840,7 +2853,7 @@ private:
 
         LiveTabletRemoteServer::StateSnapshot snap;
         snap.songTitle = (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
-                             ? setlist[static_cast<size_t> (currentSongIdx)].title : "TabLogic Live";
+                             ? setlist[static_cast<size_t> (currentSongIdx)].title : "Prosody Stage";
         snap.songKey   = currentSongKey;
         snap.bpm       = getCurrentBpm();
         snap.playing   = (edit != nullptr && edit->getTransport().isPlaying());
@@ -3990,15 +4003,14 @@ private:
     {
         // ONE Unified MainStage Song + Patch Setlist Tree (zero doubling up!)
         auto sb = setlistBounds.toFloat();
-        g.setColour (TabLogicTheme::kPanelBg);
-        g.fillRoundedRectangle (sb, 8.0f);
+        TabLogicTheme::fillConsoleCard (g, sb, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (9.8f, true));
         g.drawText ("SETLIST  (SONGS & PATCHES)", setlistBounds.getX() + 10, setlistBounds.getY() + 6, 196, 14, juce::Justification::centredLeft);
 
         setlistTreeRows.clear();
         int y = setlistBounds.getY() + 26;
-        const int maxY = setlistBounds.getBottom() - 56;
+        const int maxY = setlistBounds.getBottom() - (showPerformMode ? 12 : 56);
         for (int si = 0; si < static_cast<int> (setlist.size()); ++si)
         {
             if (y + 28 > maxY) break;
@@ -4050,21 +4062,28 @@ private:
         }
         TabLogicTheme::drawConsoleCardFrame (g, sb, 8.0f);
 
-        // Tonic Drone Pad
+        // Tonic Drone Pad with live Fade-In/Out & Dual-Layer Blend status readout
         auto db = droneBounds.toFloat();
-        g.setColour (TabLogicTheme::kPanelBg);
-        g.fillRoundedRectangle (db, 8.0f);
+        TabLogicTheme::fillConsoleCard (g, db, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (9.6f, true));
         g.drawText ("TONIC DRONE", droneBounds.getX() + 10, droneBounds.getY() + 9, 108, 14, juce::Justification::centredLeft);
+
+        juce::String dSub = "IN " + juce::String (droneEngine.getFadeInSeconds(), 1)
+                          + "s  |  OUT " + juce::String (droneEngine.getFadeOutSeconds(), 1) + "s";
+        if (droneEngine.getLayerBOptionIndex() >= 0)
+            dSub += "  |  +B " + juce::String (juce::roundToInt (droneEngine.getLayerBBlend() * 100.0f)) + "%";
+        g.setColour (droneEngine.isEnabled() ? juce::Colour (0xff5cd4f2) : TabLogicTheme::kMutedCream.withAlpha (0.72f));
+        g.setFont (TabLogicTheme::lcdFont (7.6f));
+        g.drawText (dSub, droneBounds.getX() + 10, droneBounds.getY() + 27, droneBounds.getWidth() - 20, 12, juce::Justification::centredLeft, true);
+
         TabLogicTheme::drawConsoleCardFrame (g, db, 8.0f);
     }
 
     void paintTracksStripPanel (juce::Graphics& g)
     {
         auto b = tracksPanelBounds.toFloat();
-        g.setColour (TabLogicTheme::kPanelBg);
-        g.fillRoundedRectangle (b, 8.0f);
+        TabLogicTheme::fillConsoleCard (g, b, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (9.4f, true));
         g.drawText ("LIVE SECTION PADS & BACKING TRACK STEMS",
@@ -4109,8 +4128,7 @@ private:
     void paintAbletonStackPanel (juce::Graphics& g)
     {
         auto b = abletonStackBounds.toFloat();
-        g.setColour (TabLogicTheme::kPanelBg);
-        g.fillRoundedRectangle (b, 8.0f);
+        TabLogicTheme::fillConsoleCard (g, b, 8.0f);
 
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (10.2f, true));
@@ -4138,23 +4156,46 @@ private:
             g.drawRoundedRectangle (macroRowBounds.toFloat(), 5.5f, 0.9f);
         }
 
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
         for (int i = 0; i < 4; ++i)
         {
             const auto& L = keysLayers[static_cast<size_t> (i)];
             auto rb = L.rowBounds.toFloat();
             const bool on = L.enableBtn.getToggleState();
 
-            g.setColour (on ? TabLogicTheme::kHeaderBg : TabLogicTheme::kPanelDark);
+            juce::ColourGradient rowGrad ((on ? TabLogicTheme::kHeaderBg : TabLogicTheme::kPanelDark).brighter (0.04f), rb.getX(), rb.getY(),
+                                          (on ? TabLogicTheme::kPanelBg : TabLogicTheme::kForestBg).darker (0.04f),   rb.getX(), rb.getBottom(), false);
+            g.setGradientFill (rowGrad);
             g.fillRoundedRectangle (rb, 5.5f);
             g.setColour (on ? L.accent : L.accent.withAlpha (0.30f));
             g.fillRoundedRectangle (rb.withWidth (4.0f), 2.0f);
             g.setColour (on ? L.accent.withAlpha (0.62f) : TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
             g.drawRoundedRectangle (rb.reduced (0.5f), 5.5f, 1.0f);
 
+            // Bitwig-style Animated Modulation Ring glow on Layer Row when driven by MIDI/Pedal!
+            if (L.lastModMs > 0.0 && (nowMs - L.lastModMs) < 900.0)
+            {
+                const float ma = static_cast<float> (1.0 - (nowMs - L.lastModMs) / 900.0);
+                g.setColour (L.accent.brighter (0.38f).withAlpha (ma * 0.85f));
+                g.drawRoundedRectangle (rb.expanded (0.5f), 6.0f, 2.0f);
+            }
+
             g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.55f));
             g.setFont (TabLogicTheme::uiFont (10.0f, true));
             g.drawText (L.title, L.rowBounds.getX() + 74, L.rowBounds.getY(), 84, L.rowBounds.getHeight(),
                         juce::Justification::centredLeft, true);
+
+            // Live crisp dB badge tucked quietly above-right of the slider thumb when hovered or active
+            if (L.volSlider.getWidth() >= 60)
+            {
+                const double dbVal = L.volSlider.getValue();
+                const juce::String dbTxt = (dbVal <= -59.5) ? "-inf"
+                                           : ((dbVal > 0.05 ? "+" : "") + juce::String (dbVal, 1) + "dB");
+                g.setColour (on ? TabLogicTheme::kAmberCenter.withAlpha (0.78f) : TabLogicTheme::kMutedCream.withAlpha (0.35f));
+                g.setFont (TabLogicTheme::lcdFont (7.6f));
+                g.drawText (dbTxt, L.volSlider.getX(), L.rowBounds.getY() + 1, L.volSlider.getWidth(), 10,
+                            juce::Justification::centredRight, false);
+            }
 
             // Instrument Plugin Thumbnail / Picture Badge on the right of each channel!
             if (! L.iconBounds.isEmpty())
@@ -4222,10 +4263,11 @@ private:
     void paintNordFxRackPanel (juce::Graphics& g)
     {
         auto b = nordFxBounds.toFloat();
-        g.setColour (TabLogicTheme::kPanelBg);
-        g.fillRoundedRectangle (b, 8.0f);
-        g.setColour (juce::Colour (0xffb83c32).withAlpha (0.90f));
-        g.fillRoundedRectangle (b.withHeight (4.5f), 2.5f);
+        TabLogicTheme::fillConsoleCard (g, b, 8.0f);
+        juce::ColourGradient redTrim (juce::Colour (0xffd64a3e), b.getX(), b.getY(),
+                                      juce::Colour (0xff962b22), b.getX(), b.getY() + 5.0f, false);
+        g.setGradientFill (redTrim);
+        g.fillRoundedRectangle (b.withHeight (5.0f), 2.5f);
 
         g.setColour (TabLogicTheme::kCreamText);
         g.setFont (TabLogicTheme::uiFont (10.2f, true));
@@ -4240,7 +4282,9 @@ private:
             auto mr = nordModRects[static_cast<size_t> (i)].toFloat();
             const bool on = fxOnBtns[static_cast<size_t> (i)].getToggleState();
             const auto ac = juce::Colour (kModCols[i]);
-            g.setColour (on ? TabLogicTheme::kHeaderBg.darker (0.06f) : TabLogicTheme::kPanelDark);
+            juce::ColourGradient modGrad ((on ? TabLogicTheme::kHeaderBg : TabLogicTheme::kPanelDark).brighter (0.04f), mr.getX(), mr.getY(),
+                                          (on ? TabLogicTheme::kPanelDark : TabLogicTheme::kForestBg).darker (0.06f),  mr.getX(), mr.getBottom(), false);
+            g.setGradientFill (modGrad);
             g.fillRoundedRectangle (mr, 6.0f);
 
             g.setColour (on ? ac : ac.withAlpha (0.25f));
@@ -4386,6 +4430,7 @@ private:
     }
 
     TabLogicLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltipWindow { this, 480 };
     te::Engine engine { "TabLogicLive", std::make_unique<TabLogicUIBehaviour>(), nullptr };
     std::unique_ptr<te::Edit> edit;
     LiveAmbientDroneEngine droneEngine;

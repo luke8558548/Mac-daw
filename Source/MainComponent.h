@@ -401,7 +401,14 @@ private:
 
     // Status bar
     juce::Label syncStatusLabel;
+    juce::TextButton cmdPaletteBtn { "Cmd+Shift+P  Quick Actions" };
     juce::Label shortcutHintLabel;
+    juce::Rectangle<int> focusTrayBounds;
+    te::LevelMeasurer* boundMasterMeasurer = nullptr;
+    te::LevelMeasurer::Client masterMeterClient;
+    float masterMeterDbL = -60.0f;
+    float masterMeterDbR = -60.0f;
+    juce::TooltipWindow tooltipWindow { this, 480 };
 
     // Workspace panes
     std::unique_ptr<InspectorView>     inspectorView;
