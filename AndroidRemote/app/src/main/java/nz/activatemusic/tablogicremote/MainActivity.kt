@@ -90,6 +90,115 @@ private val DroneKeys   = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab"
 
 data class ChartFileItem(val name: String, val uri: Uri)
 
+data class RemoteLayoutConfig(
+    val scenarioId: String = "keys_live",
+    val scenarioName: String = "KEYS LIVE",
+    val showScenes: Boolean = true,
+    val showSongsPatches: Boolean = true,
+    val showLayers: Boolean = true,
+    val showSimpleFx: Boolean = true,
+    val showFullFx: Boolean = false,
+    val showDrone: Boolean = false,
+    val showMacros: Boolean = false,
+    val showTracks: Boolean = false,
+    val showChartsSplit: Boolean = false,
+    val bigStageMode: Boolean = true
+)
+
+private val BuiltInScenarios = listOf(
+    RemoteLayoutConfig(
+        scenarioId = "keys_live",
+        scenarioName = "KEYS LIVE",
+        showScenes = true,
+        showSongsPatches = true,
+        showLayers = true,
+        showSimpleFx = true,
+        showFullFx = false,
+        showDrone = false,
+        showMacros = false,
+        showTracks = false,
+        showChartsSplit = false,
+        bigStageMode = true
+    ),
+    RemoteLayoutConfig(
+        scenarioId = "worship_drone",
+        scenarioName = "WORSHIP + DRONE",
+        showScenes = true,
+        showSongsPatches = true,
+        showLayers = true,
+        showSimpleFx = true,
+        showFullFx = false,
+        showDrone = true,
+        showMacros = false,
+        showTracks = false,
+        showChartsSplit = false,
+        bigStageMode = true
+    ),
+    RemoteLayoutConfig(
+        scenarioId = "charts_keys",
+        scenarioName = "CHARTS + KEYS",
+        showScenes = true,
+        showSongsPatches = true,
+        showLayers = true,
+        showSimpleFx = true,
+        showFullFx = false,
+        showDrone = false,
+        showMacros = false,
+        showTracks = false,
+        showChartsSplit = true,
+        bigStageMode = false
+    ),
+    RemoteLayoutConfig(
+        scenarioId = "full_tracks",
+        scenarioName = "FULL RIG + TRACKS",
+        showScenes = true,
+        showSongsPatches = true,
+        showLayers = true,
+        showSimpleFx = false,
+        showFullFx = true,
+        showDrone = true,
+        showMacros = true,
+        showTracks = true,
+        showChartsSplit = false,
+        bigStageMode = false
+    )
+)
+
+private fun saveLayoutConfig(prefs: android.content.SharedPreferences, prefix: String, cfg: RemoteLayoutConfig) {
+    prefs.edit()
+        .putString("${prefix}_id", cfg.scenarioId)
+        .putString("${prefix}_name", cfg.scenarioName)
+        .putBoolean("${prefix}_scenes", cfg.showScenes)
+        .putBoolean("${prefix}_songs", cfg.showSongsPatches)
+        .putBoolean("${prefix}_layers", cfg.showLayers)
+        .putBoolean("${prefix}_simpleFx", cfg.showSimpleFx)
+        .putBoolean("${prefix}_fullFx", cfg.showFullFx)
+        .putBoolean("${prefix}_drone", cfg.showDrone)
+        .putBoolean("${prefix}_macros", cfg.showMacros)
+        .putBoolean("${prefix}_tracks", cfg.showTracks)
+        .putBoolean("${prefix}_charts", cfg.showChartsSplit)
+        .putBoolean("${prefix}_big", cfg.bigStageMode)
+        .apply()
+}
+
+private fun loadLayoutConfig(prefs: android.content.SharedPreferences, prefix: String, fallback: RemoteLayoutConfig = BuiltInScenarios.first()): RemoteLayoutConfig {
+    if (!prefs.contains("${prefix}_id")) return fallback
+    return RemoteLayoutConfig(
+        scenarioId = prefs.getString("${prefix}_id", fallback.scenarioId) ?: fallback.scenarioId,
+        scenarioName = prefs.getString("${prefix}_name", fallback.scenarioName) ?: fallback.scenarioName,
+        showScenes = prefs.getBoolean("${prefix}_scenes", fallback.showScenes),
+        showSongsPatches = prefs.getBoolean("${prefix}_songs", fallback.showSongsPatches),
+        showLayers = prefs.getBoolean("${prefix}_layers", fallback.showLayers),
+        showSimpleFx = prefs.getBoolean("${prefix}_simpleFx", fallback.showSimpleFx),
+        showFullFx = prefs.getBoolean("${prefix}_fullFx", fallback.showFullFx),
+        showDrone = prefs.getBoolean("${prefix}_drone", fallback.showDrone),
+        showMacros = prefs.getBoolean("${prefix}_macros", fallback.showMacros),
+        showTracks = prefs.getBoolean("${prefix}_tracks", fallback.showTracks),
+        showChartsSplit = prefs.getBoolean("${prefix}_charts", fallback.showChartsSplit),
+        bigStageMode = prefs.getBoolean("${prefix}_big", fallback.bigStageMode)
+    )
+}
+
 private fun scanPdfChartsInFolder(ctx: Context, treeUri: Uri): List<ChartFileItem> {
     val results = mutableListOf<ChartFileItem>()
     try {
@@ -200,15 +309,20 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
     val savedHttpUrl by conn.httpUrl.collectAsState()
 
     var showConnectSheet by remember { mutableStateOf(false) }
+    var showLayoutSheet by remember { mutableStateOf(false) }
     val prefs = remember { ctx.getSharedPreferences("prosody_remote_prefs", Context.MODE_PRIVATE) }
     var showStartupMenu by remember { mutableStateOf(prefs.getBoolean("show_welcome_on_launch", true)) }
     var showWelcomeOnLaunchPref by remember { mutableStateOf(prefs.getBoolean("show_welcome_on_launch", true)) }
+    var layoutConfig by remember { mutableStateOf(loadLayoutConfig(prefs, "active_layout")) }
+    fun updateLayout(next: RemoteLayoutConfig) {
+        layoutConfig = next
+        saveLayoutConfig(prefs, "active_layout", next)
+    }
     // Dark Venue Stage Dimmer: 0 = 100% full bright, 1 = 60% dim, 2 = 30% stealth dark
     var dimLevel by remember { mutableIntStateOf(0) }
     // Stage Safety Lock: prevents accidental Panic or Song Prev/Next bumps mid-chorus!
     var stageLocked by remember { mutableStateOf(false) }
     // Tab Ultra 14.6" / Fold Split-Screen PDF Chord Chart Viewer + Auto-Linked Chart Folder!
-    var showChartsSplit by remember { mutableStateOf(false) }
     var chartPdfUri by remember { mutableStateOf<Uri?>(null) }
     var chartNightMode by remember { mutableStateOf(true) }
     var chartFolderUri by remember {
@@ -243,7 +357,7 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                 ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {}
             chartPdfUri = uri
-            showChartsSplit = true
+            updateLayout(layoutConfig.copy(showChartsSplit = true, scenarioId = "charts_keys", scenarioName = "CHARTS + KEYS"))
         }
     }
 
@@ -256,7 +370,7 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
             } catch (_: Exception) {}
             prefs.edit().putString("chart_folder_uri", treeUri.toString()).apply()
             chartFolderUri = treeUri
-            showChartsSplit = true
+            updateLayout(layoutConfig.copy(showChartsSplit = true, scenarioId = "charts_keys", scenarioName = "CHARTS + KEYS"))
         }
     }
 
@@ -310,28 +424,30 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                 compact = !isTabUltra && !isFoldUnfolded,
                 dimLevel = dimLevel,
                 stageLocked = stageLocked,
-                chartsActive = showChartsSplit,
+                layoutConfig = layoutConfig,
                 onCycleDim = { dimLevel = (dimLevel + 1) % 3 },
                 onToggleLock = { stageLocked = !stageLocked },
-                onToggleCharts = { showChartsSplit = !showChartsSplit },
+                onOpenLayout = { showLayoutSheet = true },
                 onOpenHub = { showStartupMenu = true },
                 onCmd = { c, a, b -> conn.sendCommand(c, a, b) },
                 onConnectionClick = { showConnectSheet = true }
             )
 
+            val hasLeftPrimary = layoutConfig.showScenes || layoutConfig.showSongsPatches || layoutConfig.showLayers || layoutConfig.showTracks
+            val hasRightPrimary = layoutConfig.showSimpleFx || layoutConfig.showFullFx || layoutConfig.showDrone || layoutConfig.showMacros
+
             when {
                 // =============================================================
                 // TAB ULTRA 14.6" / FOLD SPLIT-SCREEN: PDF CHORD CHARTS + LIVE STAGE!
                 // =============================================================
-                showChartsSplit && (isTabUltra || isFoldUnfolded) -> {
-                    var rightDeckTab by remember { mutableIntStateOf(0) } // 0=Stage & Drone, 1=FX & Macros
+                layoutConfig.showChartsSplit && (isTabUltra || isFoldUnfolded) -> {
+                    var rightDeckTab by remember { mutableIntStateOf(0) } // 0=Keys & Presets, 1=Live FX & Drone
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // LEFT 53%: Native PDF Chord Chart Viewer (Auto-linked to Open Heaven 26 - Charts + Pedal turn!)
                         PdfChordChartPane(
                             pdfUri = chartPdfUri,
                             folderCharts = chartFolderFiles,
@@ -344,127 +460,194 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                             onPickPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
                             onPickFolder = { folderPickerLauncher.launch(null) },
                             modifier = Modifier
-                                .weight(0.53f)
+                                .weight(0.52f)
                                 .fillMaxHeight()
                         )
 
-                        // RIGHT 47%: Full Live Stage Controls right beside your Chart!
                         Column(
                             modifier = Modifier
-                                .weight(0.47f)
+                                .weight(0.48f)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
+                            if (layoutConfig.showScenes) {
+                                SceneBarCard(stage.sceneMode, big = layoutConfig.bigStageMode) { conn.sendCommand("scene", it.toString()) }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StageTogglePill("STAGE + DRONE", rightDeckTab == 0, AmberTape, Modifier.weight(1f)) { rightDeckTab = 0 }
-                                StageTogglePill("FX + MACROS", rightDeckTab == 1, PurpleAccent, Modifier.weight(1f)) { rightDeckTab = 1 }
+                                StageTogglePill("KEYS & PRESETS", rightDeckTab == 0, AmberTape, Modifier.weight(1f)) { rightDeckTab = 0 }
+                                StageTogglePill("LIVE FX & DRONE", rightDeckTab == 1, PurpleAccent, Modifier.weight(1f)) { rightDeckTab = 1 }
                             }
                             if (rightDeckTab == 0) {
-                                PresetsAndSectionsCard(stage, conn)
-                                LayersMixerCard(stage, conn)
-                                DronePadCard(stage, conn)
+                                if (layoutConfig.showSongsPatches) SongsAndPatchesCard(stage, conn, big = layoutConfig.bigStageMode)
+                                if (layoutConfig.showLayers) LayersMixerCard(stage, conn, big = layoutConfig.bigStageMode)
+                                if (layoutConfig.showTracks) BackingTracksCard(stage, conn)
                             } else {
-                                NordFxRackCard(stage, conn, columns = if (isTabUltra) 2 else 1)
-                                MacrosCard(stage, conn, columns = if (isTabUltra) 4 else 2)
+                                if (layoutConfig.showSimpleFx && !layoutConfig.showFullFx) {
+                                    SimpleLiveFxCard(
+                                        stage = stage,
+                                        conn = conn,
+                                        columns = if (isTabUltra) 2 else 1,
+                                        big = layoutConfig.bigStageMode,
+                                        onSwitchToFullFx = { updateLayout(layoutConfig.copy(showFullFx = true, showSimpleFx = false)) }
+                                    )
+                                } else if (layoutConfig.showFullFx) {
+                                    NordFxRackCard(
+                                        stage = stage,
+                                        conn = conn,
+                                        columns = if (isTabUltra) 2 else 1,
+                                        onSwitchToSimpleFx = { updateLayout(layoutConfig.copy(showSimpleFx = true, showFullFx = false)) }
+                                    )
+                                }
+                                if (layoutConfig.showDrone) DronePadCard(stage, conn)
+                                if (layoutConfig.showMacros) MacrosCard(stage, conn, columns = if (isTabUltra) 4 else 2)
                             }
                         }
                     }
                 }
 
                 // =============================================================
-                // SAMSUNG TAB ULTRA (14.6" FULL STAGE CONSOLE — ALL CONTROLS LIVE)
+                // SAMSUNG TAB ULTRA (14.6" CLEAN LIVE STAGE CONSOLE — SCENARIO DRIVEN)
                 // =============================================================
                 isTabUltra -> {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // LEFT 48%: Scenes, Setlist/Sections, 4 Layer On/Off + Volume Faders, Drone
-                        Column(
-                            modifier = Modifier
-                                .weight(0.48f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
-                            PresetsAndSectionsCard(stage, conn)
-                            LayersMixerCard(stage, conn)
-                            DronePadCard(stage, conn)
+                        if (hasLeftPrimary) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(if (hasRightPrimary) 0.50f else 1f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (layoutConfig.showScenes) {
+                                    SceneBarCard(stage.sceneMode, big = layoutConfig.bigStageMode) { conn.sendCommand("scene", it.toString()) }
+                                }
+                                if (layoutConfig.showSongsPatches) {
+                                    SongsAndPatchesCard(stage, conn, big = layoutConfig.bigStageMode)
+                                }
+                                if (layoutConfig.showLayers) {
+                                    LayersMixerCard(stage, conn, big = layoutConfig.bigStageMode)
+                                }
+                                if (layoutConfig.showTracks) {
+                                    BackingTracksCard(stage, conn)
+                                }
+                            }
                         }
 
-                        // RIGHT 52%: 6 Nord/Plugin FX Modules + 8 Ableton Macros
-                        Column(
-                            modifier = Modifier
-                                .weight(0.52f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            NordFxRackCard(stage, conn, columns = 2)
-                            MacrosCard(stage, conn, columns = 4)
+                        if (hasRightPrimary) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(if (hasLeftPrimary) 0.50f else 1f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (layoutConfig.showSimpleFx && !layoutConfig.showFullFx) {
+                                    SimpleLiveFxCard(
+                                        stage = stage,
+                                        conn = conn,
+                                        columns = 2,
+                                        big = layoutConfig.bigStageMode,
+                                        onSwitchToFullFx = { updateLayout(layoutConfig.copy(showFullFx = true, showSimpleFx = false)) }
+                                    )
+                                } else if (layoutConfig.showFullFx) {
+                                    NordFxRackCard(
+                                        stage = stage,
+                                        conn = conn,
+                                        columns = 2,
+                                        onSwitchToSimpleFx = { updateLayout(layoutConfig.copy(showSimpleFx = true, showFullFx = false)) }
+                                    )
+                                }
+                                if (layoutConfig.showDrone) {
+                                    DronePadCard(stage, conn)
+                                }
+                                if (layoutConfig.showMacros) {
+                                    MacrosCard(stage, conn, columns = 4)
+                                }
+                            }
                         }
                     }
                 }
 
                 // =============================================================
-                // SAMSUNG FOLD UNFOLDED (HINGE-AWARE DUAL PANE — GREAT FOR FLEX MODE)
+                // SAMSUNG FOLD UNFOLDED (HINGE-AWARE DUAL PANE — SCENARIO DRIVEN)
                 // =============================================================
                 isFoldUnfolded -> {
-                    var leftTab by remember { mutableIntStateOf(0) } // 0=Mix & Drone, 1=Songs & Pads
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Left Half (Left of Fold Hinge)
                         Column(
                             modifier = Modifier
-                                .weight(0.49f)
+                                .weight(0.50f)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StageTogglePill("MIX & DRONE", leftTab == 0, AmberTape, Modifier.weight(1f)) { leftTab = 0 }
-                                StageTogglePill("SONGS & PADS", leftTab == 1, CyanAccent, Modifier.weight(1f)) { leftTab = 1 }
+                            if (layoutConfig.showScenes) {
+                                SceneBarCard(stage.sceneMode, big = layoutConfig.bigStageMode) { conn.sendCommand("scene", it.toString()) }
                             }
-                            if (leftTab == 0) {
-                                LayersMixerCard(stage, conn)
-                                DronePadCard(stage, conn)
-                            } else {
-                                PresetsAndSectionsCard(stage, conn)
+                            if (layoutConfig.showSongsPatches) {
+                                SongsAndPatchesCard(stage, conn, big = layoutConfig.bigStageMode)
+                            }
+                            if (layoutConfig.showLayers) {
+                                LayersMixerCard(stage, conn, big = layoutConfig.bigStageMode)
+                            }
+                            if (layoutConfig.showTracks) {
+                                BackingTracksCard(stage, conn)
                             }
                         }
 
-                        // Right Half (Right of Fold Hinge — Dedicated Effects & Macros!)
                         Column(
                             modifier = Modifier
-                                .weight(0.51f)
+                                .weight(0.50f)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            NordFxRackCard(stage, conn, columns = 2)
-                            MacrosCard(stage, conn, columns = 2)
+                            if (layoutConfig.showSimpleFx && !layoutConfig.showFullFx) {
+                                SimpleLiveFxCard(
+                                    stage = stage,
+                                    conn = conn,
+                                    columns = 1,
+                                    big = layoutConfig.bigStageMode,
+                                    onSwitchToFullFx = { updateLayout(layoutConfig.copy(showFullFx = true, showSimpleFx = false)) }
+                                )
+                            } else if (layoutConfig.showFullFx) {
+                                NordFxRackCard(
+                                    stage = stage,
+                                    conn = conn,
+                                    columns = 1,
+                                    onSwitchToSimpleFx = { updateLayout(layoutConfig.copy(showSimpleFx = true, showFullFx = false)) }
+                                )
+                            }
+                            if (layoutConfig.showDrone) {
+                                DronePadCard(stage, conn)
+                            }
+                            if (layoutConfig.showMacros) {
+                                MacrosCard(stage, conn, columns = 2)
+                            }
                         }
                     }
                 }
 
                 // =============================================================
-                // SAMSUNG FOLD COVER SCREEN (COMPACT ONE-HANDED 4-TAB REMOTE)
+                // SAMSUNG FOLD COVER SCREEN (CLEAN ONE-HANDED LIVE REMOTE)
                 // =============================================================
                 else -> {
                     var activeTab by remember { mutableIntStateOf(0) }
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                            SceneBarCard(stage.sceneMode) { conn.sendCommand("scene", it.toString()) }
+                        if (layoutConfig.showScenes) {
+                            Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                SceneBarCard(stage.sceneMode, big = false) { conn.sendCommand("scene", it.toString()) }
+                            }
                         }
                         Column(
                             modifier = Modifier
@@ -476,12 +659,28 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                         ) {
                             when (activeTab) {
                                 0 -> {
-                                    PresetsAndSectionsCard(stage, conn)
-                                    DronePadCard(stage, conn)
+                                    if (layoutConfig.showSongsPatches) SongsAndPatchesCard(stage, conn, big = true)
+                                    if (layoutConfig.showLayers) LayersMixerCard(stage, conn, big = true)
                                 }
-                                1 -> LayersMixerCard(stage, conn)
-                                2 -> NordFxRackCard(stage, conn, columns = 1)
-                                else -> MacrosCard(stage, conn, columns = 2)
+                                1 -> {
+                                    if (layoutConfig.showFullFx) {
+                                        NordFxRackCard(stage, conn, columns = 1) {
+                                            updateLayout(layoutConfig.copy(showSimpleFx = true, showFullFx = false))
+                                        }
+                                    } else {
+                                        SimpleLiveFxCard(stage, conn, columns = 1, big = true) {
+                                            updateLayout(layoutConfig.copy(showFullFx = true, showSimpleFx = false))
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    if (layoutConfig.showDrone) DronePadCard(stage, conn)
+                                    if (layoutConfig.showTracks) BackingTracksCard(stage, conn)
+                                    if (layoutConfig.showMacros) MacrosCard(stage, conn, columns = 2)
+                                    if (!layoutConfig.showDrone && !layoutConfig.showTracks && !layoutConfig.showMacros) {
+                                        DronePadCard(stage, conn)
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(8.dp))
                         }
@@ -493,7 +692,7 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                                 .padding(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val tabs = listOf("STAGE", "MIX", "EFFECTS", "MACROS")
+                            val tabs = listOf("KEYS & PRESETS", "LIVE FX", "DRONE / MORE")
                             tabs.forEachIndexed { idx, label ->
                                 StageTogglePill(label, activeTab == idx, AmberTape, Modifier.weight(1f)) { activeTab = idx }
                             }
@@ -511,7 +710,7 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
             }
         }
 
-        // Prosody Remote Opening Launch Menu (Samsung Tab S12 Ultra & Fold)
+        // Prosody Remote Opening Launch Menu (Scenario-first for Samsung Tab Ultra & Fold)
         if (showStartupMenu) {
             RemoteOpeningMenuOverlay(
                 stage = stage,
@@ -524,23 +723,34 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                     showWelcomeOnLaunchPref = enabled
                     prefs.edit().putBoolean("show_welcome_on_launch", enabled).apply()
                 },
-                onLaunchConsole = {
-                    showChartsSplit = false
+                onSelectScenario = { scenario ->
+                    updateLayout(scenario)
                     showStartupMenu = false
                 },
-                onLaunchChartsSplit = {
-                    showChartsSplit = true
+                onOpenCustomLayout = {
                     showStartupMenu = false
+                    showLayoutSheet = true
                 },
                 onConnectBle = { startBluetoothWithPermissions() },
-                onPickChartFolder = {
-                    showStartupMenu = false
-                    folderPickerLauncher.launch(null)
-                },
                 onOpenConnectionSheet = { showConnectSheet = true },
                 onDismiss = { showStartupMenu = false }
             )
         }
+    }
+
+    if (showLayoutSheet) {
+        ScenarioLayoutDialog(
+            current = layoutConfig,
+            prefs = prefs,
+            onApply = { next ->
+                updateLayout(next)
+            },
+            onOpenHub = {
+                showLayoutSheet = false
+                showStartupMenu = true
+            },
+            onDismiss = { showLayoutSheet = false }
+        )
     }
 
     if (showConnectSheet) {
@@ -569,10 +779,10 @@ private fun TopStageHeader(
     compact: Boolean,
     dimLevel: Int,
     stageLocked: Boolean,
-    chartsActive: Boolean,
+    layoutConfig: RemoteLayoutConfig,
     onCycleDim: () -> Unit,
     onToggleLock: () -> Unit,
-    onToggleCharts: () -> Unit,
+    onOpenLayout: () -> Unit,
     onOpenHub: () -> Unit,
     onCmd: (String, String, String) -> Unit,
     onConnectionClick: () -> Unit
@@ -585,6 +795,7 @@ private fun TopStageHeader(
         tapTimes.add(now)
         if (tapTimes.size > 5) tapTimes.removeAt(0)
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onCmd("tap", "", "")
         if (tapTimes.size >= 2) {
             val diffs = (1 until tapTimes.size).map { tapTimes[it] - tapTimes[it - 1] }
             val avgMs = diffs.average()
@@ -594,6 +805,8 @@ private fun TopStageHeader(
             }
         }
     }
+
+    val activePatchLabel = stage.patches.getOrElse(stage.patchIdx) { "" }
 
     Column(
         modifier = Modifier
@@ -605,56 +818,43 @@ private fun TopStageHeader(
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // PLAY / STOP
-            StageActionButton(
-                text = if (stage.playing) "STOP" else "PLAY",
-                bg = if (stage.playing) AmberTape.copy(alpha = 0.85f) else PlayGreen,
-                fg = if (stage.playing) Color.Black else Color.White,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onCmd("play", "", "")
-                }
-            )
-
-            if (!compact) {
-                StageActionButton("<", CardBg, if (stageLocked) MutedCream.copy(alpha = 0.35f) else CreamText) {
-                    if (!stageLocked) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCmd("prev", "", "")
+            // Only show PLAY in top header when Backing Tracks mode is enabled (keeps Live Keys clean!)
+            if (layoutConfig.showTracks) {
+                StageActionButton(
+                    text = if (stage.playing) "STOP" else "PLAY",
+                    bg = if (stage.playing) AmberTape.copy(alpha = 0.85f) else PlayGreen,
+                    fg = if (stage.playing) Color.Black else Color.White,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onCmd("play", "", "")
                     }
-                }
-                StageActionButton(">", CardBg, if (stageLocked) MutedCream.copy(alpha = 0.35f) else CreamText) {
-                    if (!stageLocked) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCmd("next", "", "")
-                    }
-                }
+                )
             }
 
-            // OLED Song / BPM / Key / Live Chord Display
+            // OLED Song / Active Patch / BPM / Key / Live Chord Display
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFF14110C))
                     .border(1.dp, WalnutBright.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stage.songTitle,
+                        text = if (activePatchLabel.isNotEmpty()) "${stage.songTitle}  •  $activePatchLabel" else stage.songTitle,
                         color = LcdText,
                         fontWeight = FontWeight.Bold,
-                        fontSize = if (compact) 13.sp else 15.sp,
+                        fontSize = if (compact) 13.sp else 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${stage.bpm} BPM  |  ${stage.songKey}",
+                        text = "${stage.bpm} BPM  |  KEY ${stage.songKey}",
                         color = AmberTape,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
@@ -667,29 +867,36 @@ private fun TopStageHeader(
                             .clip(RoundedCornerShape(6.dp))
                             .background(AmberTape.copy(alpha = 0.22f))
                             .border(1.dp, AmberTape.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = stage.liveChord,
                             color = LcdText,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
+                            fontSize = 14.sp
                         )
                     }
                 }
             }
 
+            // Scenario & Layout Customizer Pill (1 tap to switch or customize!)
+            StageTogglePill(
+                text = if (compact) "LAYOUT" else "${layoutConfig.scenarioName} ▾",
+                active = true,
+                accent = AmberTape
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onOpenLayout()
+            }
+
             if (!compact) {
-                StageActionButton("HUB", CardDark, AmberTape) { onOpenHub() }
-                StageTogglePill("CHARTS", chartsActive, CyanAccent) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleCharts()
-                }
                 StageActionButton("TAP", Color(0xFF24342D), LcdText) { handleTapTempo() }
-                StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCmd("click", "", "")
+                if (layoutConfig.showTracks) {
+                    StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCmd("click", "", "")
+                    }
                 }
                 StageTogglePill(
                     text = when (dimLevel) { 1 -> "DIM 60%"; 2 -> "DIM 30%"; else -> "DIM" },
@@ -703,15 +910,7 @@ private fun TopStageHeader(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onToggleLock()
                 }
-            } else {
-                StageTogglePill(
-                    text = when (dimLevel) { 1 -> "60%"; 2 -> "30%"; else -> "DIM" },
-                    active = dimLevel > 0,
-                    accent = PurpleAccent
-                ) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCycleDim()
-                }
+                StageActionButton("HUB", CardDark, MutedCream) { onOpenHub() }
             }
 
             // Bluetooth / Connection Pill
@@ -721,7 +920,7 @@ private fun TopStageHeader(
                     .background(if (connected) Color(0xFF1B4B5C) else CardBg)
                     .border(1.dp, if (connected) CyanAccent else WalnutBright, RoundedCornerShape(8.dp))
                     .clickable { onConnectionClick() }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -732,7 +931,7 @@ private fun TopStageHeader(
                         .background(if (connected) Color(0xFF4CFF9B) else if (scanning) AmberTape else NordRed)
                 )
                 Text(
-                    text = if (compact) (if (connected) "BLE" else "LINK") else (if (connected) "BT LIVE" else status.take(14)),
+                    text = if (compact) (if (connected) "BT" else "LINK") else (if (connected) "BT LIVE" else status.take(12)),
                     color = CreamText,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp
@@ -757,17 +956,18 @@ private fun TopStageHeader(
 }
 
 @Composable
-private fun SceneBarCard(activeScene: Int, onSelect: (Int) -> Unit) {
+private fun SceneBarCard(activeScene: Int, big: Boolean = true, onSelect: (Int) -> Unit) {
     val haptic = LocalHapticFeedback.current
-    ConsoleCard(title = "NORD LAYER SCENES") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SceneButton("SCENE A", activeScene == 0, Color(0xFF275D73), CyanAccent, Modifier.weight(1f)) {
+    val btnH = if (big) 56.dp else 46.dp
+    ConsoleCard(title = "SCENES  (LIVE LAYER GROUPS)") {
+        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            SceneButton("SCENE A", activeScene == 0, Color(0xFF275D73), CyanAccent, btnH, Modifier.weight(1f)) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress); onSelect(0)
             }
-            SceneButton("BOTH  A + B", activeScene == 2, Color(0xFF8C6223), AmberTape, Modifier.weight(1.15f)) {
+            SceneButton("BOTH  A + B", activeScene == 2, Color(0xFF8C6223), AmberTape, btnH, Modifier.weight(1.2f)) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress); onSelect(2)
             }
-            SceneButton("SCENE B", activeScene == 1, Color(0xFF8F2D26), Color(0xFFFF7A70), Modifier.weight(1f)) {
+            SceneButton("SCENE B", activeScene == 1, Color(0xFF8F2D26), Color(0xFFFF7A70), btnH, Modifier.weight(1f)) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress); onSelect(1)
             }
         }
@@ -775,13 +975,13 @@ private fun SceneBarCard(activeScene: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun SceneButton(label: String, active: Boolean, activeBg: Color, borderCol: Color, modifier: Modifier, onClick: () -> Unit) {
+private fun SceneButton(label: String, active: Boolean, activeBg: Color, borderCol: Color, height: Dp, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
-            .height(46.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(height)
+            .clip(RoundedCornerShape(9.dp))
             .background(if (active) activeBg else CardDark)
-            .border(if (active) 2.dp else 1.dp, if (active) borderCol else WalnutEdge, RoundedCornerShape(8.dp))
+            .border(if (active) 2.dp else 1.dp, if (active) borderCol else WalnutEdge, RoundedCornerShape(9.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -789,77 +989,24 @@ private fun SceneButton(label: String, active: Boolean, activeBg: Color, borderC
             text = label,
             color = if (active) Color.White else MutedCream,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 13.sp,
-            letterSpacing = 0.5.sp
+            fontSize = if (height >= 54.dp) 15.sp else 13.sp,
+            letterSpacing = 0.6.sp
         )
     }
 }
 
 @Composable
-private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManager) {
+private fun SongsAndPatchesCard(stage: StageState, conn: StageConnectionManager, big: Boolean = true) {
     val haptic = LocalHapticFeedback.current
-    ConsoleCard(title = "SETLIST SONGS, PATCHES  &  SECTIONS") {
-        // Songs strip
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(stage.songs) { idx, name ->
-                val sel = idx == stage.songIdx
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (sel) HeaderBg else CardDark)
-                        .border(if (sel) 1.5.dp else 1.dp, if (sel) AmberTape else WalnutEdge, RoundedCornerShape(7.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            conn.sendCommand("song", idx.toString())
-                        }
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
-                ) {
-                    Text(
-                        text = "${idx + 1}. $name",
-                        color = if (sel) LcdText else CreamText,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-        }
-        // Song Patches strip + 1-Tap Prev/Next Patch Step (synced with Mac Up/Down Setlist stepping!)
-        if (stage.patches.isNotEmpty()) {
-            Spacer(Modifier.height(7.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+    val chipVert = if (big) 12.dp else 9.dp
+    val chipFont = if (big) 13.sp else 12.sp
+    ConsoleCard(
+        title = "SONGS  &  PRESETS",
+        headerExtra = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StageActionButton("▲ PREV", CardDark, CyanAccent) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     conn.sendCommand("stepPatch", "-1")
-                }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    itemsIndexed(stage.patches) { idx, pName ->
-                        val sel = idx == stage.patchIdx
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (sel) Color(0xFF244D60) else CardDark)
-                                .border(if (sel) 1.5.dp else 1.dp, if (sel) CyanAccent else WalnutEdge, RoundedCornerShape(7.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    conn.sendCommand("patch", idx.toString())
-                                }
-                                .padding(horizontal = 11.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = pName,
-                                color = if (sel) Color.White else CreamText,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
                 }
                 StageActionButton("NEXT ▼", Color(0xFF1C4659), Color.White) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -867,9 +1014,85 @@ private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManag
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        // Quantized Section Jump Pads
-        val padColors = listOf(CyanAccent, EmeraldAccent, OrangeAccent, PurpleAccent, GoldAccent, Color(0xFFE05D7E))
+    ) {
+        // Songs strip
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            itemsIndexed(stage.songs) { idx, name ->
+                val sel = idx == stage.songIdx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (sel) HeaderBg else CardDark)
+                        .border(if (sel) 1.8.dp else 1.dp, if (sel) AmberTape else WalnutEdge, RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            conn.sendCommand("song", idx.toString())
+                        }
+                        .padding(horizontal = 14.dp, vertical = chipVert)
+                ) {
+                    Text(
+                        text = "${idx + 1}. $name",
+                        color = if (sel) LcdText else CreamText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = chipFont
+                    )
+                }
+            }
+        }
+        // Song Presets / Patches strip
+        if (stage.patches.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                itemsIndexed(stage.patches) { idx, pName ->
+                    val sel = idx == stage.patchIdx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) Color(0xFF244D60) else CardDark)
+                            .border(if (sel) 1.8.dp else 1.dp, if (sel) CyanAccent else WalnutEdge, RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                conn.sendCommand("patch", idx.toString())
+                            }
+                            .padding(horizontal = 14.dp, vertical = chipVert)
+                    ) {
+                        Text(
+                            text = pName,
+                            color = if (sel) Color.White else CreamText,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = chipFont
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackingTracksCard(stage: StageState, conn: StageConnectionManager) {
+    val haptic = LocalHapticFeedback.current
+    val padColors = listOf(CyanAccent, EmeraldAccent, OrangeAccent, PurpleAccent, GoldAccent, Color(0xFFE05D7E))
+    ConsoleCard(
+        title = "BACKING TRACKS  &  SECTIONS",
+        topAccent = PlayGreen,
+        headerExtra = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StageActionButton(
+                    text = if (stage.playing) "STOP" else "PLAY",
+                    bg = if (stage.playing) AmberTape else PlayGreen,
+                    fg = if (stage.playing) Color.Black else Color.White
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    conn.sendCommand("play")
+                }
+                StageTogglePill("CLICK", stage.clickOn, EmeraldAccent) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    conn.sendCommand("click")
+                }
+            }
+        }
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             stage.sections.take(6).forEachIndexed { idx, name ->
                 val act = idx == stage.activeSec
@@ -993,10 +1216,13 @@ private fun FatStageFader(
 }
 
 @Composable
-private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
+private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big: Boolean = true) {
     val haptic = LocalHapticFeedback.current
-    ConsoleCard(title = "KEYS STACK LAYERS  (ON / MUTE & FAT FADERS)") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val faderHeight = if (big) 40.dp else 32.dp
+    val btnWidth = if (big) 58.dp else 50.dp
+    val btnHeight = if (big) 50.dp else 44.dp
+    ConsoleCard(title = "LAYERS  (ON / MUTE  &  VOLUME FADERS)") {
+        Column(verticalArrangement = Arrangement.spacedBy(if (big) 10.dp else 8.dp)) {
             for (i in 0..3) {
                 val on = stage.layerOn.getOrElse(i) { false }
                 val vol = stage.layerVols.getOrElse(i) { 85 }
@@ -1007,21 +1233,21 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(9.dp))
                         .background(if (on) HeaderBg else CardDark)
-                        .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                        .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 9.dp, vertical = if (big) 9.dp else 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // ON / M (Mute) Toggle Button matching Prosody Stage desktop!
                     Box(
                         modifier = Modifier
-                            .width(50.dp)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .width(btnWidth)
+                            .height(btnHeight)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(if (on) accent.copy(alpha = 0.90f) else Color(0xFF4A201E))
-                            .border(1.5.dp, if (on) Color.White.copy(alpha = 0.55f) else NordRed, RoundedCornerShape(7.dp))
+                            .border(1.5.dp, if (on) Color.White.copy(alpha = 0.55f) else NordRed, RoundedCornerShape(8.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 conn.sendCommand("layer", i.toString())
@@ -1032,11 +1258,11 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
                             text = if (on) "ON" else "M",
                             color = if (on) Color.Black else Color(0xFFFFB2AC),
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp
+                            fontSize = if (big) 16.sp else 14.sp
                         )
                     }
 
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -1045,21 +1271,21 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
                                 text = stage.layerNames.getOrElse(i) { "Layer ${i + 1}" },
                                 color = if (on) CreamText else MutedCream,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                                fontSize = if (big) 14.sp else 12.sp
                             )
                             Text(
                                 text = dbLabel,
                                 color = if (on) accent else MutedCream,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp
+                                fontSize = if (big) 13.sp else 11.sp
                             )
                         }
                         FatStageFader(
                             value = vol / 100f,
                             accent = accent,
                             enabled = on,
-                            height = 32.dp,
+                            height = faderHeight,
                             showUnityTick = true,
                             onChange = { f ->
                                 val pct = (f * 100f).toInt().coerceIn(0, 100)
@@ -1078,7 +1304,163 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
 }
 
 @Composable
-private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, columns: Int) {
+private fun SimpleLiveFxCard(
+    stage: StageState,
+    conn: StageConnectionManager,
+    columns: Int,
+    big: Boolean = true,
+    onSwitchToFullFx: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    // 4 Core Live FX modules with big touch-friendly FatStageFaders (Reverb, Delay, Mod/Chorus, Drive)
+    val liveModules = listOf(
+        Triple(4, "REVERB", listOf(10 to "MIX", 13 to "HIGHCUT", 9 to "DECAY")),
+        Triple(3, "DELAY", listOf(8 to "MIX", 12 to "LOPASS", 7 to "FDBK")),
+        Triple(0, "MOD / CHORUS", listOf(1 to "DEPTH", 0 to "RATE")),
+        Triple(1, "AMP / DRIVE", listOf(2 to "DRIVE", 3 to "TONE"))
+    )
+    val sliderHeight = if (big) 34.dp else 28.dp
+
+    ConsoleCard(
+        title = "LIVE EFFECTS  (SIMPLE STAGE CONTROLS)",
+        topAccent = NordRed,
+        headerExtra = {
+            StageTogglePill("ALL 6 FX ▸", false, AmberTape) { onSwitchToFullFx() }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            liveModules.chunked(columns).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { (m, label, knobs) ->
+                        val on = stage.fxOn.getOrElse(m) { false }
+                        val accent = FxColors[m]
+                        val activePreset = stage.fxNames.getOrElse(m) { label }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (on) HeaderBg else CardDark)
+                                .border(1.3.dp, if (on) accent.copy(alpha = 0.78f) else WalnutEdge, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Giant 1-Tap ON / OFF Header
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (on) CreamText else MutedCream,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (on) accent else BgDeepForest)
+                                        .border(1.2.dp, if (on) Color.White.copy(alpha = 0.5f) else WalnutEdge, RoundedCornerShape(7.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            conn.sendCommand("fxon", m.toString())
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = if (on) "ON" else "OFF",
+                                        color = if (on) Color.Black else MutedCream,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            // Clean < Preset / Plugin > selector
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(BgDeepForest)
+                                    .border(1.dp, WalnutEdge, RoundedCornerShape(7.dp)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            conn.sendCommand("fxprev", m.toString())
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) { Text("<", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+
+                                Text(
+                                    text = activePreset,
+                                    color = if (on) LcdText else MutedCream,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            conn.sendCommand("fxnext", m.toString())
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) { Text(">", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                            }
+
+                            // Touch-Friendly FatStageFaders (zero skinny sliders!)
+                            knobs.forEach { (knobIdx, paramLabel) ->
+                                val pct = stage.fxVals.getOrElse(knobIdx) { 50 }
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(paramLabel, color = MutedCream, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        Text("$pct%", color = if (on) accent else MutedCream, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    }
+                                    FatStageFader(
+                                        value = pct / 100f,
+                                        accent = accent,
+                                        enabled = on,
+                                        height = sliderHeight,
+                                        onChange = { f ->
+                                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                                            conn.sendCommand("fxval", knobIdx.toString(), p.toString(), throttleKey = "fx_$knobIdx")
+                                        },
+                                        onChangeFinished = { f ->
+                                            val p = (f * 100f).toInt().coerceIn(0, 100)
+                                            conn.sendCommand("fxval", knobIdx.toString(), p.toString(), forceSend = true)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NordFxRackCard(
+    stage: StageState,
+    conn: StageConnectionManager,
+    columns: Int,
+    onSwitchToSimpleFx: () -> Unit = {}
+) {
+    val haptic = LocalHapticFeedback.current
     // Knob index mapping matching LivePerformanceComponent.h fxval[0..13] (includes H-Delay LoPass & Valhalla HighCut!)
     val knobSpecs = listOf(
         listOf(0 to "RATE", 1 to "DEPTH"),                       // 0: Modulation
@@ -1089,7 +1471,13 @@ private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, colu
         listOf(11 to "COMP")                                     // 5: Compressor
     )
 
-    ConsoleCard(title = "NORD FX RACK  (BUILT-IN + MY PLUGINS)", topAccent = NordRed) {
+    ConsoleCard(
+        title = "FULL 6-MODULE FX RACK  (MY PLUGINS)",
+        topAccent = NordRed,
+        headerExtra = {
+            StageTogglePill("SIMPLE FX", true, AmberTape) { onSwitchToSimpleFx() }
+        }
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val rows = (0 until 6).chunked(columns)
             rows.forEach { rowIndices ->
@@ -1109,35 +1497,29 @@ private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, colu
                                 .background(if (on) HeaderBg else CardDark)
                                 .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(8.dp))
                                 .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            // Module Header + ON/OFF Power Switch
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (on) accent else MutedCream.copy(alpha = 0.25f))
-                                    )
-                                    Text(
-                                        text = FxTitles[m],
-                                        color = if (on) CreamText else MutedCream,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 11.sp
-                                    )
-                                }
+                                Text(
+                                    text = FxTitles[m],
+                                    color = if (on) CreamText else MutedCream,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp
+                                )
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(5.dp))
                                         .background(if (on) accent else BgDeepForest)
                                         .border(1.dp, if (on) Color.White.copy(alpha = 0.4f) else WalnutEdge, RoundedCornerShape(5.dp))
-                                        .clickable { conn.sendCommand("fxon", m.toString()) }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            conn.sendCommand("fxon", m.toString())
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
                                     Text(
                                         text = if (on) "ON" else "OFF",
@@ -1148,7 +1530,6 @@ private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, colu
                                 }
                             }
 
-                            // Preset / Plugin Selector (< Active Plugin/Mode >)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1180,45 +1561,30 @@ private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, colu
                                 ) { Text(">", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                             }
 
-                            // Parameter Sliders for this FX Module
+                            // FatStageFader replaces tiny Material Slider for smooth glass control!
                             knobSpecs[m].forEach { (knobIdx, label) ->
                                 val pct = stage.fxVals.getOrElse(knobIdx) { 50 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = MutedCream,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier.width(38.dp)
-                                    )
-                                    Slider(
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(label, color = MutedCream, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                        Text("$pct%", color = if (on) accent else MutedCream, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                    }
+                                    FatStageFader(
                                         value = pct / 100f,
-                                        onValueChange = { f ->
+                                        accent = accent,
+                                        enabled = on,
+                                        height = 26.dp,
+                                        onChange = { f ->
                                             val p = (f * 100f).toInt().coerceIn(0, 100)
                                             conn.sendCommand("fxval", knobIdx.toString(), p.toString(), throttleKey = "fx_$knobIdx")
                                         },
-                                        onValueChangeFinished = {
-                                            val p = stage.fxVals.getOrElse(knobIdx) { 50 }
+                                        onChangeFinished = { f ->
+                                            val p = (f * 100f).toInt().coerceIn(0, 100)
                                             conn.sendCommand("fxval", knobIdx.toString(), p.toString(), forceSend = true)
-                                        },
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = if (on) accent else MutedCream,
-                                            activeTrackColor = if (on) accent else WalnutEdge,
-                                            inactiveTrackColor = BgDeepForest
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(26.dp)
-                                    )
-                                    Text(
-                                        text = "$pct%",
-                                        color = if (on) accent else MutedCream,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier.width(30.dp)
+                                        }
                                     )
                                 }
                             }
@@ -1630,10 +1996,9 @@ private fun RemoteOpeningMenuOverlay(
     chartsCount: Int,
     showOnLaunch: Boolean,
     onToggleShowOnLaunch: (Boolean) -> Unit,
-    onLaunchConsole: () -> Unit,
-    onLaunchChartsSplit: () -> Unit,
+    onSelectScenario: (RemoteLayoutConfig) -> Unit,
+    onOpenCustomLayout: () -> Unit,
     onConnectBle: () -> Unit,
-    onPickChartFolder: () -> Unit,
     onOpenConnectionSheet: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1648,7 +2013,7 @@ private fun RemoteOpeningMenuOverlay(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 760.dp)
+                .widthIn(max = 780.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(CardBg)
@@ -1656,26 +2021,19 @@ private fun RemoteOpeningMenuOverlay(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text(
-                        text = "Prosody Remote",
-                        color = LcdText,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 24.sp
-                    )
-                    Text(
-                        text = "Bluetooth Stage Desk & PDF Music Stand  |  Zero Wi-Fi Required",
-                        color = MutedCream,
-                        fontSize = 12.sp
-                    )
+                    Text("Prosody Remote", color = LcdText, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
+                    Text("Choose Your Live Stage Scenario  |  Bluetooth Zero-Wi-Fi", color = MutedCream, fontSize = 12.sp)
                 }
-                StageActionButton("CLOSE", CardDark, CreamText) { onDismiss() }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StageActionButton("CUSTOMIZE", HeaderBg, AmberTape) { onOpenCustomLayout() }
+                    StageActionButton("CLOSE", CardDark, CreamText) { onDismiss() }
+                }
             }
 
             Box(
@@ -1685,7 +2043,6 @@ private fun RemoteOpeningMenuOverlay(
                     .background(Brush.horizontalGradient(listOf(WalnutEdge, AmberTape, WalnutEdge)))
             )
 
-            // Live Bluetooth / Mac Link Status Banner
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1715,7 +2072,7 @@ private fun RemoteOpeningMenuOverlay(
                             fontSize = 13.sp
                         )
                         Text(
-                            text = "${stage.songTitle}  |  ${stage.bpm} BPM  |  ${stage.songKey}  |  $chartsCount PDF Charts Linked",
+                            text = "${stage.songTitle}  |  ${stage.bpm} BPM  |  ${stage.songKey}  |  $chartsCount Charts",
                             color = MutedCream,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
@@ -1733,50 +2090,49 @@ private fun RemoteOpeningMenuOverlay(
                 }
             }
 
-            // 4 Giant Thumb-Friendly Launch Mode Cards (2x2 Grid)
+            // 4 Scenario Launch Cards (2x2 Grid)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RemoteLaunchCard(
-                    title = "FULL STAGE CONSOLE",
-                    subtitle = "Nord Scenes A/B, Songs & Patches, 4 Fat Layer Faders, Tonic Drone & 6 FX Modules",
+                    title = "KEYS LIVE  (SIMPLE)",
+                    subtitle = "Clean & spacious: Scenes A/B, Songs & Presets, 4 Big Layer Faders + 4 Core Live FX (No Tracks clutter)",
                     accent = AmberTape,
                     modifier = Modifier.weight(1f)
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLaunchConsole()
+                    onSelectScenario(BuiltInScenarios[0])
                 }
                 RemoteLaunchCard(
-                    title = "CHORD CHARTS + STAGE",
-                    subtitle = "Split-Screen PDF Music Stand (auto-flips with Songs!) + Live Stage Controls",
+                    title = "WORSHIP + DRONE",
+                    subtitle = "Scenes, Presets, 4 Layer Faders, Simple Live FX + Tonic Drone Pad (Warm/Ambient/Shimmer + Fade)",
                     accent = CyanAccent,
                     modifier = Modifier.weight(1f)
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLaunchChartsSplit()
+                    onSelectScenario(BuiltInScenarios[1])
                 }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RemoteLaunchCard(
-                    title = "LINK PDF CHARTS FOLDER",
-                    subtitle = "Pick your Open Heaven 26 - Charts folder once for automatic song-to-chart matching",
+                    title = "CHARTS + KEYS",
+                    subtitle = "Split-Screen PDF Music Stand (auto-flips with Songs!) + Scenes, Presets, Layers & Quick FX",
                     accent = EmeraldAccent,
                     modifier = Modifier.weight(1f)
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onPickChartFolder()
+                    onSelectScenario(BuiltInScenarios[2])
                 }
                 RemoteLaunchCard(
-                    title = "CONNECTION & DEVICES",
-                    subtitle = "Switch between zero-Wi-Fi Bluetooth BLE and USB-C / Local Hotspot Link",
+                    title = "FULL RIG + TRACKS",
+                    subtitle = "Everything live: Backing Tracks Play/Click/Sections, All 6 FX Modules, 8 Macros & Drone",
                     accent = PurpleAccent,
                     modifier = Modifier.weight(1f)
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onOpenConnectionSheet()
+                    onSelectScenario(BuiltInScenarios[3])
                 }
             }
 
-            // Footer: Show on launch toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1791,12 +2147,158 @@ private fun RemoteOpeningMenuOverlay(
                         onCheckedChange = { onToggleShowOnLaunch(it) },
                         colors = CheckboxDefaults.colors(checkedColor = AmberTape, checkmarkColor = Color.Black)
                     )
-                    Text("Show launch menu on startup", color = MutedCream, fontSize = 12.sp)
+                    Text("Show scenario picker on startup", color = MutedCream, fontSize = 12.sp)
                 }
-                Text("Tap HUB in the top bar anytime to return here", color = MutedCream.copy(alpha = 0.7f), fontSize = 11.sp)
+                Text("Tap LAYOUT in the top bar anytime to switch or customize", color = MutedCream.copy(alpha = 0.7f), fontSize = 11.sp)
             }
         }
     }
+}
+
+@Composable
+private fun ScenarioLayoutDialog(
+    current: RemoteLayoutConfig,
+    prefs: android.content.SharedPreferences,
+    onApply: (RemoteLayoutConfig) -> Unit,
+    onOpenHub: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    var draft by remember(current) { mutableStateOf(current) }
+    var savedSlotMsg by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Live Scenarios & Custom Layout", color = LcdText, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                StageActionButton("HUB", CardDark, MutedCream) { onOpenHub() }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("1-TAP SCENARIOS", color = AmberTape, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BuiltInScenarios.take(2).forEach { sc ->
+                        StageTogglePill(sc.scenarioName, draft.scenarioId == sc.scenarioId, AmberTape, Modifier.weight(1f)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            draft = sc
+                            onApply(sc)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BuiltInScenarios.drop(2).forEach { sc ->
+                        StageTogglePill(sc.scenarioName, draft.scenarioId == sc.scenarioId, CyanAccent, Modifier.weight(1f)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            draft = sc
+                            onApply(sc)
+                        }
+                    }
+                }
+
+                // 2 Saved Custom User Slots (My Rig 1 / My Rig 2)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StageTogglePill("LOAD MY RIG 1", draft.scenarioId == "my_rig_1", EmeraldAccent, Modifier.weight(1f)) {
+                        val loaded = loadLayoutConfig(prefs, "slot_rig_1", draft.copy(scenarioId = "my_rig_1", scenarioName = "MY RIG 1"))
+                        draft = loaded
+                        onApply(loaded)
+                        savedSlotMsg = "Loaded My Rig 1"
+                    }
+                    StageTogglePill("LOAD MY RIG 2", draft.scenarioId == "my_rig_2", PurpleAccent, Modifier.weight(1f)) {
+                        val loaded = loadLayoutConfig(prefs, "slot_rig_2", draft.copy(scenarioId = "my_rig_2", scenarioName = "MY RIG 2"))
+                        draft = loaded
+                        onApply(loaded)
+                        savedSlotMsg = "Loaded My Rig 2"
+                    }
+                }
+
+                HorizontalDivider(color = WalnutEdge)
+                Text("SHOW / HIDE PANELS (LIVE PREVIEW)", color = AmberTape, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+
+                fun togglePanel(updater: (RemoteLayoutConfig) -> RemoteLayoutConfig) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val next = updater(draft).copy(scenarioId = "custom", scenarioName = "CUSTOM")
+                    draft = next
+                    onApply(next)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StageTogglePill("SCENES A/B", draft.showScenes, CyanAccent, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showScenes = !it.showScenes) }
+                    }
+                    StageTogglePill("SONGS & PRESETS", draft.showSongsPatches, AmberTape, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showSongsPatches = !it.showSongsPatches) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StageTogglePill("4 LAYER FADERS", draft.showLayers, EmeraldAccent, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showLayers = !it.showLayers) }
+                    }
+                    StageTogglePill("TONIC DRONE", draft.showDrone, CyanAccent, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showDrone = !it.showDrone) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StageTogglePill("SIMPLE LIVE FX (4)", draft.showSimpleFx && !draft.showFullFx, NordRed, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showSimpleFx = !(it.showSimpleFx && !it.showFullFx), showFullFx = false) }
+                    }
+                    StageTogglePill("FULL FX RACK (6)", draft.showFullFx, NordRed, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showFullFx = !it.showFullFx, showSimpleFx = false) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StageTogglePill("BACKING TRACKS", draft.showTracks, PlayGreen, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showTracks = !it.showTracks) }
+                    }
+                    StageTogglePill("8 MACROS", draft.showMacros, PurpleAccent, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showMacros = !it.showMacros) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StageTogglePill("PDF CHORD SPLIT", draft.showChartsSplit, CyanAccent, Modifier.weight(1f)) {
+                        togglePanel { it.copy(showChartsSplit = !it.showChartsSplit) }
+                    }
+                    StageTogglePill("BIG STAGE FADERS", draft.bigStageMode, AmberTape, Modifier.weight(1f)) {
+                        togglePanel { it.copy(bigStageMode = !it.bigStageMode) }
+                    }
+                }
+
+                HorizontalDivider(color = WalnutEdge)
+                Text("SAVE THIS CUSTOM LAYOUT TO A SLOT", color = AmberTape, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StageActionButton("SAVE → MY RIG 1", Color(0xFF1F4E3D), Color.White) {
+                        val toSave = draft.copy(scenarioId = "my_rig_1", scenarioName = "MY RIG 1")
+                        saveLayoutConfig(prefs, "slot_rig_1", toSave)
+                        draft = toSave
+                        onApply(toSave)
+                        savedSlotMsg = "Saved to My Rig 1!"
+                    }
+                    StageActionButton("SAVE → MY RIG 2", Color(0xFF3E2D59), Color.White) {
+                        val toSave = draft.copy(scenarioId = "my_rig_2", scenarioName = "MY RIG 2")
+                        saveLayoutConfig(prefs, "slot_rig_2", toSave)
+                        draft = toSave
+                        onApply(toSave)
+                        savedSlotMsg = "Saved to My Rig 2!"
+                    }
+                }
+                if (savedSlotMsg.isNotEmpty()) {
+                    Text(savedSlotMsg, color = EmeraldAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done", color = AmberTape, fontWeight = FontWeight.Bold) }
+        }
+    )
 }
 
 @Composable
