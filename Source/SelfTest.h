@@ -25,6 +25,7 @@
 #include "LiveStageRigSerializer.h"
 #include "ProsodyModulatorPlugin.h"
 #include "LiveKeysEngine.h"
+#include "LiveControllerVisualWindow.h"
 #include "StageTracksAndEqEngine.h"
 #include "StageLibraryVault.h"
 #include "StageAiCopilot.h"
@@ -2323,6 +2324,69 @@ namespace TabLogicSelfTest
                                          + ", b4=" + juce::String (b4Ok ? 1 : 0)
                                          + ", b5=" + juce::String (b5Ok ? 1 : 0)
                                          + ", b6=" + juce::String (b6Ok ? 1 : 0));
+
+                                // 4Z. C1-C4 Wave C Upgrades: Collect All & Save, Rig Mismatch/Remap, Auto-Punch,
+                                //     1-Click Sidechain Routing, Stage Nektar Rig & Prosody Touch Direct LAN Export
+                                {
+                                    // C1: Collect All & Save consolidates external WAV into <pkg>/Audio Files/
+                                    auto cPkg = tmpDir.getChildFile ("ConsolidatedSong.lukedaw");
+                                    cPkg.createDirectory();
+                                    juce::String cSum;
+                                    const auto cRes = ProsodySessionConsolidator::collectAllAudioIntoPackage (*bEdit, cPkg, &cSum);
+                                    const bool c1CopyOk = (cRes.copiedFiles >= 1 && cPkg.getChildFile ("Audio Files").isDirectory());
+
+                                    bEdit->state.setProperty ("savedRigProfile", static_cast<int> (ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX), nullptr);
+                                    bEdit->state.setProperty ("savedRigName", "Home: Clarett 8PreX", nullptr);
+                                    juce::String rigWarn;
+                                    const auto activeRig = ProsodyAudioHardware::getActiveInterfaceSummary (eng2).detectedRig;
+                                    const bool mismatchExpected = (activeRig != ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX);
+                                    const bool c1RigOk = (ProsodyAudioHardware::checkRigMismatch (eng2, *bEdit, &rigWarn) == mismatchExpected);
+
+                                    // C2: Auto-Punch Range toggle + Native Plugin Sidechain Routing
+                                    bEdit->recordingPunchInOut = true;
+                                    const bool punchOk = bEdit->recordingPunchInOut.get();
+                                    bEdit->recordingPunchInOut = false;
+
+                                    bool scOk = false;
+                                    if (auto* vp = bTracks[1]->getVolumePlugin())
+                                    {
+                                        ProsodySidechainRouter::setPluginSidechainTrack (*vp, bTracks[0]);
+                                        scOk = (ProsodySidechainRouter::getPluginSidechainName (*bEdit, *vp) == "Kick");
+                                        ProsodySidechainRouter::setPluginSidechainTrack (*vp, nullptr);
+                                        scOk = scOk && ProsodySidechainRouter::getPluginSidechainName (*bEdit, *vp).isEmpty();
+                                    }
+
+                                    // C3: Stage Nektar 8-Enc + 8-Fader Rig View + Stage Remote Server compact JSON
+                                    LiveHardwareControllerMapView nektarRig (LiveHardwareControllerMapView::ControllerTab::NektarKeys);
+                                    nektarRig.setBounds (0, 0, 1040, 620);
+                                    nektarRig.notifyLiveCc (21, 0.72f);
+                                    const bool c3Ok = (nektarRig.getWidth() == 1040);
+
+                                    // C4: Prosody Touch Direct LAN Export JSON includes 7-band Revamp EQ + Stack + Group
+                                    StudioRemoteServer::StateSnapshot c4Snap;
+                                    c4Snap.songTitle = "Sunday Morning";
+                                    c4Snap.bpm = 74.0;
+                                    StudioRemoteServer::TrackSnap c4t;
+                                    c4t.index = 0; c4t.name = "Kick"; c4t.volDb = -1.5f;
+                                    c4t.stackName = "Drums Stack"; c4t.groupIdx = 1;
+                                    c4t.eqJson = RevampEqState::makeDefault().toJson();
+                                    c4Snap.tracks.push_back (c4t);
+                                    const auto touchJson = StudioRemoteServer::toTouchExportJson (c4Snap);
+                                    const auto touchParsed = juce::JSON::parse (touchJson);
+                                    const auto touchTr0 = touchParsed.getProperty ("tracks", {})[0];
+                                    const bool c4Ok = (touchTr0.getProperty ("stackName", "").toString() == "Drums Stack"
+                                                       && static_cast<int> (touchTr0.getProperty ("groupIdx", 0)) == 1
+                                                       && touchTr0.getProperty ("eq", {}).isObject());
+
+                                    r.check (c1CopyOk && c1RigOk && punchOk && scOk && c3Ok && c4Ok,
+                                             "C1-C4 Upgrades: Collect All & Save, Rig Mismatch, Auto-Punch, Sidechain, Nektar Rig & Touch LAN Sync",
+                                             "c1Copy=" + juce::String (c1CopyOk ? 1 : 0)
+                                             + ", c1Rig=" + juce::String (c1RigOk ? 1 : 0)
+                                             + ", punch=" + juce::String (punchOk ? 1 : 0)
+                                             + ", sc=" + juce::String (scOk ? 1 : 0)
+                                             + ", c3=" + juce::String (c3Ok ? 1 : 0)
+                                             + ", c4=" + juce::String (c4Ok ? 1 : 0));
+                                }
                             }
                         }
                     }

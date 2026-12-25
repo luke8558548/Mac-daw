@@ -250,4 +250,80 @@ namespace ProsodyAudioHardware
                          + juce::String (sum.bufferSize) + " buf";
         return true;
     }
+
+    /** Records the active audio interface rig into the Edit so moving Home <-> Church detects rig changes! */
+    inline void recordSessionRigProfile (te::Engine& engine, te::Edit& edit)
+    {
+        const auto sum = getActiveInterfaceSummary (engine);
+        edit.state.setProperty ("savedRigProfile", static_cast<int> (sum.detectedRig), nullptr);
+        edit.state.setProperty ("savedRigName", sum.rigBadge, nullptr);
+    }
+
+    /** Returns true if this session was last saved on a different hardware rig (e.g. Clarett 8PreX vs Behringer 8-Ch). */
+    inline bool checkRigMismatch (te::Engine& engine, te::Edit& edit, juce::String* outWarning = nullptr)
+    {
+        if (! edit.state.hasProperty ("savedRigProfile"))
+            return false;
+        const auto savedRig = static_cast<RigProfile> (static_cast<int> (edit.state.getProperty ("savedRigProfile", 0)));
+        const auto savedName = edit.state.getProperty ("savedRigName", "").toString();
+        const auto active = getActiveInterfaceSummary (engine);
+        if (savedRig == RigProfile::Auto || savedRig == active.detectedRig)
+            return false;
+        if (outWarning != nullptr)
+            *outWarning = "Session saved on " + (savedName.isNotEmpty() ? savedName : rigProfileDisplayName (savedRig))
+                          + " -> active interface is " + active.rigBadge
+                          + " (File -> Audio Interface Rig -> Auto-Remap Inputs Ch 1-8).";
+        return true;
+    }
+
+    /**
+     * 1-Click Hardware Input Auto-Remap (Home Focusrite Clarett 8PreX <-> Church Behringer 8-Ch <-> Built-In):
+     * Assigns each Audio track's live input device cleanly across the currently connected WaveInputDevices (Ch 1..8+).
+     */
+    inline int remapAudioInputsToActiveRig (te::Engine& engine, te::Edit& edit, juce::String* outSummary = nullptr)
+    {
+        configureWaveChannelsForCurrentDevice (engine, false);
+        edit.getTransport().ensureContextAllocated();
+
+        juce::Array<te::InputDeviceInstance*> waveIns;
+        if (auto* ctx = edit.getCurrentPlaybackContext())
+            for (auto* inst : ctx->getAllInputs())
+                if (inst != nullptr && inst->getInputDevice().getDeviceType() == te::InputDevice::waveDevice)
+                    waveIns.add (inst);
+
+        if (waveIns.isEmpty())
+        {
+            for (auto* inst : edit.getAllInputDevices())
+                if (inst != nullptr && inst->getInputDevice().getDeviceType() == te::InputDevice::waveDevice)
+                    waveIns.add (inst);
+        }
+
+        int mappedCount = 0;
+        int audioSlotIdx = 0;
+        for (auto* tr : te::getAudioTracks (edit))
+        {
+            if (tr == nullptr) continue;
+            if (static_cast<bool> (tr->state.getProperty ("isAuxBus", false))) continue;
+            if (tr->state.getProperty ("trackKind").toString() != "audio") continue;
+
+            const int prefCh = static_cast<int> (tr->state.getProperty ("preferredInputCh", audioSlotIdx));
+            tr->state.setProperty ("preferredInputCh", prefCh, nullptr);
+            ++audioSlotIdx;
+
+            if (! waveIns.isEmpty())
+            {
+                auto* targetIn = waveIns[prefCh % waveIns.size()];
+                const auto res = targetIn->setTarget (tr->itemID, true, &edit.getUndoManager(), 0);
+                juce::ignoreUnused (res);
+                ++mappedCount;
+            }
+        }
+
+        recordSessionRigProfile (engine, edit);
+        const auto sum = getActiveInterfaceSummary (engine);
+        if (outSummary != nullptr)
+            *outSummary = "Auto-remapped " + juce::String (mappedCount) + " audio track(s) to "
+                          + sum.toShortBadge() + " (" + juce::String (waveIns.size()) + " live input(s))";
+        return mappedCount;
+    }
 }

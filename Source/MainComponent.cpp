@@ -27,6 +27,7 @@ namespace
         kFileCloseProject,
         kFileSaveSync,
         kFileSaveAs,
+        kFileCollectAllSave,
         kFileRevertSaved,
         kFileImportMedia,
         kFileImportLogic,
@@ -43,6 +44,7 @@ namespace
         kFileRigBuiltIn,
         kFileInputsMono,
         kFileInputsStereo,
+        kFileRemapInputs,
         kFileClearRecent,
         kFileTemplateHomeClarett,
         kFileTemplateChurchBehringer,
@@ -319,6 +321,12 @@ MainComponent::MainComponent()
     styleFocusBtn (focusMixBtn,    1, "MIX Focus: Console strips, buses, sends & UAD channel strips");
     styleFocusBtn (focusMasterBtn, 2, "MASTER Focus: Stereo Out LUFS, Ozone 12 & Reference Track A/B");
 
+    lowLatencyBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    lowLatencyBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kMutedCream);
+    lowLatencyBtn.setTooltip ("Low-Latency Tracking Mode (bypasses heavy Mastering/FX plugins while recording guitars, vocals & keys)");
+    lowLatencyBtn.onClick = [this] { toggleLowLatencyMode(); };
+    addAndMakeVisible (lowLatencyBtn);
+
     refAbBtn.setTooltip ("Studio One Reference A/B: Compare your mix vs a commercial reference (bypasses Master chain)");
     refAbBtn.onClick = [this]
     {
@@ -407,6 +415,10 @@ MainComponent::MainComponent()
     studioRemoteServer.onCommand = [this] (const StudioRemoteServer::ParsedCommand& pc)
     {
         handleStudioRemoteCommand (pc);
+    };
+    studioRemoteServer.onTouchMixImport = [this] (const juce::String& body)
+    {
+        handleTouchLanMixImport (body);
     };
     studioRemoteServer.startServer (8766);
     publishStudioRemoteSnapshot();
@@ -782,8 +794,12 @@ bool MainComponent::openSessionPackage (const juce::File& packageDir)
     setBottomPane (activeBottomPane);
     updateWindowTitle();
     menuItemsChanged();
-    syncStatusLabel.setText ("Opened session: " + currentSongName + "  (" + packageDir.getFullPathName() + ")",
-                             juce::dontSendNotification);
+    juce::String rigWarn;
+    if (ProsodyAudioHardware::checkRigMismatch (engine, *edit, &rigWarn))
+        syncStatusLabel.setText ("Rig Notice: " + rigWarn, juce::dontSendNotification);
+    else
+        syncStatusLabel.setText ("Opened session: " + currentSongName + "  (" + packageDir.getFullPathName() + ")",
+                                 juce::dontSendNotification);
     return true;
 }
 
@@ -1101,8 +1117,9 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
 
         m.addSeparator();
         m.addSectionHeader ("SAVE & SYNC");
-        m.addItem (kFileSaveSync,      "Save & Sync   Cmd+S");
-        m.addItem (kFileSaveAs,        "Save As...   Shift+Cmd+S");
+        m.addItem (kFileSaveSync,       "Save & Sync   Cmd+S");
+        m.addItem (kFileSaveAs,         "Save As...   Shift+Cmd+S");
+        m.addItem (kFileCollectAllSave, "Collect All & Save (Consolidate Audio into Package)...");
 
         juce::PopupMenu revertMenu;
         revertMenu.addItem (kFileRevertSaved, "Saved Revision (Reload from Disk)");
@@ -1152,6 +1169,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
             rigMenu.addSeparator();
             rigMenu.addItem (kFileInputsMono,         "Configure Inputs: Individual Mono Preamps (Ch 1-8+)");
             rigMenu.addItem (kFileInputsStereo,       "Configure Inputs: Stereo Pairs (1-2, 3-4, 5-6, 7-8)");
+            rigMenu.addItem (kFileRemapInputs,        "Auto-Remap Track Inputs (Ch 1-8) to Active Rig");
             m.addSubMenu ("Audio Interface Rig", rigMenu);
         }
         m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
@@ -1412,6 +1430,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileCloseProject:   newProject(); break;
         case kFileSaveSync:       onSaveAndSync(); break;
         case kFileSaveAs:         onSaveProjectAs(); break;
+        case kFileCollectAllSave: onCollectAllAndSave(); break;
         case kFileRevertSaved:    onRevertToSaved(); break;
         case kFileImportMedia:    onImportMediaFile(); break;
         case kFileImportLogic:    onImportLogicProject(); break;
@@ -1471,6 +1490,15 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             juce::String msg;
             ProsodyAudioHardware::setInputChannelGrouping (engine, id == kFileInputsMono, &msg);
             edit->getTransport().ensureContextAllocated();
+            if (inspectorView) inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            syncStatusLabel.setText (msg, juce::dontSendNotification);
+            break;
+        }
+        case kFileRemapInputs:
+        {
+            juce::String msg;
+            ProsodyAudioHardware::remapAudioInputsToActiveRig (engine, *edit, &msg);
             if (inspectorView) inspectorView->refreshFromEdit();
             if (mixerView) mixerView->rebuildStrips();
             syncStatusLabel.setText (msg, juce::dontSendNotification);
@@ -2157,6 +2185,10 @@ void MainComponent::openCommandPalette()
         { "Rack: Mastering SSL Glue + Ozone 12",    "Rack",      [this] { menuItemSelected (kTrackRackBase + 12, 2); } },
         { "Send Song to Prosody Stage (Live App)",  "Stage",     [this] { menuItemSelected (kFileSendToLive, 0); } },
         { "Save & Sync (.lukedaw Package)",         "File",      [this] { onSaveAndSync(); } },
+        { "Collect All & Save (Consolidate Audio)", "File",      [this] { onCollectAllAndSave(); } },
+        { "Auto-Remap Inputs (Ch 1-8) to Active Rig","Hardware", [this] { menuItemSelected (kFileRemapInputs, 0); } },
+        { "Toggle Auto-Punch Recording (In/Out)",   "Transport", [this] { if (edit) { edit->recordingPunchInOut = ! edit->recordingPunchInOut.get(); if (timelineView) timelineView->repaint(); } } },
+        { "Toggle Low-Latency Tracking Mode (LL)",  "Transport", [this] { toggleLowLatencyMode(); } },
         { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
         { "Export All Tracks as Stems (Wet w/ FX)...","File",    [this] { onExportAllStems (true); } },
         { "Export All Tracks as Stems (Dry)... ",   "File",      [this] { onExportAllStems (false); } },
@@ -2838,6 +2870,10 @@ void MainComponent::updateToolbarStates()
     countInBtn.setToggleState (isCountInEnabled(), juce::dontSendNotification);
     auto* metro = edit != nullptr ? edit->getMasterPluginList().findFirstPluginOfType<TabLogicMetronomePlugin>() : nullptr;
     clickBtn.setToggleState   (metro != nullptr && metro->isClickEnabled(), juce::dontSendNotification);
+    lowLatencyBtn.setColour (juce::TextButton::buttonColourId,
+                             lowLatencyMode ? juce::Colour (0xffc96d28) : TabLogicTheme::kPanelDark);
+    lowLatencyBtn.setColour (juce::TextButton::textColourOffId,
+                             lowLatencyMode ? juce::Colours::white : TabLogicTheme::kMutedCream);
 
     auto styleMode = [] (juce::TextButton& b, bool active)
     {
@@ -3004,6 +3040,7 @@ void MainComponent::openEqWindow (int trackIdx)
 
 void MainComponent::onSaveAndSync()
 {
+    ProsodyAudioHardware::recordSessionRigProfile (engine, *edit);
     auto res = SessionSync::saveAndAutoBounce (engine, *edit, syncRootDir, currentSongName, currentMusicalKey, 48000.0);
     if (res.ok && res.packageDir.isDirectory())
     {
@@ -3156,6 +3193,18 @@ void MainComponent::onExportAllStems (bool includeTrackFx)
         });
 }
 
+void MainComponent::onCollectAllAndSave()
+{
+    if (edit == nullptr) return;
+    auto pkgDir = syncRootDir.getChildFile (SessionSync::sanitiseFileName (currentSongName) + ".lukedaw");
+    pkgDir.createDirectory();
+    juce::String summary;
+    ProsodySessionConsolidator::collectAllAudioIntoPackage (*edit, pkgDir, &summary);
+    ProsodyAudioHardware::recordSessionRigProfile (engine, *edit);
+    onSaveAndSync();
+    syncStatusLabel.setText (summary, juce::dontSendNotification);
+}
+
 void MainComponent::checkCrashRecoveryOnLaunch()
 {
     const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
@@ -3173,30 +3222,32 @@ void MainComponent::checkCrashRecoveryOnLaunch()
             juce::MessageManager::callAsync ([safeThis, prevSong, latestBackup]
             {
                 if (safeThis == nullptr) return;
-                juce::AlertWindow::showOkCancelBox (
-                    juce::AlertWindow::QuestionIcon,
-                    "Prosody Studio - Crash Recovery",
-                    "The previous session ('" + prevSong + "') closed unexpectedly.\n\n"
-                    "Restore the latest Auto-Save backup?\n" + latestBackup.getFileName(),
-                    "Restore Backup", "Start Fresh", safeThis.getComponent(),
-                    juce::ModalCallbackFunction::create ([safeThis, latestBackup] (int res)
+                auto opts = juce::MessageBoxOptions()
+                                .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                .withTitle ("Prosody Studio - Crash Recovery")
+                                .withMessage ("The previous session ('" + prevSong + "') closed unexpectedly.\n\n"
+                                              "Restore the latest Auto-Save backup?\n" + latestBackup.getFileName())
+                                .withButton ("Restore Backup", 1)
+                                .withButton ("Start Fresh", 0)
+                                .withAssociatedComponent (safeThis.getComponent());
+                juce::AlertWindow::showAsync (opts, [safeThis, latestBackup] (int res)
+                {
+                    if (res == 1 && safeThis != nullptr && latestBackup.existsAsFile())
                     {
-                        if (res == 1 && safeThis != nullptr && latestBackup.existsAsFile())
+                        if (auto loaded = te::loadEditFromFile (safeThis->engine, latestBackup))
                         {
-                            if (auto loaded = te::loadEditFromFile (safeThis->engine, latestBackup))
-                            {
-                                safeThis->releaseAllMusicalTypingNotes();
-                                if (safeThis->edit != nullptr) safeThis->edit->getTransport().stop (false, false);
-                                safeThis->destroyWorkspaceViews();
-                                safeThis->llmBypassedPlugins.clear();
-                                safeThis->edit = std::move (loaded);
-                                safeThis->edit->getTransport().ensureContextAllocated();
-                                safeThis->buildWorkspaceViews();
-                                safeThis->syncStatusLabel.setText ("Recovered Auto-Save backup: " + latestBackup.getFileName(),
-                                                                   juce::dontSendNotification);
-                            }
+                            safeThis->releaseAllMusicalTypingNotes();
+                            if (safeThis->edit != nullptr) safeThis->edit->getTransport().stop (false, false);
+                            safeThis->destroyWorkspaceViews();
+                            safeThis->llmBypassedPlugins.clear();
+                            safeThis->edit = std::move (loaded);
+                            safeThis->edit->getTransport().ensureContextAllocated();
+                            safeThis->buildWorkspaceViews();
+                            safeThis->syncStatusLabel.setText ("Recovered Auto-Save backup: " + latestBackup.getFileName(),
+                                                               juce::dontSendNotification);
                         }
-                    }));
+                    }
+                });
             });
         }
     }
@@ -3859,11 +3910,13 @@ void MainComponent::resized()
         lt.removeFromLeft (3);
     }
 
-    // 2. Right clean utilities (Focus Modes: Write | Mix | Master + Ref A/B + Tuner + Sync)
-    saveSyncBtn.setBounds (header.removeFromRight (compact ? 54 : 62).reduced (0, 4));
-    header.removeFromRight (6);
-    refAbBtn.setBounds (header.removeFromRight (compact ? 54 : 60).reduced (0, 4));
-    header.removeFromRight (6);
+    // 2. Right clean utilities (Focus Modes: Write | Mix | Master + LL + Ref A/B + Tuner + Sync)
+    saveSyncBtn.setBounds (header.removeFromRight (compact ? 50 : 58).reduced (0, 4));
+    header.removeFromRight (5);
+    refAbBtn.setBounds (header.removeFromRight (compact ? 50 : 56).reduced (0, 4));
+    header.removeFromRight (5);
+    lowLatencyBtn.setBounds (header.removeFromRight (compact ? 26 : 30).reduced (0, 4));
+    header.removeFromRight (5);
     const int wWrite = compact ? 44 : 50;
     const int wMix   = compact ? 36 : 42;
     const int wMast  = compact ? 52 : 58;
@@ -4150,6 +4203,9 @@ void MainComponent::publishStudioRemoteSnapshot()
         for (auto* fx : fxs)
             if (fx != nullptr && fx->isEnabled()) { anyFxOn = true; break; }
         tsSnap.fxOn = anyFxOn;
+        tsSnap.stackName = t->state.getProperty ("summingStackName", "").toString();
+        tsSnap.groupIdx  = ProsodyTrackGroups::getTrackGroup (*t);
+        tsSnap.eqJson    = revEq.toJson();
 
         if (auto* lm = t->getLevelMeterPlugin())
         {
@@ -4527,4 +4583,70 @@ void MainComponent::handleStudioRemoteCommand (const StudioRemoteServer::ParsedC
         if (timelineView != nullptr) timelineView->repaint();
     }
     publishStudioRemoteSnapshot();
+}
+
+void MainComponent::handleTouchLanMixImport (const juce::String& jsonBody)
+{
+    if (edit == nullptr) return;
+    const auto parsed = juce::JSON::parse (jsonBody);
+    if (! parsed.isObject()) return;
+
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    int updated = 0;
+    if (auto* arr = parsed.getProperty ("tracks", {}).getArray())
+    {
+        for (int i = 0; i < arr->size(); ++i)
+        {
+            const auto& item = (*arr)[i];
+            const int idx = static_cast<int> (item.getProperty ("index", i));
+            te::AudioTrack* tr = (idx >= 0 && idx < tracks.size()) ? tracks[idx] : nullptr;
+            if (tr == nullptr)
+            {
+                const auto nm = item.getProperty ("name", "").toString();
+                for (auto* cand : tracks)
+                    if (cand != nullptr && cand->getName().equalsIgnoreCase (nm)) { tr = cand; break; }
+            }
+            if (tr == nullptr) continue;
+
+            if (auto* vp = tr->getVolumePlugin())
+            {
+                if (item.hasProperty ("volDb")) vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, static_cast<float> (item.getProperty ("volDb", 0.0))));
+                if (item.hasProperty ("pan"))   vp->setPan (juce::jlimit (-1.0f, 1.0f, static_cast<float> (item.getProperty ("pan", 0.0))));
+            }
+            if (item.hasProperty ("mute")) tr->setMute (static_cast<bool> (item.getProperty ("mute", false)));
+            if (item.hasProperty ("solo")) tr->setSolo (static_cast<bool> (item.getProperty ("solo", false)));
+            if (item.hasProperty ("send1Db") || item.hasProperty ("send2Db"))
+            {
+                auto s = TrackSendsState::loadFromTrack (*tr);
+                if (item.hasProperty ("send1Db"))
+                {
+                    const double db = juce::jlimit (-60.0, 6.0, static_cast<double> (item.getProperty ("send1Db", -60.0)));
+                    s.slots[0].busIndex = 0; s.slots[0].busName = TrackSendsState::defaultBusName (0);
+                    s.slots[0].gainDb = db;  s.slots[0].enabled = (db > -59.5);
+                }
+                if (item.hasProperty ("send2Db"))
+                {
+                    const double db = juce::jlimit (-60.0, 6.0, static_cast<double> (item.getProperty ("send2Db", -60.0)));
+                    s.slots[1].busIndex = 1; s.slots[1].busName = TrackSendsState::defaultBusName (1);
+                    s.slots[1].gainDb = db;  s.slots[1].enabled = (db > -59.5);
+                }
+                TrackSendsState::saveToTrack (*tr, s);
+                TrackSendsState::syncTrackAuxSends (*edit, *tr, s);
+            }
+            if (item.hasProperty ("eq") && item.getProperty ("eq", {}).isObject())
+                RevampEqState::saveToTrack (*tr, RevampEqState::fromJson (item.getProperty ("eq", {})));
+            ++updated;
+        }
+    }
+
+    if (parsed.hasProperty ("masterVolDb"))
+        if (auto mv = edit->getMasterVolumePlugin())
+            mv->setVolumeDb (juce::jlimit (-60.0f, 6.0f, static_cast<float> (parsed.getProperty ("masterVolDb", 0.0))));
+
+    if (inspectorView != nullptr) inspectorView->refreshFromEdit();
+    if (mixerView != nullptr && activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+    if (timelineView != nullptr) timelineView->repaint();
+    publishStudioRemoteSnapshot();
+    syncStatusLabel.setText ("Prosody Touch Wi-Fi Sync: applied mix & 7-band EQ to " + juce::String (updated) + " track(s)!",
+                             juce::dontSendNotification);
 }

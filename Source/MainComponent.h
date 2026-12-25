@@ -349,6 +349,7 @@ private:
     void showStudioRemoteInfoDialog();
     void publishStudioRemoteSnapshot();
     void handleStudioRemoteCommand (const StudioRemoteServer::ParsedCommand& pc);
+    void handleTouchLanMixImport (const juce::String& jsonBody);
     void setFocusMode (int modeIndex); // 0=WRITE, 1=MIX, 2=MASTER
     void loadReferenceTrack();
     void toggleReferenceAB();
@@ -371,6 +372,7 @@ private:
     void onImportLogicProject();
     void onBounceMixToWav();
     void onExportAllStems (bool includeTrackFx);
+    void onCollectAllAndSave();
     void checkCrashRecoveryOnLaunch();
     void buildWorkspaceViews();
     void destroyWorkspaceViews();
@@ -413,6 +415,7 @@ private:
     juce::TextButton focusWriteBtn  { "Write" };
     juce::TextButton focusMixBtn    { "Mix" };
     juce::TextButton focusMasterBtn { "Master" };
+    juce::TextButton lowLatencyBtn  { "LL" };
     juce::TextButton refAbBtn       { "Ref A/B" };
     int activeFocusMode = 0; // 0=Write, 1=Mix, 2=Master
     TunerCard tunerCard;

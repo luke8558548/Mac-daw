@@ -3862,6 +3862,8 @@ private:
         {
             const auto& src = eff.layers[static_cast<size_t> (i)];
             auto& L = keysLayers[static_cast<size_t> (i)];
+            const bool wasOn = L.enableBtn.getToggleState();
+            const float prevVolDb = static_cast<float> (L.volSlider.getValue());
             L.enableBtn.setToggleState (src.enabled, juce::dontSendNotification);
             L.volSlider.setValue (src.volumeDb, juce::dontSendNotification);
             L.lowNote = src.lowNote; L.highNote = src.highNote;
@@ -3872,7 +3874,24 @@ private:
             L.exprMode = src.exprMode > 0 ? src.exprMode : (src.exprSwell ? 1 : 0);
             L.exprSwell = (L.exprMode > 0);
             updateLayerExprButton (i);
-            syncKeysLayerToTrack (i);
+
+            // Smooth Patch Remain (Spillover): if an active layer turns OFF during a patch change,
+            // mute new note-ons immediately while letting held notes & reverb tails fade naturally over 2.5s!
+            if (patchRemainEnabled && wasOn && ! src.enabled && prevVolDb > -48.0f)
+            {
+                patchSpilloverRemainSec[static_cast<size_t> (i)] = 2.5f;
+                patchSpilloverStartDb[static_cast<size_t> (i)]   = prevVolDb;
+                patchSpilloverTargetDb[static_cast<size_t> (i)]  = src.volumeDb;
+                syncKeysLayerToTrack (i);
+                if (auto* tr = keysLayerTracks[static_cast<size_t> (i)])
+                    if (auto* vp = tr->getVolumePlugin())
+                        vp->setVolumeDb (prevVolDb);
+            }
+            else
+            {
+                patchSpilloverRemainSec[static_cast<size_t> (i)] = 0.0f;
+                syncKeysLayerToTrack (i);
+            }
         }
 
         fxParams = eff.fx;
@@ -5720,6 +5739,28 @@ private:
 
     void timerCallback() override
     {
+        // 0. Smooth Patch Remain (Audio Tail Spillover) smooth 2.5s decay for outgoing layers
+        for (int li = 0; li < 4; ++li)
+        {
+            auto& rem = patchSpilloverRemainSec[static_cast<size_t> (li)];
+            if (rem > 0.0f)
+            {
+                rem = juce::jmax (0.0f, rem - (1.0f / 20.0f));
+                if (auto* tr = keysLayerTracks[static_cast<size_t> (li)])
+                    if (auto* vp = tr->getVolumePlugin())
+                    {
+                        // Hold tail at full level for first 0.6s, then smoothly fade over remaining 1.9s
+                        const float fadeFrac = (rem >= 1.9f) ? 1.0f : (rem / 1.9f);
+                        const float startDb = patchSpilloverStartDb[static_cast<size_t> (li)];
+                        const float targetDb = juce::jmin (patchSpilloverTargetDb[static_cast<size_t> (li)], -60.0f);
+                        const float curDb = (rem <= 0.001f)
+                            ? static_cast<float> (keysLayers[static_cast<size_t> (li)].volSlider.getValue())
+                            : (targetDb + (startDb - targetDb) * fadeFrac);
+                        vp->setVolumeDb (curDb);
+                    }
+            }
+        }
+
         // 1. Drain Ableton-style StageMidiMapper hardware MIDI Learn & CC mappings!
         StageMidiMapper::instance().drainEvents (
             [this] (const StageMidiMapping& m, float norm)
@@ -5887,6 +5928,10 @@ private:
     std::unique_ptr<te::Edit> edit;
     LiveAmbientDroneEngine droneEngine;
     LiveTabletRemoteServer tabletRemote;
+    bool patchRemainEnabled = true;
+    std::array<float, 4> patchSpilloverRemainSec { 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, 4> patchSpilloverStartDb   { 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, 4> patchSpilloverTargetDb  { -60.0f, -60.0f, -60.0f, -60.0f };
     LiveBluetoothRemote    bleRemote;
     float                  remoteMasterVolDb = 0.0f;
     bool                   remoteMasterMuted = false;

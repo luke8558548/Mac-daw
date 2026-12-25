@@ -666,3 +666,106 @@ namespace ProsodyStemExporter
         return exported;
     }
 }
+
+/**
+ * C1: Collect All & Save (Bulletproof Home Clarett 8PreX <-> Church Behringer 8-Ch Portability)
+ * Copies all external audio clip media into `<packageDir>/Audio Files/` and repoints every clip cleanly.
+ */
+namespace ProsodySessionConsolidator
+{
+    struct ConsolidateResult
+    {
+        int copiedFiles = 0;
+        int alreadyInside = 0;
+        juce::int64 totalBytes = 0;
+    };
+
+    inline ConsolidateResult collectAllAudioIntoPackage (te::Edit& edit,
+                                                         const juce::File& packageDir,
+                                                         juce::String* outSummary = nullptr)
+    {
+        ConsolidateResult res;
+        auto audioDir = packageDir.getChildFile ("Audio Files");
+        audioDir.createDirectory();
+
+        auto consolidateFile = [&] (const juce::File& src) -> juce::File
+        {
+            if (! src.existsAsFile()) return {};
+            if (src.isAChildOf (audioDir) || src.isAChildOf (packageDir))
+            {
+                ++res.alreadyInside;
+                return src;
+            }
+            auto dst = audioDir.getChildFile (src.getFileName());
+            if (dst.existsAsFile() && dst.getSize() != src.getSize())
+                dst = audioDir.getNonexistentChildFile (src.getFileNameWithoutExtension(), src.getFileExtension(), false);
+
+            if (! dst.existsAsFile())
+            {
+                if (! src.copyFileTo (dst))
+                    return {};
+                ++res.copiedFiles;
+                res.totalBytes += dst.getSize();
+            }
+            else
+            {
+                ++res.alreadyInside;
+            }
+            return dst;
+        };
+
+        for (auto* tr : te::getAudioTracks (edit))
+        {
+            if (tr == nullptr) continue;
+            for (auto* c : tr->getClips())
+            {
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    const auto cur = wc->getCurrentSourceFile();
+                    const auto dst = consolidateFile (cur);
+                    if (dst.existsAsFile() && dst != cur)
+                        wc->getSourceFileReference().setToFile (dst, te::SourceFileReference::PathStyle::chooseBest, false);
+                }
+            }
+        }
+
+        if (outSummary != nullptr)
+        {
+            const double mb = static_cast<double> (res.totalBytes) / (1024.0 * 1024.0);
+            *outSummary = "Collect All & Save: copied " + juce::String (res.copiedFiles)
+                          + " audio file(s) (" + juce::String (mb, 1) + " MB), "
+                          + juce::String (res.alreadyInside) + " already local -> " + audioDir.getFileName();
+        }
+        return res;
+    }
+}
+
+/**
+ * C2: 1-Click Sidechain Routing Helper (native Tracktion Plugin::setSidechainSourceID!).
+ */
+namespace ProsodySidechainRouter
+{
+    inline void setPluginSidechainTrack (te::Plugin& plugin, te::AudioTrack* sourceTrack)
+    {
+        if (sourceTrack != nullptr)
+        {
+            plugin.setSidechainSourceID (sourceTrack->itemID);
+            plugin.state.setProperty ("prosodySidechainName", sourceTrack->getName(), nullptr);
+        }
+        else
+        {
+            plugin.setSidechainSourceID ({});
+            plugin.state.removeProperty ("prosodySidechainName", nullptr);
+        }
+        plugin.edit.restartPlayback();
+    }
+
+    inline juce::String getPluginSidechainName (te::Edit& edit, const te::Plugin& plugin)
+    {
+        const auto id = plugin.getSidechainSourceID();
+        if (! id.isValid()) return {};
+        if (auto* tr = te::findTrackForID (edit, id))
+            return tr->getName();
+        return plugin.state.getProperty ("prosodySidechainName", "").toString();
+    }
+}

@@ -1765,8 +1765,10 @@ void TimelineView::showCycleContextMenu()
 {
     auto& transport = edit.getTransport();
     juce::PopupMenu m;
-    m.addSectionHeader ("CYCLE / LOOP RANGE");
+    m.addSectionHeader ("CYCLE / AUTO-PUNCH RANGE");
     m.addItem (1, transport.looping.get() ? "Disable Cycle   C" : "Enable Cycle   C");
+    m.addItem (7, edit.recordingPunchInOut.get() ? "Disable Auto-Punch Recording" : "Enable Auto-Punch Recording (In/Out)",
+               true, edit.recordingPunchInOut.get());
     m.addItem (2, "Set Locators by Selected Region   Cmd+U");
     m.addSeparator();
     m.addItem (3, "Loop Bars 1-4 (4 Bars)");
@@ -1802,6 +1804,9 @@ void TimelineView::showCycleContextMenu()
                 tr.looping = true;
                 break;
             }
+            case 7:
+                safeThis->edit.recordingPunchInOut = ! safeThis->edit.recordingPunchInOut.get();
+                break;
             default: break;
         }
         safeThis->repaint();
@@ -2910,16 +2915,22 @@ void TimelineView::paint (juce::Graphics& g)
             g.drawRoundedRectangle (loopRect, 3.5f, 1.0f);
         }
 
-        // Auto-Punch In/Out crimson indicator bar when Transport -> Auto-Punch is active!
+        // Auto-Punch In/Out crimson indicator bar + vertical punch lines when Auto-Punch is active!
         if (edit.recordingPunchInOut.get())
         {
-            g.setColour (TabLogicTheme::kRecordRed.withAlpha (0.90f));
-            g.fillRoundedRectangle (loopRect.getX(), loopRect.getBottom() - 4.5f, loopRect.getWidth(), 4.5f, 2.0f);
-            if (loopRect.getWidth() >= 72.0f)
+            const float ph = transport.looping.get() ? 5.5f : loopRect.getHeight();
+            const float py = transport.looping.get() ? (loopRect.getBottom() - ph) : loopRect.getY();
+            g.setColour (TabLogicTheme::kRecordRed.withAlpha (0.92f));
+            g.fillRoundedRectangle (loopRect.getX(), py, loopRect.getWidth(), ph, 2.5f);
+            g.setColour (TabLogicTheme::kRecordRed.withAlpha (0.48f));
+            g.drawVerticalLine (static_cast<int> (loopRect.getX()), rulerY, bounds.getHeight());
+            g.drawVerticalLine (static_cast<int> (loopRect.getRight()), rulerY, bounds.getHeight());
+            if (loopRect.getWidth() >= 76.0f)
             {
                 g.setColour (TabLogicTheme::kCreamText);
-                g.setFont (TabLogicTheme::lcdFont (7.6f));
-                g.drawText ("PUNCH IN/OUT", loopRect.toNearestInt().reduced (6, 0), juce::Justification::centredRight);
+                g.setFont (TabLogicTheme::lcdFont (8.2f));
+                g.drawText ("AUTO-PUNCH", loopRect.toNearestInt().reduced (6, 0),
+                            transport.looping.get() ? juce::Justification::centredRight : juce::Justification::centred);
             }
         }
     }

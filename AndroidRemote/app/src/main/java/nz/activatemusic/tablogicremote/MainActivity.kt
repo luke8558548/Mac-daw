@@ -819,6 +819,7 @@ fun TabLogicRemoteRoot(
             onScanBle = { startBluetoothWithPermissions() },
             onSelectBleDevice = { conn.connectToBleAddress(it.address) },
             onDisconnectBle = { conn.disconnectBle(true) },
+            onAutoDiscoverWifi = { onFound -> conn.discoverStageMacAndConnect(onFound) },
             onConnectHttp = { conn.connectHttp(it) },
             onDismiss = { showConnectSheet = false }
         )
@@ -2608,10 +2609,11 @@ private fun ConnectionDialog(
     onScanBle: () -> Unit,
     onSelectBleDevice: (DiscoveredBleMac) -> Unit,
     onDisconnectBle: () -> Unit,
+    onAutoDiscoverWifi: ((String) -> Unit) -> Unit,
     onConnectHttp: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var urlText by remember { mutableStateOf(initialHttpUrl) }
+    var urlText by remember(initialHttpUrl) { mutableStateOf(initialHttpUrl) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2658,8 +2660,15 @@ private fun ConnectionDialog(
 
                 HorizontalDivider(color = WalnutEdge)
 
-                // Fallback: USB-C Cable (adb reverse / tether) or Wi-Fi Hotspot
-                Text("2. USB-C CABLE / HOTSPOT FALLBACK", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                // Fallback: Auto-Find Wi-Fi Mac (UDP 8768) or USB-C Cable
+                Text("2. WI-FI AUTO-FIND / USB-C FALLBACK", color = AmberTape, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Button(
+                    onClick = { onAutoDiscoverWifi { found -> urlText = found } },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF234D66)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("AUTO-FIND STAGE MAC ON WI-FI", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                }
                 OutlinedTextField(
                     value = urlText,
                     onValueChange = { urlText = it },

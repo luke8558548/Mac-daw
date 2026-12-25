@@ -233,6 +233,8 @@ public:
         port = listenPort;
         if (! listener.createListener (port))
             return false;
+        // Bind Stage UDP Auto-Discovery responder on port 8768 (zero IP typing on tablet!)
+        udpDiscovery.bindToPort (listenPort + 3);
         running.store (true);
         startThread();
         return true;
@@ -242,6 +244,7 @@ public:
     {
         running.store (false);
         listener.close();
+        udpDiscovery.shutdown();
         signalThreadShouldExit();
         stopThread (800);
     }
@@ -274,11 +277,33 @@ public:
     std::function<void (const juce::String& cmd, const juce::String& arg1, const juce::String& arg2)> onCommand;
 
 private:
+    void pollUdpDiscovery()
+    {
+        if (udpDiscovery.getBoundPort() <= 0) return;
+        if (udpDiscovery.waitUntilReady (true, 0) <= 0) return;
+        char buf[256] = {};
+        juce::String senderIp;
+        int senderPort = 0;
+        const int n = udpDiscovery.read (buf, sizeof (buf) - 1, false, senderIp, senderPort);
+        if (n > 0 && juce::String (buf, static_cast<size_t> (n)).contains ("PROSODY_STAGE_DISCOVER"))
+        {
+            juce::String song;
+            {
+                const juce::SpinLock::ScopedLockType sl (snapLock);
+                song = snapshot.songTitle;
+            }
+            const juce::String reply = "{\"app\":\"Prosody Stage\",\"port\":" + juce::String (port)
+                                     + ",\"song\":\"" + song.replace ("\"", "") + "\"}";
+            udpDiscovery.write (senderIp, senderPort, reply.toRawUTF8(), static_cast<int> (reply.getNumBytesAsUTF8()));
+        }
+    }
+
     void run() override
     {
         while (! threadShouldExit() && running.load())
         {
-            if (listener.waitUntilReady (true, 250) <= 0)
+            pollUdpDiscovery();
+            if (listener.waitUntilReady (true, 120) <= 0)
                 continue;
             std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
             if (client == nullptr) continue;
@@ -310,6 +335,11 @@ private:
                     juce::MessageManager::callAsync ([cb, cmd, a1, a2] { cb (cmd, a1, a2); });
                 }
                 sendHttp (*client, "application/json", "{\"ok\":true}");
+            }
+            else if (path.startsWith ("/api/ping"))
+            {
+                sendHttp (*client, "application/json",
+                          "{\"ok\":true,\"app\":\"Prosody Stage\",\"port\":" + juce::String (port) + "}");
             }
             else if (path.startsWith ("/api/state"))
             {
@@ -414,6 +444,7 @@ poll(); setInterval(poll,800);
     }
 
     juce::StreamingSocket listener;
+    juce::DatagramSocket udpDiscovery { true };
     std::atomic<bool> running { false };
     int port = 8765;
     juce::SpinLock snapLock;

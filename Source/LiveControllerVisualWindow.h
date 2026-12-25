@@ -668,33 +668,50 @@ private:
                                       kKlFCc[c], false, "FADER " + juce::String (c + 1), kKlFTgt[c], kKlFad[c], juce::Colour (kKlFCol[c]) });
             }
         }
-        else // Nektar Keys + Pedals
+        else // Nektar Impact LX88+ / Panorama P6 Full Hardware Console + Pedals
         {
-            auto inner = chassis.reduced (24.0f, 20.0f);
-            inner.removeFromTop (48.0f);
-            auto faderArea = inner.removeFromLeft (inner.getWidth() * 0.50f);
-            inner.removeFromLeft (20.0f);
-            const float fw = faderArea.getWidth() / 4.0f;
-            static const char* kNf[4] = { "L1 PIANO", "L2 PAD", "L3 LEAD", "L4 BASS" };
-            static const juce::uint32 kNc[4] = { 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c };
-            for (int i = 0; i < 4; ++i)
-                controls.push_back ({ ControlSpec::Shape::Fader, faderArea.removeFromLeft (fw).reduced (10.0f, 8.0f),
-                                      73 + i, false, "FADER " + juce::String (i + 1), "lvol:" + juce::String (i), kNf[i], juce::Colour (kNc[i]) });
+            auto inner = chassis.reduced (20.0f, 18.0f);
+            inner.removeFromTop (44.0f);
 
-            auto potRow = inner.removeFromTop (115.0f);
-            const float pw = potRow.getWidth() / 4.0f;
-            static const char* kNp[4] = { "BRIGHT", "SWELL", "WARMTH", "REVERB" };
-            static const char* kNt[4] = { "macro:0", "macro:1", "macro:2", "macro:6" };
-            for (int i = 0; i < 4; ++i)
-                controls.push_back ({ ControlSpec::Shape::Encoder, potRow.removeFromLeft (pw).reduced (6.0f, 6.0f),
-                                      77 + i, false, "POT " + juce::String (i + 1), kNt[i], kNp[i], TabLogicTheme::kAmberTape });
+            // Top Row: 8 Nektar Rotary Encoders (CC 21..28 -> Macros & FX!)
+            auto encRow = inner.removeFromTop (88.0f);
+            const float ew = encRow.getWidth() / 8.0f;
+            static const char* kNe[8] = { "BRIGHT", "SWELL", "WARMTH", "DRIVE", "MOD", "DELAY", "REVERB", "DRONE" };
+            static const juce::uint32 kNec[8] = { 0xffcfac77, 0xff9b66e0, 0xffe08b3e, 0xffd96357, 0xff46b5d8, 0xff36c9b8, 0xffb56ef5, 0xff46c77c };
+            for (int i = 0; i < 8; ++i)
+                controls.push_back ({ ControlSpec::Shape::Encoder, encRow.removeFromLeft (ew).reduced (4.0f, 3.0f),
+                                      21 + i, false, "POT " + juce::String (i + 1), "macro:" + juce::String (i), kNe[i], juce::Colour (kNec[i]) });
 
-            inner.removeFromTop (14.0f);
-            auto pedRow = inner.removeFromTop (110.0f);
-            controls.push_back ({ ControlSpec::Shape::Fader, pedRow.removeFromLeft (pedRow.getWidth() * 0.5f).reduced (16.0f, 4.0f),
+            inner.removeFromTop (10.0f);
+            auto botRow = inner;
+
+            // Left: 8 Nektar Mixer Faders (Faders 1..4 Layers, Faders 5..8 FX/Drone/Master!)
+            auto faderArea = botRow.removeFromLeft (botRow.getWidth() * 0.72f);
+            const float fw = faderArea.getWidth() / 8.0f;
+            static const int kNfCc[8] = { 73, 74, 75, 76, 77, 78, 79, 80 };
+            static const char* kNf[8] = { "L1 PIANO", "L2 PAD", "L3 LEAD", "L4 BASS", "MOD", "DELAY", "REVERB", "DRONE" };
+            static const char* kNfT[8] = { "lvol:0", "lvol:1", "lvol:2", "lvol:3", "macro:4", "macro:5", "macro:6", "droneVol" };
+            static const juce::uint32 kNc[8] = { 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c, 0xff5cd4f2, 0xff36c9b8, 0xffb56ef5, 0xffcfac77 };
+            for (int i = 0; i < 8; ++i)
+                controls.push_back ({ ControlSpec::Shape::Fader, faderArea.removeFromLeft (fw).reduced (4.0f, 4.0f),
+                                      kNfCc[i], false, "FADER " + juce::String (i + 1), kNfT[i], kNf[i], juce::Colour (kNc[i]) });
+
+            botRow.removeFromLeft (12.0f);
+
+            // Right: Nektar Transport Strip (Prev/Next Patch, Scene A/B) + Expression & Sustain Pedals!
+            auto transRow = botRow.removeFromTop (44.0f);
+            const float tw = transRow.getWidth() / 2.0f;
+            controls.push_back ({ ControlSpec::Shape::Button, transRow.removeFromLeft (tw).reduced (3.0f, 3.0f),
+                                  104, false, "PATCH -", "patchPrev", "PREV PATCH", juce::Colour (0xff46b5d8) });
+            controls.push_back ({ ControlSpec::Shape::Button, transRow.reduced (3.0f, 3.0f),
+                                  105, false, "PATCH +", "patchNext", "NEXT PATCH", juce::Colour (0xff46c77c) });
+
+            botRow.removeFromTop (6.0f);
+            auto pedRow = botRow;
+            controls.push_back ({ ControlSpec::Shape::Fader, pedRow.removeFromLeft (pedRow.getWidth() * 0.52f).reduced (6.0f, 4.0f),
                                   11, false, "EXPR PEDAL", "macro:1", "PAD SWELL", juce::Colour (0xff9b66e0) });
-            controls.push_back ({ ControlSpec::Shape::Button, pedRow.reduced (16.0f, 20.0f),
-                                  64, false, "SUSTAIN", "sustain", "HOLD (SPILLOVER)", juce::Colour (0xff46c77c) });
+            controls.push_back ({ ControlSpec::Shape::Button, pedRow.reduced (6.0f, 24.0f),
+                                  64, false, "SUSTAIN", "sustain", "HOLD\nSPILLOVER", juce::Colour (0xff46c77c) });
         }
     }
 
@@ -887,9 +904,10 @@ private:
 
         auto topLbl = b.removeFromTop (12.0f);
         auto botLbl = b.removeFromBottom (14.0f);
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.68f));
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
         g.setFont (TabLogicTheme::lcdFont (7.6f));
-        g.drawText ("CC" + juce::String (c.cc), topLbl.toNearestInt(), juce::Justification::centred);
+        g.drawText ("CC" + juce::String (c.cc) + " " + juce::String (juce::roundToInt (val * 100.0f)) + "%",
+                    topLbl.toNearestInt(), juce::Justification::centred);
 
         const float sz = juce::jlimit (22.0f, 34.0f, juce::jmin (b.getWidth(), b.getHeight()) - 2.0f);
         auto kr = b.withSizeKeepingCentre (sz, sz);

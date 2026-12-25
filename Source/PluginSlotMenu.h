@@ -1069,6 +1069,60 @@ namespace TabLogicPluginSlots
                         dismissPopover();
                     };
                     addAndMakeVisible (moveDnBtn);
+
+                    if (! isMasterTarget && track != nullptr)
+                    {
+                        const auto curScId = existing->getSidechainSourceID();
+                        juce::String scLbl = "SC: Off";
+                        if (curScId.isValid())
+                            if (auto* scTr = te::findTrackForID (edit, curScId))
+                                scLbl = "SC: " + scTr->getName().substring (0, 8);
+                        sidechainBtn.setButtonText (scLbl);
+                        sidechainBtn.setColour (juce::TextButton::buttonColourId,
+                                                curScId.isValid() ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
+                        sidechainBtn.setTooltip ("1-Click Sidechain Input (e.g. route Kick -> Bass/Pad Compressor)");
+                        sidechainBtn.onClick = [this]
+                        {
+                            if (existing == nullptr) return;
+                            juce::PopupMenu scm;
+                            scm.addSectionHeader ("SIDECHAIN KEY INPUT");
+                            const auto curId = existing->getSidechainSourceID();
+                            scm.addItem (1, "None (Internal)", true, ! curId.isValid());
+                            scm.addSeparator();
+                            int mid = 10;
+                            for (auto* src : te::getAudioTracks (edit))
+                            {
+                                if (src == nullptr || src == track || static_cast<bool> (src->state.getProperty ("isAuxBus", false))) { ++mid; continue; }
+                                scm.addItem (mid, src->getName(), true, curId == src->itemID);
+                                ++mid;
+                            }
+                            juce::Component::SafePointer<PluginPickerPopover> safePop (this);
+                            scm.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&sidechainBtn),
+                                               [safePop] (int res)
+                            {
+                                if (safePop == nullptr || safePop->existing == nullptr || res == 0) return;
+                                if (res == 1)
+                                {
+                                    safePop->existing->setSidechainSourceID ({});
+                                    safePop->existing->state.removeProperty ("prosodySidechainName", nullptr);
+                                }
+                                else if (res >= 10)
+                                {
+                                    auto allTr = te::getAudioTracks (safePop->edit);
+                                    const int idx = res - 10;
+                                    if (idx >= 0 && idx < allTr.size() && allTr[idx] != nullptr)
+                                    {
+                                        safePop->existing->setSidechainSourceID (allTr[idx]->itemID);
+                                        safePop->existing->state.setProperty ("prosodySidechainName", allTr[idx]->getName(), nullptr);
+                                    }
+                                }
+                                safePop->edit.restartPlayback();
+                                if (safePop->changedCb) safePop->changedCb();
+                                safePop->dismissPopover();
+                            });
+                        };
+                        addAndMakeVisible (sidechainBtn);
+                    }
                 }
             }
 
@@ -1228,16 +1282,21 @@ namespace TabLogicPluginSlots
                 auto act = a.removeFromTop (26);
                 if (kind == SlotKind::AudioFx)
                 {
-                    moveDnBtn.setBounds (act.removeFromRight (28));
+                    moveDnBtn.setBounds (act.removeFromRight (26));
+                    act.removeFromRight (3);
+                    moveUpBtn.setBounds (act.removeFromRight (26));
                     act.removeFromRight (4);
-                    moveUpBtn.setBounds (act.removeFromRight (28));
-                    act.removeFromRight (6);
+                    if (! isMasterTarget && track != nullptr)
+                    {
+                        sidechainBtn.setBounds (act.removeFromRight (76));
+                        act.removeFromRight (4);
+                    }
                 }
-                const int bw = (act.getWidth() - 10) / 3;
+                const int bw = (act.getWidth() - 8) / 3;
                 openGuiBtn.setBounds (act.removeFromLeft (bw));
-                act.removeFromLeft (5);
+                act.removeFromLeft (4);
                 bypassBtn.setBounds  (act.removeFromLeft (bw));
-                act.removeFromLeft (5);
+                act.removeFromLeft (4);
                 removeBtn.setBounds  (act);
             }
 
@@ -1568,6 +1627,7 @@ namespace TabLogicPluginSlots
         juce::TextButton removeBtn  { "No Plug-in" };
         juce::TextButton moveUpBtn  { "Up" };
         juce::TextButton moveDnBtn  { "Dn" };
+        juce::TextButton sidechainBtn { "SC: Off" };
 
         juce::TextEditor searchBox;
         juce::OwnedArray<juce::TextButton> quickStockBtns;

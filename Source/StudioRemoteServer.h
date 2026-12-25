@@ -39,6 +39,9 @@ public:
         bool eqOn = false;       // Track EQ active (Pro-Q 4 or Revamp EQ)
         bool fxOn = false;       // Track Audio FX active (not bypassed)
         int fxCount = 0;         // Number of Audio FX inserts on track
+        juce::String stackName;  // Summing Stack name if inside a Track Stack
+        int groupIdx = 0;        // Phase-Locked Multi-Track Group (0 = None, 1..8)
+        juce::var eqJson;        // Live 7-Band Revamp EQ JSON for Prosody Touch LAN Sync
     };
 
     struct NoteSnap
@@ -118,6 +121,8 @@ public:
             to->setProperty ("eqOn", t.eqOn);
             to->setProperty ("fxOn", t.fxOn);
             to->setProperty ("fxCnt", t.fxCount);
+            if (t.stackName.isNotEmpty()) to->setProperty ("stack", t.stackName);
+            if (t.groupIdx > 0)           to->setProperty ("grp", t.groupIdx);
             tracksArr.add (juce::var (to));
         }
         o->setProperty ("tracks", tracksArr);
@@ -139,6 +144,37 @@ public:
         }
         o->setProperty ("notes", notesArr);
 
+        return juce::JSON::toString (juce::var (o), true);
+    }
+
+    /** Rich JSON export for Prosody Touch Direct LAN Wi-Fi Sync (includes 7-band Revamp EQ + Stacks + Groups). */
+    static juce::String toTouchExportJson (const StateSnapshot& s)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("app", "Prosody Studio");
+        o->setProperty ("song", s.songTitle);
+        o->setProperty ("key", s.songKey);
+        o->setProperty ("bpm", std::round (s.bpm * 10.0) * 0.1);
+        o->setProperty ("masterVolDb", std::round (s.masterVolDb * 10.0f) * 0.1f);
+        juce::Array<juce::var> arr;
+        for (const auto& t : s.tracks)
+        {
+            auto* to = new juce::DynamicObject();
+            to->setProperty ("index", t.index);
+            to->setProperty ("name", t.name);
+            to->setProperty ("color", t.colourHex);
+            to->setProperty ("volDb", std::round (t.volDb * 10.0f) * 0.1f);
+            to->setProperty ("pan", std::round (t.pan * 100.0f) * 0.01f);
+            to->setProperty ("mute", t.mute);
+            to->setProperty ("solo", t.solo);
+            to->setProperty ("send1Db", std::round (t.send1Db * 10.0f) * 0.1f);
+            to->setProperty ("send2Db", std::round (t.send2Db * 10.0f) * 0.1f);
+            to->setProperty ("stackName", t.stackName);
+            to->setProperty ("groupIdx", t.groupIdx);
+            if (! t.eqJson.isVoid()) to->setProperty ("eq", t.eqJson);
+            arr.add (juce::var (to));
+        }
+        o->setProperty ("tracks", arr);
         return juce::JSON::toString (juce::var (o), true);
     }
 
@@ -225,6 +261,7 @@ public:
 
     // Dispatched cleanly on the JUCE Message Thread!
     std::function<void (const ParsedCommand&)> onCommand;
+    std::function<void (const juce::String& jsonBody)> onTouchMixImport;
 
 private:
     void pollUdpDiscovery()
@@ -258,18 +295,43 @@ private:
             std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
             if (client == nullptr) continue;
 
-            char reqBuf[4096] = {};
-            const int n = client->read (reqBuf, sizeof (reqBuf) - 1, false);
-            if (n <= 0) continue;
+            juce::MemoryBlock reqData;
+            char chunk[4096];
+            int totalRead = 0;
+            while (totalRead < 65536)
+            {
+                const int n = client->read (chunk, sizeof (chunk), false);
+                if (n <= 0) break;
+                reqData.append (chunk, static_cast<size_t> (n));
+                totalRead += n;
+                const auto curStr = reqData.toString();
+                const int hdrEnd = curStr.indexOf ("\r\n\r\n");
+                if (hdrEnd >= 0)
+                {
+                    int contentLen = 0;
+                    for (const auto& line : juce::StringArray::fromLines (curStr.substring (0, hdrEnd)))
+                        if (line.startsWithIgnoreCase ("Content-Length:"))
+                            contentLen = line.fromFirstOccurrenceOf (":", false, false).trim().getIntValue();
+                    const int bodyHave = totalRead - (hdrEnd + 4);
+                    if (bodyHave >= contentLen) break;
+                }
+                if (client->waitUntilReady (true, 80) <= 0) break;
+            }
+            if (totalRead <= 0) { client->close(); continue; }
 
-            const juce::String req (reqBuf, static_cast<size_t> (n));
+            const juce::String req = reqData.toString();
             const auto firstLine = req.upToFirstOccurrenceOf ("\r\n", false, false);
+            const auto method = firstLine.upToFirstOccurrenceOf (" ", false, false);
             const auto path = firstLine.fromFirstOccurrenceOf (" ", false, false)
                                        .upToFirstOccurrenceOf (" ", false, false);
 
             lastClientPollSec.store (juce::Time::getMillisecondCounterHiRes() * 0.001, std::memory_order_relaxed);
 
-            if (path.startsWith ("/api/cmd"))
+            if (method == "OPTIONS")
+            {
+                sendCorsPreflight (*client);
+            }
+            else if (path.startsWith ("/api/cmd"))
             {
                 const auto pc = parseQueryString (path.fromFirstOccurrenceOf ("?", false, false));
                 if (pc.cmd.isNotEmpty() && onCommand)
@@ -288,6 +350,30 @@ private:
                 }
                 sendHttp (*client, "application/json", toCompactJson (copy));
             }
+            else if (path.startsWith ("/api/touch/export"))
+            {
+                StateSnapshot copy;
+                {
+                    const juce::SpinLock::ScopedLockType sl (snapLock);
+                    copy = snapshot;
+                }
+                sendHttp (*client, "application/json", toTouchExportJson (copy));
+            }
+            else if (path.startsWith ("/api/touch/import"))
+            {
+                const int hdrEnd = req.indexOf ("\r\n\r\n");
+                const auto body = (hdrEnd >= 0) ? req.substring (hdrEnd + 4).trim() : juce::String();
+                if (body.startsWith ("{") && onTouchMixImport)
+                {
+                    auto cb = onTouchMixImport;
+                    juce::MessageManager::callAsync ([cb, body] { cb (body); });
+                    sendHttp (*client, "application/json", "{\"ok\":true,\"applied\":true}");
+                }
+                else
+                {
+                    sendHttp (*client, "application/json", "{\"ok\":false,\"error\":\"Empty JSON body\"}");
+                }
+            }
             else if (path.startsWith ("/api/ping"))
             {
                 sendHttp (*client, "application/json",
@@ -303,6 +389,19 @@ private:
         }
     }
 
+    static void sendCorsPreflight (juce::StreamingSocket& sock)
+    {
+        juce::String hdr;
+        hdr << "HTTP/1.1 204 No Content\r\n"
+            << "Access-Control-Allow-Origin: *\r\n"
+            << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            << "Access-Control-Allow-Headers: Content-Type\r\n"
+            << "Access-Control-Allow-Private-Network: true\r\n"
+            << "Content-Length: 0\r\n"
+            << "Connection: close\r\n\r\n";
+        sock.write (hdr.toRawUTF8(), static_cast<int> (hdr.getNumBytesAsUTF8()));
+    }
+
     static void sendHttp (juce::StreamingSocket& sock, const juce::String& contentType, const juce::String& body)
     {
         const auto utf8 = body.toRawUTF8();
@@ -312,6 +411,7 @@ private:
             << "Content-Type: " << contentType << "\r\n"
             << "Content-Length: " << len << "\r\n"
             << "Access-Control-Allow-Origin: *\r\n"
+            << "Access-Control-Allow-Private-Network: true\r\n"
             << "Cache-Control: no-store\r\n"
             << "Connection: close\r\n\r\n";
         sock.write (hdr.toRawUTF8(), static_cast<int> (hdr.getNumBytesAsUTF8()));

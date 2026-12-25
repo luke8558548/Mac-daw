@@ -29,9 +29,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
+import org.json.JSONObject
 import java.util.UUID
 
 /**
@@ -298,6 +302,49 @@ class StageConnectionManager(private val context: Context) {
     // =========================================================================
     // USB-C / LOCAL WI-FI HTTP FALLBACK
     // =========================================================================
+    /** Broadcasts UDP discovery ping on port 8768 to auto-find Prosody Stage on Wi-Fi (zero IP typing!). */
+    fun discoverStageMacAndConnect(onFound: ((String) -> Unit)? = null) {
+        disconnectBle(disableAutoReconnect = true)
+        _mode.value = TransportMode.USB_OR_WIFI_HTTP
+        _statusText.value = "Scanning Wi-Fi for Prosody Stage..."
+        scope.launch {
+            val found = discoverStageMacViaUdp(850)
+            if (found != null) {
+                _httpUrl.value = found
+                _statusText.value = "Found Stage Mac: $found"
+                onFound?.invoke(found)
+                connectHttp(found)
+            } else {
+                _statusText.value = "No Stage Mac replied on Wi-Fi"
+            }
+        }
+    }
+
+    private fun discoverStageMacViaUdp(timeoutMs: Int = 650): String? {
+        var sock: DatagramSocket? = null
+        return try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = timeoutMs
+            }
+            val msg = "PROSODY_STAGE_DISCOVER".toByteArray(Charsets.UTF_8)
+            sock.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), 8768))
+            val buf = ByteArray(512)
+            val rx = DatagramPacket(buf, buf.size)
+            sock.receive(rx)
+            val reply = String(rx.data, 0, rx.length, Charsets.UTF_8).trim()
+            val senderIp = rx.address?.hostAddress ?: return null
+            if (reply.contains("Prosody Stage")) {
+                val port = try { JSONObject(reply).optInt("port", 8765) } catch (_: Exception) { 8765 }
+                "http://$senderIp:$port"
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { sock?.close() } catch (_: Exception) {}
+        }
+    }
+
     fun connectHttp(baseUrl: String) {
         disconnectBle(disableAutoReconnect = true)
         val clean = baseUrl.trim().trimEnd('/')

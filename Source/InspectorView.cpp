@@ -1102,7 +1102,11 @@ void InspectorView::refreshFromEdit()
             auto& slot = fxSlots[static_cast<size_t> (s)];
             if (s < fxs.size())
             {
-                slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
+                juce::String fxDisp = fxs[s]->getName();
+                const auto scName = ProsodySidechainRouter::getPluginSidechainName (edit, *fxs[s]);
+                if (scName.isNotEmpty())
+                    fxDisp += " [SC: " + scName.substring (0, 8) + "]";
+                slot.setSlotState (fxDisp, true, ! fxs[s]->isEnabled());
                 slot.bindMixPlugin (fxs[s]);
             }
             else
