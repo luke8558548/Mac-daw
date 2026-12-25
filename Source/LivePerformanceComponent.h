@@ -643,6 +643,7 @@ public:
         bool isBuiltInDemo = false;
         std::vector<SongPatch> patches;
         int activePatchIdx = 0;
+        bool patchesExpanded = false;
     };
 
     LivePerformanceComponent()
@@ -1865,7 +1866,20 @@ public:
                 {
                     if (row.isSongHeader)
                     {
-                        loadSongByIndex (row.songIdx);
+                        if (row.songIdx == currentSongIdx
+                            && currentSongIdx >= 0
+                            && currentSongIdx < static_cast<int> (setlist.size()))
+                        {
+                            // Clicking the already-active song toggles its patches open/compressed under the arrow!
+                            auto& cur = setlist[static_cast<size_t> (currentSongIdx)];
+                            cur.patchesExpanded = ! cur.patchesExpanded;
+                            ensureActiveSetlistRowVisible();
+                            repaint (setlistBounds);
+                        }
+                        else
+                        {
+                            loadSongByIndex (row.songIdx, true);
+                        }
                     }
                     else
                     {
@@ -1964,6 +1978,15 @@ public:
         }
         if (key.getKeyCode() == juce::KeyPress::rightKey) { loadSongByIndex (currentSongIdx + 1); return true; }
         if (key.getKeyCode() == juce::KeyPress::leftKey)  { loadSongByIndex (currentSongIdx - 1); return true; }
+        if (key == juce::KeyPress::returnKey
+            && currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+        {
+            auto& cur = setlist[static_cast<size_t> (currentSongIdx)];
+            cur.patchesExpanded = ! cur.patchesExpanded;
+            ensureActiveSetlistRowVisible();
+            repaint (setlistBounds);
+            return true;
+        }
 
         if (key.getTextCharacter() == 'a' || key.getTextCharacter() == 'A') { recallSceneMode (0); return true; }
         if (key.getTextCharacter() == 'b' || key.getTextCharacter() == 'B') { recallSceneMode (1); return true; }
@@ -1988,6 +2011,15 @@ public:
         auto& curSong = setlist[static_cast<size_t> (currentSongIdx)];
         const int numPatches = static_cast<int> (curSong.patches.size());
         const int curPatch = (numPatches > 0) ? juce::jlimit (0, numPatches - 1, curSong.activePatchIdx) : -1;
+
+        // If the active song is currently compressed under its arrow, Up/Down steps cleanly between Songs!
+        if (! curSong.patchesExpanded)
+        {
+            const int targetSong = currentSongIdx + (delta > 0 ? 1 : -1);
+            if (targetSong >= 0 && targetSong < numSongs)
+                loadSongByIndex (targetSong, false);
+            return;
+        }
 
         if (delta > 0)
         {
@@ -4055,11 +4087,13 @@ private:
             if (k) k->setVisible (vis);
     }
 
-    void loadSongByIndex (int idx)
+    void loadSongByIndex (int idx, bool expandPatches = true)
     {
         if (setlist.empty()) return;
         idx = juce::jlimit (0, static_cast<int> (setlist.size()) - 1, idx);
         currentSongIdx = idx;
+        for (int si = 0; si < static_cast<int> (setlist.size()); ++si)
+            setlist[static_cast<size_t> (si)].patchesExpanded = (si == idx) ? expandPatches : false;
         const auto& song = setlist[static_cast<size_t> (idx)];
 
         for (auto& L : keysLayers) L.meter.setMeasurer (nullptr);
@@ -5003,8 +5037,9 @@ private:
         for (int si = 0; si < static_cast<int> (setlist.size()); ++si)
         {
             h += 31;
-            if (si == currentSongIdx)
-                h += static_cast<int> (setlist[static_cast<size_t> (si)].patches.size()) * 25 + 3;
+            const auto& s = setlist[static_cast<size_t> (si)];
+            if (si == currentSongIdx && s.patchesExpanded)
+                h += static_cast<int> (s.patches.size()) * 25 + 3;
         }
         return h;
     }
@@ -5035,16 +5070,19 @@ private:
                 const auto& s = setlist[static_cast<size_t> (si)];
                 activeTop = songY;
                 activeBottom = songY + 28;
-                for (int pi = 0; pi < static_cast<int> (s.patches.size()); ++pi)
+                if (s.patchesExpanded)
                 {
-                    if (pi == s.activePatchIdx)
+                    for (int pi = 0; pi < static_cast<int> (s.patches.size()); ++pi)
                     {
-                        activeTop = (pi == 0) ? songY : y;
-                        activeBottom = y + 22;
+                        if (pi == s.activePatchIdx)
+                        {
+                            activeTop = (pi == 0) ? songY : y;
+                            activeBottom = y + 22;
+                        }
+                        y += 25;
                     }
-                    y += 25;
+                    y += 3;
                 }
-                y += 3;
             }
         }
 
@@ -5098,6 +5136,7 @@ private:
         {
             const auto& s = setlist[static_cast<size_t> (si)];
             const bool isCurSong = (si == currentSongIdx);
+            const bool showPatches = (isCurSong && s.patchesExpanded);
 
             juce::Rectangle<int> songRow (setlistBounds.getX() + 8, y, setlistBounds.getWidth() - (8 + rightPad), 28);
             if (songRow.getBottom() > listTop && songRow.getY() < listBottom)
@@ -5111,18 +5150,22 @@ private:
 
                 g.setColour (isCurSong ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
                 g.setFont (TabLogicTheme::uiFont (9.8f, true));
-                const juce::String caret = isCurSong ? "v " : "> ";
+                const juce::String caret = showPatches ? "v " : "> ";
                 g.drawText (caret + juce::String (si + 1) + ". " + s.title,
                             songRow.reduced (6, 1).withHeight (14), juce::Justification::centredLeft, true);
                 g.setColour (TabLogicTheme::kMutedCream);
                 g.setFont (TabLogicTheme::lcdFont (7.8f));
-                g.drawText (juce::String (s.bpm, 0) + " BPM | " + s.key,
+                const juce::String subTxt = juce::String (s.bpm, 0) + " BPM | " + s.key
+                                            + ((! showPatches && ! s.patches.empty())
+                                                   ? (" | " + juce::String (static_cast<int> (s.patches.size())) + "p")
+                                                   : "");
+                g.drawText (subTxt,
                             songRow.reduced (14, 1).withTrimmedTop (14), juce::Justification::centredLeft, true);
             }
             y += 31;
 
-            // Show indented Patches/Presets directly underneath the active Song (MainStage style!)
-            if (isCurSong)
+            // Show indented Patches/Presets directly underneath the active Song when expanded (click song again to compress!)
+            if (showPatches)
             {
                 for (int pi = 0; pi < static_cast<int> (s.patches.size()); ++pi)
                 {
