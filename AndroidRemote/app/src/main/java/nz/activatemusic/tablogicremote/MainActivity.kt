@@ -249,6 +249,7 @@ private fun findBestChartForSong(songTitle: String, charts: List<ChartFileItem>)
 
 class MainActivity : ComponentActivity() {
     private lateinit var conn: StageConnectionManager
+    private lateinit var studioConn: StudioConnectionManager
     private val pageTurnEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -256,6 +257,7 @@ class MainActivity : ComponentActivity() {
         // Never dim or sleep the Samsung Fold / Tab Ultra during a live set!
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         conn = StageConnectionManager(applicationContext)
+        studioConn = StudioConnectionManager(applicationContext)
 
         setContent {
             MaterialTheme(
@@ -268,7 +270,7 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = BgDeepForest) {
-                    TabLogicRemoteRoot(conn, pageTurnEvents)
+                    TabLogicRemoteRoot(conn, studioConn, pageTurnEvents)
                 }
             }
         }
@@ -294,11 +296,16 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         conn.release()
+        studioConn.release()
     }
 }
 
 @Composable
-fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<Int>) {
+fun TabLogicRemoteRoot(
+    conn: StageConnectionManager,
+    studioConn: StudioConnectionManager,
+    pageTurnFlow: SharedFlow<Int>
+) {
     val ctx = LocalContext.current
     val stage by conn.state.collectAsState()
     val connected by conn.connected.collectAsState()
@@ -311,6 +318,10 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
     var showConnectSheet by remember { mutableStateOf(false) }
     var showLayoutSheet by remember { mutableStateOf(false) }
     val prefs = remember { ctx.getSharedPreferences("prosody_remote_prefs", Context.MODE_PRIVATE) }
+    var activeRemoteMode by remember { mutableStateOf(prefs.getString("remote_mode", "stage") ?: "stage") }
+    LaunchedEffect(activeRemoteMode) {
+        studioConn.setPollingEnabled(activeRemoteMode == "studio")
+    }
     var showStartupMenu by remember { mutableStateOf(prefs.getBoolean("show_welcome_on_launch", true)) }
     var showWelcomeOnLaunchPref by remember { mutableStateOf(prefs.getBoolean("show_welcome_on_launch", true)) }
     var layoutConfig by remember { mutableStateOf(loadLayoutConfig(prefs, "active_layout")) }
@@ -416,6 +427,49 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
         val isFoldUnfolded = maxWidth in 540.dp..839.dp // Samsung Galaxy Z Fold unfolded (hinge-aware dual pane)
 
         Column(modifier = Modifier.fillMaxSize()) {
+            // Top-Level Prosody Mode Switcher: STAGE REMOTE  <->  STUDIO DAW REMOTE
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0C110F))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "PROSODY REMOTE",
+                    color = AmberTape,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.1.sp
+                )
+                Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CardDark)
+                        .border(1.dp, WalnutEdge, RoundedCornerShape(8.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StageTogglePill("STAGE REMOTE", activeRemoteMode == "stage", AmberTape) {
+                        activeRemoteMode = "stage"
+                        prefs.edit().putString("remote_mode", "stage").apply()
+                    }
+                    StageTogglePill("STUDIO DAW REMOTE", activeRemoteMode == "studio", CyanAccent) {
+                        activeRemoteMode = "studio"
+                        prefs.edit().putString("remote_mode", "studio").apply()
+                        showStartupMenu = false
+                    }
+                }
+            }
+
+            if (activeRemoteMode == "studio") {
+                StudioRemoteRoot(
+                    studioConn = studioConn,
+                    compact = !isTabUltra && !isFoldUnfolded
+                )
+            } else {
             TopStageHeader(
                 stage = stage,
                 connected = connected,
@@ -700,6 +754,7 @@ fun TabLogicRemoteRoot(conn: StageConnectionManager, pageTurnFlow: SharedFlow<In
                     }
                 }
             }
+            } // end else stage remote mode
         }
 
         // Pure visual Dark Venue Stage Dimmer overlay (does NOT intercept any touch gestures)

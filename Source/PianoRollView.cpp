@@ -70,6 +70,44 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
 {
     setWantsKeyboardFocus (true);
 
+    auto styleDropBtn = [] (juce::TextButton& b, const juce::String& tip)
+    {
+        b.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark.brighter (0.04f));
+        b.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText.withAlpha (0.88f));
+        b.setTooltip (tip);
+    };
+    styleDropBtn (editMenuBtn,      "Piano Roll Edit (Undo, Select All, Split, Glue, Transpose)");
+    styleDropBtn (functionsMenuBtn, "MIDI Functions (Quantize, Legato, Humanize, Strum, Fixed Vel, Speed, Reverse, Invert, Melodyne)");
+    styleDropBtn (viewMenuBtn,      "Editor View (Inspector, Velocity/CC Lane, Ghost Notes, Collapse Mode, Catch, Live Write Auto)");
+    editMenuBtn.onClick      = [this] { showEditLocalMenu(); };
+    functionsMenuBtn.onClick = [this] { showFunctionsLocalMenu(); };
+    viewMenuBtn.onClick      = [this] { showViewLocalMenu(); };
+    addAndMakeVisible (editMenuBtn);
+    addAndMakeVisible (functionsMenuBtn);
+    addAndMakeVisible (viewMenuBtn);
+
+    inspIconBtn.onClick = [this]
+    {
+        showLocalInspector = ! showLocalInspector;
+        updateToolbarColours();
+        resized();
+        repaint();
+    };
+    laneIconBtn.onClick  = [this] { setControllerLaneVisible (! showControllerLane); };
+    catchIconBtn.onClick = [this] { setCatchEnabled (! catchPlayhead); };
+    snapIconBtn.onClick  = [this] { setSnapToGrid (! snapToGrid); };
+    addAndMakeVisible (inspIconBtn);
+    addAndMakeVisible (laneIconBtn);
+    addAndMakeVisible (catchIconBtn);
+    addAndMakeVisible (snapIconBtn);
+
+    toolbarNoteLcd.setFont (TabLogicTheme::lcdFont (10.5f));
+    toolbarNoteLcd.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
+    toolbarNoteLcd.setJustificationType (juce::Justification::centred);
+    toolbarNoteLcd.setText ("C4   1 1 1", juce::dontSendNotification);
+    addAndMakeVisible (toolbarNoteLcd);
+
+    // Keep legacy buttons wired internally (hidden in favor of Logic Edit/Functions/View + Icon toolbar!)
     localInspBtn.onClick = [this]
     {
         showLocalInspector = ! showLocalInspector;
@@ -77,19 +115,16 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
         resized();
         repaint();
     };
-    addAndMakeVisible (localInspBtn);
+    addChildComponent (localInspBtn);
 
     catchBtn.onClick = [this] { setCatchEnabled (! catchPlayhead); };
-    addAndMakeVisible (catchBtn);
+    addChildComponent (catchBtn);
 
-    snapBtn.setTooltip ("Snap to Grid ON/OFF (Cmd+Shift+G) - Turn off for free unquantized note placement (Logic Pro)");
     snapBtn.onClick = [this] { setSnapToGrid (! snapToGrid); };
-    addAndMakeVisible (snapBtn);
+    addChildComponent (snapBtn);
 
-    // Logic Pro Automation / Velocity Lane Show/Hide Toggle!
-    laneToggleBtn.setTooltip ("Show / Hide Velocity & MIDI CC Lane (like Logic Pro Automation button)");
     laneToggleBtn.onClick = [this] { setControllerLaneVisible (! showControllerLane); };
-    addAndMakeVisible (laneToggleBtn);
+    addChildComponent (laneToggleBtn);
 
     laneModeBox.addItem ("Velocity",        1);
     laneModeBox.addItem ("Sustain (CC64)",  2);
@@ -153,30 +188,24 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
         showGhostNotes = ghostBtn.getToggleState();
         repaint();
     };
-    addAndMakeVisible (ghostBtn);
+    addChildComponent (ghostBtn);
 
-    // Logic Pro 11.2 Collapse Mode: hides unused empty rows so wide piano voicings fit on one screen!
-    foldBtn.setTooltip ("Collapse Mode (Logic 11.2): Hide unused empty rows to show only played notes");
     foldBtn.onClick = [this] { setScaleFoldEnabled (! scaleFoldEnabled); };
-    addAndMakeVisible (foldBtn);
+    addChildComponent (foldBtn);
 
-    strumBtn.setTooltip ("MIDI Strum (Ableton 12): Gently roll chords upward with natural spacing");
-    strumBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
     strumBtn.onClick = [this]
     {
         applyStrumSelection (true, 0.045);
         if (onStatusMessage) onStatusMessage ("Applied gentle chord strum!");
     };
-    addAndMakeVisible (strumBtn);
+    addChildComponent (strumBtn);
 
-    humanBtn.setTooltip ("MIDI Humanize: Add subtle organic velocity & feel variation");
-    humanBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
     humanBtn.onClick = [this]
     {
         applyHumanizeVelocity();
         if (onStatusMessage) onStatusMessage ("Humanized note velocities for natural feel!");
     };
-    addAndMakeVisible (humanBtn);
+    addChildComponent (humanBtn);
 
     // Top-right Horizontal & Vertical Zoom Sliders (Logic Pro style)
     auto styleZoomLabel = [] (juce::Label& l)
@@ -420,6 +449,11 @@ void PianoRollView::updateToolbarColours()
     snapBtn.setButtonText (snapToGrid ? "Snap" : "Free");
     mark (laneToggleBtn, showControllerLane, TabLogicTheme::kForestAccent.darker (0.12f));
     mark (foldBtn,       scaleFoldEnabled,   TabLogicTheme::kForestAccent);
+
+    inspIconBtn.setToggleState  (showLocalInspector, juce::dontSendNotification);
+    laneIconBtn.setToggleState  (showControllerLane, juce::dontSendNotification);
+    catchIconBtn.setToggleState (catchPlayhead,      juce::dontSendNotification);
+    snapIconBtn.setToggleState  (snapToGrid,         juce::dontSendNotification);
 }
 
 void PianoRollView::setTrackIndex (int idx)
@@ -1862,52 +1896,173 @@ void PianoRollView::paint (juce::Graphics& g)
     TabLogicTheme::drawConsoleCardFrame (g, bounds, 8.0f);
 }
 
+void PianoRollView::showEditLocalMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("PIANO ROLL EDIT");
+    m.addItem (1, "Undo   Cmd+Z");
+    m.addItem (2, "Redo   Cmd+Shift+Z");
+    m.addSeparator();
+    m.addItem (3, "Select All Notes   Cmd+A");
+    m.addItem (4, "Split Region at Playhead");
+    m.addItem (5, "Glue Track Clips");
+    m.addSeparator();
+    m.addItem (6, "Transpose +1 Semitone");
+    m.addItem (7, "Transpose -1 Semitone");
+    m.addItem (8, "Transpose +1 Octave");
+    m.addItem (9, "Transpose -1 Octave");
+
+    juce::Component::SafePointer<PianoRollView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editMenuBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if      (id == 1) { safeThis->edit.getUndoManager().undo(); safeThis->repaint(); }
+        else if (id == 2) { safeThis->edit.getUndoManager().redo(); safeThis->repaint(); }
+        else if (id == 3) safeThis->selectAllNotes();
+        else if (id == 4) safeThis->splitAtPlayhead();
+        else if (id == 5) safeThis->glueTrackClips();
+        else if (id == 6) safeThis->transposeSelection (1);
+        else if (id == 7) safeThis->transposeSelection (-1);
+        else if (id == 8) safeThis->transposeSelection (12);
+        else if (id == 9) safeThis->transposeSelection (-12);
+    });
+}
+
+void PianoRollView::showFunctionsLocalMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("MIDI FUNCTIONS & TRANSFORM");
+    m.addItem (1, "Quantize Timing   Q");
+    m.addItem (2, "Force Legato");
+    m.addItem (3, "Humanize Velocity & Feel");
+    m.addItem (4, "Chord Strum (Gentle Roll)");
+    m.addSeparator();
+    m.addItem (5, "Fixed Velocity (100)");
+    m.addItem (6, "Half Speed (0.5x)");
+    m.addItem (7, "Double Speed (2x)");
+    m.addItem (8, "Reverse Notes");
+    m.addItem (9, "Invert Pitch");
+    m.addSeparator();
+    m.addItem (10, "Open Melodyne Pitch Editor (ARA)...");
+
+    juce::Component::SafePointer<PianoRollView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&functionsMenuBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if      (id == 1) safeThis->applyTimeQuantize();
+        else if (id == 2) safeThis->applyForceLegato();
+        else if (id == 3) safeThis->applyHumanizeVelocity();
+        else if (id == 4) safeThis->applyStrumSelection (true, 0.045);
+        else if (id == 5) safeThis->applyFixedVelocity (100);
+        else if (id == 6) safeThis->applyScaleSpeed (2.0);
+        else if (id == 7) safeThis->applyScaleSpeed (0.5);
+        else if (id == 8) safeThis->applyReverseNotes();
+        else if (id == 9) safeThis->applyInvertPitch();
+        else if (id == 10) safeThis->openMelodyneForSelectedTrack();
+    });
+}
+
+void PianoRollView::showViewLocalMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("PIANO ROLL VIEW (LOGIC PRO)");
+    m.addItem (1, "Show Editor Inspector", true, showLocalInspector);
+    m.addItem (2, "Show Velocity & CC Lane", true, showControllerLane);
+    m.addSeparator();
+    m.addItem (3, "Show Ghost Notes from Other Tracks", true, showGhostNotes);
+    m.addItem (4, "Collapse Mode (Hide Unused Pitch Rows)", true, scaleFoldEnabled);
+    m.addItem (5, "Catch Playhead", true, catchPlayhead);
+    m.addItem (6, "Snap to Grid", true, snapToGrid);
+    m.addSeparator();
+    m.addItem (7, "Live Automation Write", true, edit.getAutomationRecordManager().isWritingAutomation());
+    m.addSeparator();
+    juce::PopupMenu laneSub;
+    laneSub.addItem (10, "Velocity",        true, laneMode == LaneMode::Velocity);
+    laneSub.addItem (11, "Sustain (CC64)",  true, laneMode == LaneMode::Sustain);
+    laneSub.addItem (12, "Mod Wheel (CC1)", true, laneMode == LaneMode::Mod);
+    laneSub.addItem (13, "Pan Automation",  true, laneMode == LaneMode::Pan);
+    laneSub.addItem (14, "Volume Auto",     true, laneMode == LaneMode::TrackVolume);
+    laneSub.addItem (15, "Plugin Parameter...");
+    m.addSubMenu ("Controller Lane Parameter", laneSub);
+
+    juce::Component::SafePointer<PianoRollView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewMenuBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if      (id == 1) { safeThis->showLocalInspector = ! safeThis->showLocalInspector; safeThis->updateToolbarColours(); safeThis->resized(); safeThis->repaint(); }
+        else if (id == 2) safeThis->setControllerLaneVisible (! safeThis->showControllerLane);
+        else if (id == 3) { safeThis->showGhostNotes = ! safeThis->showGhostNotes; safeThis->ghostBtn.setToggleState (safeThis->showGhostNotes, juce::dontSendNotification); safeThis->repaint(); }
+        else if (id == 4) safeThis->setScaleFoldEnabled (! safeThis->scaleFoldEnabled);
+        else if (id == 5) safeThis->setCatchEnabled (! safeThis->catchPlayhead);
+        else if (id == 6) safeThis->setSnapToGrid (! safeThis->snapToGrid);
+        else if (id == 7)
+        {
+            const bool next = ! safeThis->edit.getAutomationRecordManager().isWritingAutomation();
+            safeThis->edit.getAutomationRecordManager().setWritingAutomation (next);
+            safeThis->autoWriteBtn.setToggleState (next, juce::dontSendNotification);
+            safeThis->repaint();
+        }
+        else if (id >= 10 && id <= 15)
+        {
+            safeThis->setControllerLaneVisible (true);
+            safeThis->laneModeBox.setSelectedId (id - 9, juce::sendNotificationSync);
+        }
+    });
+}
+
 void PianoRollView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kTopBarH)).reduced (8, 6);
 
-    localInspBtn.setBounds (bar.removeFromLeft (42));
+    // Clean Logic Pro Piano Roll Local Menu Bar: Edit v | Functions v | View v | [Insp] [Lane] [Catch] [Snap]
+    editMenuBtn.setBounds (bar.removeFromLeft (50));
     bar.removeFromLeft (4);
-    catchBtn.setBounds (bar.removeFromLeft (46));
+    functionsMenuBtn.setBounds (bar.removeFromLeft (78));
     bar.removeFromLeft (4);
-    snapBtn.setBounds (bar.removeFromLeft (44));
+    viewMenuBtn.setBounds (bar.removeFromLeft (52));
+    bar.removeFromLeft (8);
+
+    inspIconBtn.setBounds (bar.removeFromLeft (26));
+    bar.removeFromLeft (4);
+    laneIconBtn.setBounds (bar.removeFromLeft (26));
+    bar.removeFromLeft (4);
+    catchIconBtn.setBounds (bar.removeFromLeft (26));
+    bar.removeFromLeft (4);
+    snapIconBtn.setBounds (bar.removeFromLeft (26));
     bar.removeFromLeft (6);
-    laneToggleBtn.setBounds (bar.removeFromLeft (54));
-    bar.removeFromLeft (4);
+
     laneModeBox.setVisible (showControllerLane);
     if (showControllerLane)
     {
-        laneModeBox.setBounds (bar.removeFromLeft (106));
+        laneModeBox.setBounds (bar.removeFromLeft (98));
         bar.removeFromLeft (6);
     }
-    ghostBtn.setBounds (bar.removeFromLeft (44));
-    bar.removeFromLeft (4);
-    foldBtn.setBounds  (bar.removeFromLeft (56));
-    bar.removeFromLeft (4);
-    strumBtn.setBounds (bar.removeFromLeft (44));
-    bar.removeFromLeft (4);
-    humanBtn.setBounds (bar.removeFromLeft (48));
 
-    // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
+    // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px) + Note/Pos LCD right beside it!
     const int toolW = 84;
-    const int toolX = juce::jmax (bar.getX() + 10, (getWidth() - toolW) / 2);
+    const int toolX = juce::jmax (bar.getX() + 6, (getWidth() - toolW) / 2 - 42);
     toolSelector.setBounds (toolX, bar.getY(), toolW, bar.getHeight());
+    toolbarNoteLcd.setBounds (toolX + toolW + 8, bar.getY(), 92, bar.getHeight());
 
     // Top-right Logic Pro H & V Zoom sliders
-    vZoomSlider.setBounds (bar.removeFromRight (72));
-    vZoomLabel.setBounds (bar.removeFromRight (16));
+    vZoomSlider.setBounds (bar.removeFromRight (68));
+    vZoomLabel.setBounds (bar.removeFromRight (14));
     bar.removeFromRight (8);
-    hZoomSlider.setBounds (bar.removeFromRight (84));
-    hZoomLabel.setBounds (bar.removeFromRight (16));
+    hZoomSlider.setBounds (bar.removeFromRight (80));
+    hZoomLabel.setBounds (bar.removeFromRight (14));
 
-    // Left Editor Inspector controls
+    // Left Editor Inspector: Calm & Logic-Clean (Time Quantize + Direct Velocity; advanced tools live in Functions v!)
     for (auto* c : std::initializer_list<juce::Component*> {
              &qTitleLabel, &qGridBox, &qStrengthLabel, &qStrengthValLabel, &qStrengthSlider,
              &qSwingLabel, &qSwingValLabel, &qSwingSlider, &qApplyBtn,
-             &proToolsTitle, &legatoBtn, &humanizeBtn, &autoWriteBtn, &melodyneBtn,
              &velTitleLabel, &velValLabel, &velSlider, &noteInfoLabel })
     {
         c->setVisible (showLocalInspector);
+    }
+    for (auto* hidden : std::initializer_list<juce::Component*> {
+             &proToolsTitle, &legatoBtn, &humanizeBtn, &autoWriteBtn, &melodyneBtn })
+    {
+        hidden->setVisible (false);
     }
 
     velLegendBounds = {};
@@ -1915,51 +2070,37 @@ void PianoRollView::resized()
     {
         auto insp = getLocalBounds().withTrimmedTop (static_cast<int> (kTopBarH))
                                     .removeFromLeft (static_cast<int> (kLocalInspW))
-                                    .reduced (8, 5);
+                                    .reduced (9, 8);
 
-        qTitleLabel.setBounds (insp.removeFromTop (13));
-        insp.removeFromTop (2);
-        qGridBox.setBounds (insp.removeFromTop (21));
+        qTitleLabel.setBounds (insp.removeFromTop (14));
         insp.removeFromTop (4);
+        auto qRow = insp.removeFromTop (22);
+        qApplyBtn.setButtonText ("Q");
+        qApplyBtn.setBounds (qRow.removeFromRight (28));
+        qRow.removeFromRight (4);
+        qGridBox.setBounds (qRow);
+        insp.removeFromTop (8);
 
-        auto strHdr = insp.removeFromTop (13);
-        qStrengthLabel.setBounds (strHdr.removeFromLeft (64));
+        auto strHdr = insp.removeFromTop (14);
+        qStrengthLabel.setBounds (strHdr.removeFromLeft (68));
         qStrengthValLabel.setBounds (strHdr);
-        qStrengthSlider.setBounds (insp.removeFromTop (16));
-        insp.removeFromTop (4);
+        qStrengthSlider.setBounds (insp.removeFromTop (18));
+        insp.removeFromTop (8);
 
-        auto swgHdr = insp.removeFromTop (13);
-        qSwingLabel.setBounds (swgHdr.removeFromLeft (64));
+        auto swgHdr = insp.removeFromTop (14);
+        qSwingLabel.setBounds (swgHdr.removeFromLeft (68));
         qSwingValLabel.setBounds (swgHdr);
-        qSwingSlider.setBounds (insp.removeFromTop (16));
-        insp.removeFromTop (4);
-
-        qApplyBtn.setBounds (insp.removeFromTop (20));
-
-        // Practical Pro Editor Tools (Legato, Humanize, Live Auto Write, Melodyne Pitch!)
-        insp.removeFromTop (6);
-        proToolsTitle.setBounds (insp.removeFromTop (12));
-        insp.removeFromTop (3);
-        auto tRow = insp.removeFromTop (19);
-        const int halfW = (tRow.getWidth() - 4) / 2;
-        legatoBtn.setBounds (tRow.removeFromLeft (halfW));
-        tRow.removeFromLeft (4);
-        humanizeBtn.setBounds (tRow);
-        insp.removeFromTop (4);
-        autoWriteBtn.setBounds (insp.removeFromTop (20));
-        insp.removeFromTop (4);
-        melodyneBtn.setBounds (insp.removeFromTop (20));
+        qSwingSlider.setBounds (insp.removeFromTop (18));
 
         // Direct Logic Pro Velocity Slider + Colour Spectrum Legend Bar!
-        insp.removeFromTop (6);
-        auto velHdr = insp.removeFromTop (13);
-        velTitleLabel.setBounds (velHdr.removeFromLeft (64));
+        insp.removeFromTop (14);
+        auto velHdr = insp.removeFromTop (14);
+        velTitleLabel.setBounds (velHdr.removeFromLeft (68));
         velValLabel.setBounds (velHdr);
-        velSlider.setBounds (insp.removeFromTop (17));
-        insp.removeFromTop (2);
-        velLegendBounds = insp.removeFromTop (5).toFloat();
-
-        insp.removeFromTop (4);
+        velSlider.setBounds (insp.removeFromTop (18));
+        insp.removeFromTop (3);
+        velLegendBounds = insp.removeFromTop (6).toFloat();
+        insp.removeFromTop (8);
         noteInfoLabel.setBounds (insp);
     }
 }
@@ -1973,6 +2114,17 @@ void PianoRollView::mouseMove (const juce::MouseEvent& e)
         hoveredKeyNote = -1;
     if (hoveredKeyNote != prevHover)
         repaint (getKeyboardRect().toNearestInt());
+
+    if (getGridRect().contains (e.position))
+    {
+        const int hovNote = yToNoteNumber (e.position.y);
+        const double hovBeat = juce::jmax (0.0, xToBeat (e.position.x));
+        const int barNum  = static_cast<int> (hovBeat / 4.0) + 1;
+        const int beatNum = (static_cast<int> (hovBeat) % 4) + 1;
+        const int divNum  = (static_cast<int> (hovBeat * 4.0) % 4) + 1;
+        toolbarNoteLcd.setText (midiNoteToName (hovNote) + "  " + juce::String (barNum) + " " + juce::String (beatNum) + " " + juce::String (divNum),
+                                juce::dontSendNotification);
+    }
 
     if (getRulerRect().contains (e.position))
     {

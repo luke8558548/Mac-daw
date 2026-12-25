@@ -18,7 +18,7 @@ namespace
 {
     bool isSupportedAudioExt (const juce::String& extLow)
     {
-        return extLow == ".wav" || extLow == ".aif" || extLow == ".aiff"
+        return extLow == ".wav" || extLow == ".aif" || extLow == ".aiff" || extLow == ".caf"
             || extLow == ".mp3" || extLow == ".flac" || extLow == ".m4a" || extLow == ".ogg";
     }
 
@@ -42,32 +42,53 @@ TimelineView::TimelineView (te::Edit& editToUse)
     };
     addAndMakeVisible (addTrackBtn);
 
-    autoBtn.setTooltip ("Toggle Track Automation (A)");
+    auto styleDropBtn = [] (juce::TextButton& b, const juce::String& tip)
+    {
+        b.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark.brighter (0.04f));
+        b.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText.withAlpha (0.88f));
+        b.setTooltip (tip);
+    };
+    styleDropBtn (editMenuBtn,      "Tracks Edit Menu (Undo, Split, Duplicate, Loop, Take Folder)");
+    styleDropBtn (functionsMenuBtn, "Tracks Functions (Add Track, Freeze, Track Stack, Reverse, Auto-Crossfade)");
+    styleDropBtn (viewMenuBtn,      "Tracks View Options (Automation, Flex, Global Tempo Track, Snap, Zoom)");
+    editMenuBtn.onClick      = [this] { showEditLocalMenu(); };
+    functionsMenuBtn.onClick = [this] { showFunctionsLocalMenu(); };
+    viewMenuBtn.onClick      = [this] { showViewLocalMenu(); };
+    addAndMakeVisible (editMenuBtn);
+    addAndMakeVisible (functionsMenuBtn);
+    addAndMakeVisible (viewMenuBtn);
+
+    autoIconBtn.onClick   = [this] { toggleAutomation(); };
+    flexIconBtn.onClick   = [this] { toggleFlexView(); };
+    globalIconBtn.onClick = [this] { toggleTempoTrack(); };
+    snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
+    snapIconBtn.onClick   = [this] { setSnapToGrid (! snapToGrid); };
+    addAndMakeVisible (autoIconBtn);
+    addAndMakeVisible (flexIconBtn);
+    addAndMakeVisible (globalIconBtn);
+    addAndMakeVisible (snapIconBtn);
+
+    // Keep legacy buttons wired internally (hidden in favor of Logic icon/dropdown toolbar)
     autoBtn.onClick = [this] { toggleAutomation(); };
-    addAndMakeVisible (autoBtn);
+    addChildComponent (autoBtn);
 
     autoModeBtn.onClick = [this]
     {
         setAutomationParam (autoParam == AutomationParam::Volume ? AutomationParam::Pan : AutomationParam::Volume);
     };
-    addAndMakeVisible (autoModeBtn);
+    addChildComponent (autoModeBtn);
 
-    flexBtn.setTooltip ("Toggle Flex Time & Rhythm on Audio Tracks (Cmd+F) - Signalsmith Stretch");
     flexBtn.onClick = [this] { toggleFlexView(); };
-    addAndMakeVisible (flexBtn);
+    addChildComponent (flexBtn);
 
-    // Melodyne now lives inside the Editor (Pro Tools / ARA style) rather than cluttering the grid bar!
     melodyneBtn.onClick = [this] { openMelodyneOnSelectedTrack(); };
     addChildComponent (melodyneBtn);
 
-    tempoBtn.setTooltip ("Show Global Tempo Track (G) - Add tempo changes & ramps throughout the song");
     tempoBtn.onClick = [this] { toggleTempoTrack(); };
-    addAndMakeVisible (tempoBtn);
+    addChildComponent (tempoBtn);
 
-    snapBtn.setTooltip ("Snap to Grid ON/OFF (Cmd+Shift+G) - Hold Cmd while dragging for temporary free move (Logic Pro)");
     snapBtn.onClick = [this] { setSnapToGrid (! snapToGrid); };
-    snapBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
-    addAndMakeVisible (snapBtn);
+    addChildComponent (snapBtn);
 
     // Authentic Logic Pro Joined Dual-Slot Tool Selector (Primary | Cmd/Right-Click)
     toolSelector.setOptions ({
@@ -136,6 +157,10 @@ TimelineView::TimelineView (te::Edit& editToUse)
 TimelineView::~TimelineView()
 {
     stopTimer();
+    for (auto& kv : headerMeters)
+        if (kv.first != nullptr && kv.second.client != nullptr)
+            kv.first->removeClient (*kv.second.client);
+    headerMeters.clear();
 }
 
 std::vector<te::AudioTrack*> TimelineView::getSelectedMusicalTracks() const
@@ -594,6 +619,9 @@ bool TimelineView::importLogicProjectOrFolder (const juce::File& dir, juce::Stri
         onStatusMessage (res.summary);
     if (res.ok)
     {
+        waveformPeaksCache.clear();
+        edit.getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
+        setScrollSeconds (0.0);
         if (onMixChanged) onMixChanged();
         repaint();
     }
@@ -1119,8 +1147,9 @@ bool TimelineView::importMediaFile (const juce::File& file, int trackIdx, double
 
     if (isSupportedAudioExt (ext))
     {
+        const auto playable = LogicProjectImporter::ensureTracktionPlayableFile (edit, file, waveformFormatMgr);
         double lenSec = 4.0;
-        if (auto reader = std::unique_ptr<juce::AudioFormatReader> (waveformFormatMgr.createReaderFor (file)))
+        if (auto reader = std::unique_ptr<juce::AudioFormatReader> (waveformFormatMgr.createReaderFor (playable)))
             if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
                 lenSec = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
 
@@ -1129,11 +1158,15 @@ bool TimelineView::importMediaFile (const juce::File& file, int trackIdx, double
                            te::TimePosition::fromSeconds (clampedStart + juce::jmax (0.25, lenSec))),
             {}
         };
-        auto clip = te::insertWaveClip (*track, file.getFileNameWithoutExtension(), file, pos, te::DeleteExistingClips::no);
+        auto clip = te::insertWaveClip (*track, file.getFileNameWithoutExtension(), playable, pos, te::DeleteExistingClips::no);
         if (clip != nullptr)
         {
+            clip->setMuted (false);
+            track->getOutput().setOutputToDefaultDevice (false);
+            edit.getTransport().ensureContextAllocated();
+            edit.restartPlayback();
             selectedClip = clip.get();
-            getWaveformPeaks (file);
+            getWaveformPeaks (playable);
             repaint();
             return true;
         }
@@ -1935,6 +1968,31 @@ void TimelineView::timerCallback()
             }
         }
     }
+
+    // Update live stereo track header meters (for translucent Logic-style gain faders!)
+    for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+    {
+        if (tr == nullptr) continue;
+        if (auto* lm = tr->getLevelMeterPlugin())
+        {
+            auto& hm = headerMeters[&lm->measurer];
+            if (hm.client == nullptr)
+            {
+                hm.client = std::make_unique<te::LevelMeasurer::Client>();
+                lm->measurer.addClient (*hm.client);
+            }
+            const float dbL = hm.client->getAndClearAudioLevel (0).dB;
+            const float dbR = hm.client->getAndClearAudioLevel (1).dB;
+            const float nL = juce::jlimit (0.0f, 1.0f, (dbL + 60.0f) / 66.0f);
+            const float nR = juce::jlimit (0.0f, 1.0f, (dbR + 60.0f) / 66.0f);
+            hm.normL = juce::jmax (nL, hm.normL - 0.055f);
+            hm.normR = juce::jmax (nR, hm.normR - 0.055f);
+        }
+    }
+    autoIconBtn.setToggleState (showAutomation, juce::dontSendNotification);
+    flexIconBtn.setToggleState (showFlexView, juce::dontSendNotification);
+    globalIconBtn.setToggleState (showTempoTrack, juce::dontSendNotification);
+    snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
     repaint();
 }
 
@@ -3271,17 +3329,15 @@ void TimelineView::paint (juce::Graphics& g)
             g.fillEllipse (cx - 1.3f, cy - 1.3f, 2.6f, 2.6f);
         }
 
-        // Pro Logic-style Horizontal Track Volume Fader + Sculpted Thumb + Live dB Readout!
+        // Authentic Logic Pro Translucent Horizontal Gain Fader WITH Integrated Live Stereo Meter Inside!
         const float volX = 112.0f;
         const float dbW  = 38.0f;
         const float volW = juce::jmax (38.0f, kHeaderW - volX - dbW - 8.0f);
-        juce::Rectangle<float> volTrack (volX, btnY + 5.5f, volW, 8.0f);
+        juce::Rectangle<float> volTrack (volX, btnY + 4.0f, volW, 11.0f);
 
-        // Recessed dark trough
-        g.setColour (TabLogicTheme::kForestBg.darker (0.35f));
-        g.fillRoundedRectangle (volTrack, 4.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.45f));
-        g.drawRoundedRectangle (volTrack, 4.0f, 0.8f);
+        // Dark translucent recessed pill capsule
+        g.setColour (TabLogicTheme::kForestBg.darker (0.45f).withAlpha (0.86f));
+        g.fillRoundedRectangle (volTrack, 5.5f);
 
         double db = 0.0;
         if (auto* vp = track->getVolumePlugin())
@@ -3290,32 +3346,60 @@ void TimelineView::paint (juce::Graphics& g)
         const float unityNorm = static_cast<float> (60.0 / 66.0);
         const float thumbX = volTrack.getX() + volNorm * volTrack.getWidth();
 
-        // Subtle unity 0 dB tick mark
-        const float unityX = volTrack.getX() + unityNorm * volTrack.getWidth();
-        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.55f));
-        g.drawVerticalLine (static_cast<int> (unityX), volTrack.getY() - 2.0f, volTrack.getBottom() + 2.0f);
-
-        // Filled active level bar
+        // Subtle translucent gain fill so volume setting stays legible even when silent
         if (volNorm > 0.01f)
         {
-            juce::ColourGradient vg (tCol.darker (0.2f), volTrack.getX(), volTrack.getY(),
-                                     TabLogicTheme::kAmberTape, thumbX, volTrack.getY(), false);
+            juce::ColourGradient vg (tCol.withAlpha (0.20f), volTrack.getX(), volTrack.getY(),
+                                     TabLogicTheme::kAmberTape.withAlpha (0.28f), thumbX, volTrack.getY(), false);
             g.setGradientFill (vg);
-            g.fillRoundedRectangle (volTrack.withWidth (juce::jmax (4.0f, thumbX - volTrack.getX())), 4.0f);
+            g.fillRoundedRectangle (volTrack.withWidth (juce::jmax (6.0f, thumbX - volTrack.getX())), 5.5f);
         }
 
-        // Sculpted Logic-style vertical thumb handle
-        juce::Rectangle<float> cap (thumbX - 4.0f, btnY + 2.0f, 8.0f, 15.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.45f));
-        g.fillRoundedRectangle (cap.translated (0.0f, 1.2f), 2.5f);
-        juce::ColourGradient cg (TabLogicTheme::kHeaderBg.brighter (0.35f), cap.getX(), cap.getY(),
-                                 TabLogicTheme::kPanelDark, cap.getX(), cap.getBottom(), false);
-        g.setGradientFill (cg);
-        g.fillRoundedRectangle (cap, 2.5f);
-        g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.85f));
-        g.drawRoundedRectangle (cap, 2.5f, 0.8f);
-        g.setColour (TabLogicTheme::kCreamText);
-        g.fillRect (cap.getCentreX() - 0.6f, cap.getY() + 3.0f, 1.2f, cap.getHeight() - 6.0f);
+        // Live Stereo Peak Meter glowing RIGHT INSIDE the translucent Logic gain capsule!
+        if (auto* lm = track->getLevelMeterPlugin())
+        {
+            auto itM = headerMeters.find (&lm->measurer);
+            if (itM != headerMeters.end())
+            {
+                const float nL = itM->second.normL;
+                const float nR = itM->second.normR;
+                auto inner = volTrack.reduced (2.0f, 2.2f);
+                const float chH = (inner.getHeight() - 1.2f) * 0.5f;
+                auto drawMeterBar = [&g] (juce::Rectangle<float> bar, float norm)
+                {
+                    if (norm <= 0.015f) return;
+                    const float w = bar.getWidth() * juce::jlimit (0.0f, 1.0f, norm);
+                    juce::ColourGradient mg (juce::Colour (0xff39d96b), bar.getX(), bar.getY(),
+                                             norm > 0.90f ? TabLogicTheme::kRecordRed
+                                                          : (norm > 0.74f ? juce::Colour (0xffe8b43e)
+                                                                          : juce::Colour (0xff5ef078)),
+                                             bar.getX() + w, bar.getY(), false);
+                    g.setGradientFill (mg);
+                    g.fillRoundedRectangle (bar.withWidth (juce::jmax (2.0f, w)), 1.5f);
+                };
+                drawMeterBar (inner.withHeight (chH), nL);
+                drawMeterBar (inner.withTrimmedTop (chH + 1.2f), nR);
+            }
+        }
+
+        // Subtle 0 dB unity hairline tick + crisp glass rim
+        const float unityX = volTrack.getX() + unityNorm * volTrack.getWidth();
+        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.34f));
+        g.drawVerticalLine (static_cast<int> (unityX), volTrack.getY() + 1.0f, volTrack.getBottom() - 1.0f);
+        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.18f));
+        g.drawRoundedRectangle (volTrack, 5.5f, 0.85f);
+
+        // Logic-style Translucent Frosted Circular Thumb Knob (lets the live meter shine through!)
+        const float knobD = 12.5f;
+        juce::Rectangle<float> knob (thumbX - knobD * 0.5f, volTrack.getCentreY() - knobD * 0.5f, knobD, knobD);
+        g.setColour (juce::Colours::black.withAlpha (0.36f));
+        g.fillEllipse (knob.translated (0.0f, 1.0f));
+        juce::ColourGradient kg (juce::Colours::white.withAlpha (0.62f), knob.getX(), knob.getY(),
+                                 TabLogicTheme::kHeaderBg.brighter (0.18f).withAlpha (0.58f), knob.getX(), knob.getBottom(), false);
+        g.setGradientFill (kg);
+        g.fillEllipse (knob);
+        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.85f));
+        g.drawEllipse (knob, 1.0f);
 
         // Crisp live dB count right beside slider!
         const juce::String dbTxt = (db <= -59.5) ? "-inf"
@@ -4387,38 +4471,168 @@ void TimelineView::paint (juce::Graphics& g)
     TabLogicTheme::drawConsoleCardFrame (g, bounds, 8.0f);
 }
 
+void TimelineView::showEditLocalMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("TRACKS EDIT");
+    m.addItem (1, "Undo   Cmd+Z");
+    m.addItem (2, "Redo   Cmd+Shift+Z");
+    m.addSeparator();
+    m.addItem (3, "Split Selected Region at Playhead", selectedClip != nullptr);
+    m.addItem (4, "Duplicate Selected Region", selectedClip != nullptr);
+    m.addItem (5, "Toggle Loop on Selected Region   L", selectedClip != nullptr);
+    m.addItem (6, "Delete Selected Region   Backspace", selectedClip != nullptr);
+    m.addSeparator();
+    m.addItem (7, "Pack Overlapping Audio into Take Folder");
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editMenuBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if      (id == 1) { safeThis->edit.getUndoManager().undo(); safeThis->repaint(); }
+        else if (id == 2) { safeThis->edit.getUndoManager().redo(); safeThis->repaint(); }
+        else if (id == 3 && safeThis->selectedClip != nullptr)
+        {
+            if (auto* tr = dynamic_cast<te::AudioTrack*> (safeThis->selectedClip->getTrack()))
+            {
+                tr->splitClip (*safeThis->selectedClip, safeThis->edit.getTransport().getPosition());
+                safeThis->repaint();
+            }
+        }
+        else if (id == 4) { safeThis->duplicateSelectedClip(); }
+        else if (id == 5) { safeThis->toggleSelectedClipLoop(); }
+        else if (id == 6) { safeThis->deleteSelectedClip(); }
+        else if (id == 7)
+        {
+            auto tracks = TrackSendsState::getMusicalTracks (safeThis->edit);
+            if (safeThis->selectedTrackIdx >= 0 && safeThis->selectedTrackIdx < tracks.size())
+            {
+                TabLogicAudioRecording::packOverlappingClipsIntoTakes (*tracks[safeThis->selectedTrackIdx]);
+                safeThis->repaint();
+            }
+        }
+    });
+}
+
+void TimelineView::showFunctionsLocalMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("TRACKS FUNCTIONS");
+    m.addItem (1, "New Track...   Cmd+N");
+    m.addItem (2, "Add Arrangement Marker at Playhead   M");
+    m.addItem (3, "Add Tempo Point at Playhead");
+    m.addSeparator();
+    m.addItem (4, "Reverse Selected Region", selectedClip != nullptr);
+    m.addItem (5, "Apply Auto-Crossfade Micro-Fades on Track");
+    m.addItem (6, "Freeze / Unfreeze Selected Track (Save CPU)");
+    m.addItem (7, "Create Track Stack (Group Bus) from Selected");
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&functionsMenuBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        auto tracks = TrackSendsState::getMusicalTracks (safeThis->edit);
+        auto* tr = (safeThis->selectedTrackIdx >= 0 && safeThis->selectedTrackIdx < tracks.size())
+                       ? tracks[safeThis->selectedTrackIdx] : nullptr;
+        if      (id == 1 && safeThis->onAddTrack) safeThis->onAddTrack();
+        else if (id == 2) safeThis->addMarkerAtPlayhead();
+        else if (id == 3) safeThis->addTempoPointAtPlayhead();
+        else if (id == 4 && safeThis->selectedClip != nullptr) safeThis->reverseClip (*safeThis->selectedClip);
+        else if (id == 5 && tr != nullptr)
+        {
+            const int cnt = ProsodyAutoCrossfade::applyMicroFadesOnTrack (*tr, 0.008);
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage ("Applied micro-fades to " + juce::String (cnt) + " clip(s) on " + tr->getName());
+            safeThis->repaint();
+        }
+        else if (id == 6 && tr != nullptr)
+        {
+            juce::String msg;
+            TabLogicTrackFreeze::freezeTrack (safeThis->edit, *tr, &msg);
+            if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            safeThis->repaint();
+        }
+        else if (id == 7)
+        {
+            auto sel = safeThis->getSelectedMusicalTracks();
+            if (! sel.empty())
+            {
+                ProsodySummingStacks::createSummingStack (safeThis->edit, sel, sel[0]->getName() + " Stack");
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                safeThis->repaint();
+            }
+        }
+    });
+}
+
+void TimelineView::showViewLocalMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("TRACKS VIEW (LOGIC PRO)");
+    m.addItem (1, "Show Automation   A", true, showAutomation);
+    m.addItem (2, "Automation: Volume", showAutomation, autoParam == AutomationParam::Volume);
+    m.addItem (3, "Automation: Pan",    showAutomation, autoParam == AutomationParam::Pan);
+    m.addSeparator();
+    m.addItem (4, "Show Flex Time & Rhythm   Cmd+F", true, showFlexView);
+    m.addItem (5, "Show Global Tempo Track   G", true, showTempoTrack);
+    m.addItem (6, "Snap to Grid   Cmd+Shift+G", true, snapToGrid);
+    m.addSeparator();
+    m.addItem (7, "Zoom to 8 Bars");
+    m.addItem (8, "Zoom to 16 Bars");
+    m.addItem (9, "Zoom to 32 Bars");
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewMenuBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if      (id == 1) safeThis->toggleAutomation();
+        else if (id == 2) safeThis->setAutomationParam (AutomationParam::Volume);
+        else if (id == 3) safeThis->setAutomationParam (AutomationParam::Pan);
+        else if (id == 4) safeThis->toggleFlexView();
+        else if (id == 5) safeThis->toggleTempoTrack();
+        else if (id == 6) safeThis->setSnapToGrid (! safeThis->snapToGrid);
+        else if (id == 7) safeThis->setVisibleBars (8.0);
+        else if (id == 8) safeThis->setVisibleBars (16.0);
+        else if (id == 9) safeThis->setVisibleBars (32.0);
+    });
+}
+
 void TimelineView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kToolBarH)).reduced (8, 4);
-    addTrackBtn.setBounds (bar.removeFromLeft (28));
+
+    // Clean Logic Pro Tracks Local Menu Bar: + | Edit v | Functions v | View v | [Auto] [Flex] [Global]
+    addTrackBtn.setBounds (bar.removeFromLeft (26));
     bar.removeFromLeft (6);
-    autoBtn.setBounds (bar.removeFromLeft (46));
+    editMenuBtn.setBounds (bar.removeFromLeft (50));
     bar.removeFromLeft (4);
-    autoModeBtn.setVisible (showAutomation);
-    if (showAutomation)
-    {
-        autoModeBtn.setBounds (bar.removeFromLeft (38));
-        bar.removeFromLeft (4);
-    }
-    flexBtn.setBounds (bar.removeFromLeft (44));
+    functionsMenuBtn.setBounds (bar.removeFromLeft (78));
     bar.removeFromLeft (4);
-    tempoBtn.setBounds (bar.removeFromLeft (50));
-    bar.removeFromLeft (6);
+    viewMenuBtn.setBounds (bar.removeFromLeft (52));
+    bar.removeFromLeft (8);
+
+    autoIconBtn.setBounds (bar.removeFromLeft (26));
+    bar.removeFromLeft (4);
+    flexIconBtn.setBounds (bar.removeFromLeft (26));
+    bar.removeFromLeft (4);
+    globalIconBtn.setBounds (bar.removeFromLeft (26));
 
     // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
     const int toolW = 84;
-    const int toolX = juce::jmax (bar.getX() + 8, (getWidth() - toolW) / 2);
+    const int toolX = juce::jmax (bar.getX() + 10, (getWidth() - toolW) / 2);
     toolSelector.setBounds (toolX, bar.getY(), toolW, bar.getHeight());
 
-    vZoomSlider.setBounds (bar.removeFromRight (70));
-    vZoomLabel.setBounds (bar.removeFromRight (16));
+    // Right side: Snap icon | Bars readout | H-Zoom | V-Zoom
+    vZoomSlider.setBounds (bar.removeFromRight (66));
+    vZoomLabel.setBounds (bar.removeFromRight (14));
     bar.removeFromRight (8);
-    hZoomSlider.setBounds (bar.removeFromRight (84));
-    hZoomLabel.setBounds (bar.removeFromRight (16));
+    hZoomSlider.setBounds (bar.removeFromRight (78));
+    hZoomLabel.setBounds (bar.removeFromRight (14));
     bar.removeFromRight (6);
-    zoomLabel.setBounds (bar.removeFromRight (54));
+    zoomLabel.setBounds (bar.removeFromRight (50));
     bar.removeFromRight (6);
-    snapBtn.setBounds (bar.removeFromRight (46));
+    snapIconBtn.setBounds (bar.removeFromRight (28));
 }
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)

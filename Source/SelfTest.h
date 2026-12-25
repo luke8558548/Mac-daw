@@ -30,6 +30,7 @@
 #include "StageAiCopilot.h"
 #include "StudioProWorkflows.h"
 #include "MelodyneAraIntegration.h"
+#include "StudioRemoteServer.h"
 #include "MainComponent.h"
 
 #include <cmath>
@@ -2153,6 +2154,37 @@ namespace TabLogicSelfTest
                                      + ", aiRev=" + juce::String (revOk ? 1 : 0)
                                      + ", backup=" + juce::String (backupOk ? 1 : 0)
                                      + ", cueHtml=" + juce::String (cueOk ? 1 : 0));
+                        }
+
+                        // 4W. Studio Remote Server (JSON Snapshot + Mixer & Piano Roll Command Parsing)
+                        {
+                            StudioRemoteServer::StateSnapshot snap;
+                            snap.songTitle = "Sunday Studio Mix";
+                            snap.bpm = 124.0;
+                            snap.playing = true;
+                            snap.masterVolDb = -1.5f;
+                            StudioRemoteServer::TrackSnap ts;
+                            ts.index = 0; ts.name = "Grand Piano"; ts.volDb = -2.0f; ts.pan = -0.15f; ts.isMidi = true; ts.send1Db = -12.0f;
+                            snap.tracks.push_back (ts);
+                            StudioRemoteServer::NoteSnap ns;
+                            ns.index = 0; ns.pitch = 60; ns.start = 1.0; ns.len = 0.5; ns.vel = 104;
+                            snap.notes.push_back (ns);
+
+                            const auto json = StudioRemoteServer::toCompactJson (snap);
+                            const auto parsed = juce::JSON::parse (json);
+                            const bool jsonOk = (parsed.getProperty ("app", "").toString() == "Prosody Studio"
+                                                 && parsed.getProperty ("song", "").toString() == "Sunday Studio Mix"
+                                                 && parsed.getProperty ("tracks", {}).size() == 1
+                                                 && parsed.getProperty ("notes", {}).size() == 1);
+
+                            const auto pcMix = StudioRemoteServer::parseQueryString ("c=tvol&a=0&b=-3.5");
+                            const auto pcNote = StudioRemoteServer::parseQueryString ("c=noteAdd&a=64&b=2.0&d=1.0&e=110");
+                            const bool cmdOk = (pcMix.cmd == "tvol" && pcMix.a == "0" && pcMix.b == "-3.5"
+                                                && pcNote.cmd == "noteAdd" && pcNote.a == "64" && pcNote.d == "1.0" && pcNote.e == "110");
+
+                            r.check (jsonOk && cmdOk,
+                                     "Prosody Studio DAW Remote Server (Mixer + MIDI Piano Roll JSON & Command Protocol)",
+                                     "json=" + juce::String (jsonOk ? 1 : 0) + ", cmd=" + juce::String (cmdOk ? 1 : 0));
                         }
                     }
                 }

@@ -21,6 +21,7 @@
 #include "LiveStageRigSerializer.h"
 #include "StudioWelcomeOverlay.h"
 #include "ClickSettings.h"
+#include "StudioRemoteServer.h"
 
 #include <atomic>
 #include <set>
@@ -328,6 +329,9 @@ private:
     void openDetachedMixerWindow();
     void handleMasteringAssistantAction (int actionId);
     void openCommandPalette();
+    void showStudioRemoteInfoDialog();
+    void publishStudioRemoteSnapshot();
+    void handleStudioRemoteCommand (const StudioRemoteServer::ParsedCommand& pc);
     void setFocusMode (int modeIndex); // 0=WRITE, 1=MIX, 2=MASTER
     void loadReferenceTrack();
     void toggleReferenceAB();
@@ -422,6 +426,9 @@ private:
     te::LevelMeasurer::Client masterMeterClient;
     float masterMeterDbL = -60.0f;
     float masterMeterDbR = -60.0f;
+    StudioRemoteServer studioRemoteServer;
+    std::map<te::LevelMeasurer*, std::unique_ptr<te::LevelMeasurer::Client>> remoteTrackMeters;
+    int remoteSnapTickCounter = 0;
     juce::TooltipWindow tooltipWindow { this, 480 };
 
     // Workspace panes

@@ -199,13 +199,104 @@ private:
     GridTool leftTool  = GridTool::Pointer;
     GridTool rightTool = GridTool::Scissors;
 
-    juce::TextButton  addTrackBtn  { "+" };
+    void showEditLocalMenu();
+    void showFunctionsLocalMenu();
+    void showViewLocalMenu();
+
+    struct MiniIconToggle : public juce::Button
+    {
+        enum class Kind { Automation, Flex, GlobalTracks, Snap };
+        Kind kind;
+        juce::Colour onCol;
+
+        MiniIconToggle (const juce::String& name, Kind k, juce::Colour c)
+            : juce::Button (name), kind (k), onCol (c)
+        {
+            setTooltip (name);
+        }
+
+        void paintButton (juce::Graphics& g, bool hl, bool down) override
+        {
+            auto b = getLocalBounds().toFloat().reduced (0.5f);
+            const bool active = getToggleState();
+            juce::Colour bg = active ? onCol : TabLogicTheme::kPanelDark;
+            if (down) bg = bg.brighter (0.14f);
+            else if (hl) bg = bg.brighter (0.07f);
+
+            g.setColour (bg);
+            g.fillRoundedRectangle (b, 4.5f);
+            g.setColour (active ? onCol.brighter (0.35f) : TabLogicTheme::kCreamText.withAlpha (0.16f));
+            g.drawRoundedRectangle (b, 4.5f, 0.85f);
+
+            const float cx = b.getCentreX(), cy = b.getCentreY();
+            const juce::Colour fg = active ? juce::Colours::white : TabLogicTheme::kCreamText.withAlpha (0.78f);
+            g.setColour (fg);
+
+            if (kind == Kind::Automation)
+            {
+                // Logic automation curve (2 dots connected by diagonal line)
+                g.drawLine (cx - 5.5f, cy + 3.5f, cx + 5.5f, cy - 3.5f, 1.4f);
+                g.fillEllipse (cx - 7.0f, cy + 2.0f, 3.6f, 3.6f);
+                g.fillEllipse (cx + 3.4f, cy - 5.2f, 3.6f, 3.6f);
+            }
+            else if (kind == Kind::Flex)
+            {
+                // Logic Flex Time bowtie icon
+                juce::Path p;
+                p.startNewSubPath (cx - 5.5f, cy - 4.0f);
+                p.lineTo (cx - 5.5f, cy + 4.0f);
+                p.lineTo (cx, cy);
+                p.closeSubPath();
+                p.startNewSubPath (cx + 5.5f, cy - 4.0f);
+                p.lineTo (cx + 5.5f, cy + 4.0f);
+                p.lineTo (cx, cy);
+                p.closeSubPath();
+                g.strokePath (p, juce::PathStrokeType (1.25f));
+            }
+            else if (kind == Kind::GlobalTracks)
+            {
+                // Logic Global Tracks disclosure icon (box + up arrow)
+                g.drawRoundedRectangle (cx - 6.0f, cy - 5.0f, 12.0f, 10.0f, 2.0f, 1.15f);
+                juce::Path arr;
+                arr.addTriangle (cx, cy - 2.6f, cx - 3.2f, cy + 2.2f, cx + 3.2f, cy + 2.2f);
+                g.fillPath (arr);
+            }
+            else if (kind == Kind::Snap)
+            {
+                // Crisp Snap magnet U-arc
+                juce::Path u;
+                u.addCentredArc (cx, cy - 1.0f, 4.2f, 4.2f, 0.0f,
+                                 juce::MathConstants<float>::halfPi,
+                                 juce::MathConstants<float>::pi * 1.5f, true);
+                g.strokePath (u, juce::PathStrokeType (1.6f));
+                g.drawLine (cx - 4.2f, cy - 1.0f, cx - 4.2f, cy + 4.0f, 1.6f);
+                g.drawLine (cx + 4.2f, cy - 1.0f, cx + 4.2f, cy + 4.0f, 1.6f);
+            }
+        }
+    };
+
+    struct TrackHeaderMeter
+    {
+        std::unique_ptr<te::LevelMeasurer::Client> client;
+        float normL = 0.0f;
+        float normR = 0.0f;
+    };
+
+    juce::TextButton  addTrackBtn      { "+" };
+    juce::TextButton  editMenuBtn      { "Edit v" };
+    juce::TextButton  functionsMenuBtn { "Functions v" };
+    juce::TextButton  viewMenuBtn      { "View v" };
+    MiniIconToggle    autoIconBtn      { "Track Automation (A)", MiniIconToggle::Kind::Automation, TabLogicTheme::kAmberTape.darker (0.22f) };
+    MiniIconToggle    flexIconBtn      { "Flex Time & Rhythm (Cmd+F)", MiniIconToggle::Kind::Flex, juce::Colour (0xff277d75) };
+    MiniIconToggle    globalIconBtn    { "Global Tempo Track (G)", MiniIconToggle::Kind::GlobalTracks, juce::Colour (0xff3c6ea8) };
+    MiniIconToggle    snapIconBtn      { "Snap to Grid (Cmd+Shift+G)", MiniIconToggle::Kind::Snap, juce::Colour (0xff275d73) };
     juce::TextButton  autoBtn      { "Auto" };
     juce::TextButton  autoModeBtn  { "Vol" };
     juce::TextButton  flexBtn      { "Flex" };
     juce::TextButton  melodyneBtn  { "Melodyne" };
     juce::TextButton  tempoBtn     { "Tempo" };
     juce::TextButton  snapBtn      { "Snap" };
+    std::map<te::LevelMeasurer*, TrackHeaderMeter> headerMeters;
     LogicToolSelector toolSelector;
     juce::Label       hZoomLabel   { {}, "H" };
     juce::Slider hZoomSlider;

@@ -90,6 +90,7 @@ namespace
         kViewTogglePlay,
         kViewTogglePlugins,
         kViewToggleAiStudio,
+        kViewStudioRemoteInfo,
         kViewCommandPalette,
         kViewLoadReferenceTrack,
         kViewToggleReferenceAB,
@@ -398,6 +399,14 @@ MainComponent::MainComponent()
     selectTrack (0);
     setBottomPane (BottomPane::PianoRoll);
     updateToolbarStates();
+
+    studioRemoteServer.onCommand = [this] (const StudioRemoteServer::ParsedCommand& pc)
+    {
+        handleStudioRemoteCommand (pc);
+    };
+    studioRemoteServer.startServer (8766);
+    publishStudioRemoteSnapshot();
+
     startTimerHz (20);
     setSize (1440, 880);
 }
@@ -405,6 +414,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    studioRemoteServer.stopServer();
     releaseAllMusicalTypingNotes();
     musicalTypingWindow.reset();
     llmBypassedPlugins.clear();
@@ -422,6 +432,11 @@ MainComponent::~MainComponent()
 
 void MainComponent::destroyWorkspaceViews()
 {
+    for (auto& kv : remoteTrackMeters)
+        if (kv.first != nullptr && kv.second != nullptr)
+            kv.first->removeClient (*kv.second);
+    remoteTrackMeters.clear();
+
     if (boundMasterMeasurer != nullptr)
     {
         boundMasterMeasurer->removeClient (masterMeterClient);
@@ -1248,6 +1263,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewTogglePlay,          "Show MIDI Keys, Pedals & Learn",     true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",                true, activeBottomPane == BottomPane::Plugins);
         m.addItem (kViewToggleAiStudio,      "Show AI Assistant & Ozone 12",       true, activeBottomPane == BottomPane::AiStudio);
+        m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet DAW Mixer & Editor)...");
         m.addItem (kViewCommandPalette,      "Quick Command Palette...   Cmd+Shift+P");
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
@@ -1582,6 +1598,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewTogglePlay:          toggleBottomPane (BottomPane::Play); break;
         case kViewTogglePlugins:       toggleBottomPane (BottomPane::Plugins); break;
         case kViewToggleAiStudio:      toggleBottomPane (BottomPane::AiStudio); break;
+        case kViewStudioRemoteInfo:    showStudioRemoteInfoDialog(); break;
         case kViewCommandPalette:      openCommandPalette(); break;
         case kViewLoadReferenceTrack:  loadReferenceTrack(); break;
         case kViewToggleReferenceAB:   toggleReferenceAB(); break;
@@ -2092,6 +2109,7 @@ void MainComponent::openCommandPalette()
         { "Remove Drop-In Modulator",               "Modulator", [this] { menuItemSelected (kTrackModRemove, 2); } },
         { "Open Channel EQ (Pro-Q / Revamp EQ)",    "Mix",       [this] { openEqWindow (selectedTrackIdx); } },
         { "Open Detached Mixer Window (Dual Screen)","View",     [this] { openDetachedMixerWindow(); } },
+        { "Prosody Remote (Tablet DAW Mixer & Editor)", "Remote",[this] { showStudioRemoteInfoDialog(); } },
         { "Focus Mode: WRITE (Clean Arrangement)",  "Workspace", [this] { setFocusMode (0); } },
         { "Focus Mode: MIX (Console & Buses)",      "Workspace", [this] { setFocusMode (1); } },
         { "Focus Mode: MASTER (LUFS & Ozone 12)",   "Workspace", [this] { setFocusMode (2); } },
@@ -2273,6 +2291,13 @@ void MainComponent::timerCallback()
     if (! lcdBounds.isEmpty())
         repaint (lcdBounds.withRight (juce::jmin (getWidth(), lcdBounds.getRight() + 80)));
     updateToolbarStates();
+
+    const int snapStride = studioRemoteServer.hasRecentClient() ? 3 : 20;
+    if (++remoteSnapTickCounter >= snapStride)
+    {
+        remoteSnapTickCounter = 0;
+        publishStudioRemoteSnapshot();
+    }
 }
 
 void MainComponent::routeMidiInputsToSelectedTrack()
@@ -3824,4 +3849,444 @@ void MainComponent::resized()
     }
     if (welcomeOverlay != nullptr)
         welcomeOverlay->setBounds (getLocalBounds());
+}
+
+//==============================================================================
+void MainComponent::showStudioRemoteInfoDialog()
+{
+    const auto url = StudioRemoteServer::getLocalLanUrl (studioRemoteServer.getPort());
+    const juce::String status = studioRemoteServer.isRunning()
+        ? ("Prosody Studio Remote Server is LIVE on:\n\n" + url
+           + "\n\nOpen the Prosody Remote app on your Samsung Galaxy Tab or Fold, "
+           + "tap the 'STUDIO DAW' tab at the top, and connect to this address "
+           + "(or USB: http://127.0.0.1:8766).\n\n"
+           + "Controls:\n"
+           + "- Full Touch Mixer (Magnetic 0 dB Faders, M/S/R/I, Pan, Bus 1-2 Sends, Master, Live Meters)\n"
+           + "- Logic-Style Touch MIDI Editor (Draw/Move/Resize/Erase, Velocity Lane, Quantize, Piano Preview)\n"
+           + "- Transport, Capture MIDI & Undo/Redo")
+        : "Studio Remote Server could not bind port 8766 (another instance may already be running).";
+
+    juce::SystemClipboard::copyTextToClipboard (url);
+    syncStatusLabel.setText ("Studio Remote URL copied: " + url, juce::dontSendNotification);
+    juce::AlertWindow::showMessageBoxAsync (
+        juce::MessageBoxIconType::InfoIcon,
+        "Prosody Studio Remote (Tablet DAW Control)",
+        status + "\n\n(Address copied to clipboard)");
+}
+
+void MainComponent::publishStudioRemoteSnapshot()
+{
+    if (edit == nullptr) return;
+
+    StudioRemoteServer::StateSnapshot snap;
+    snap.songTitle = currentSongName;
+    snap.songKey = currentMusicalKey;
+    snap.bpm = getBpm();
+
+    auto& transport = edit->getTransport();
+    snap.playing = transport.isPlaying();
+    snap.recording = transport.isRecording();
+    snap.looping = transport.looping.get();
+    if (auto* metro = TabLogicClick::getOrCreateMetronome (*edit))
+        snap.clickOn = metro->isClickEnabled();
+    snap.countInOn = isCountInEnabled();
+
+    const auto pos = transport.getPosition();
+    const auto& ts = edit->tempoSequence;
+    const double posBeats = ts.toBeats (pos).inBeats();
+    snap.playheadBeat = juce::jmax (0.0, posBeats);
+    const int totalBeatsInt = static_cast<int> (std::floor (snap.playheadBeat));
+    snap.bar = (totalBeatsInt / 4) + 1;
+    snap.beat = (totalBeatsInt % 4) + 1;
+
+    auto normPeak = [] (float db) -> float
+    {
+        return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+    };
+
+    if (auto mv = edit->getMasterVolumePlugin())
+    {
+        snap.masterVolDb = mv->getVolumeDb();
+        snap.masterMute = (mv->getVolumeDb() <= -59.5f);
+    }
+    snap.masterPeakL = normPeak (masterMeterDbL);
+    snap.masterPeakR = normPeak (masterMeterDbR);
+
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    snap.selectedTrackIdx = juce::jlimit (0, juce::jmax (0, tracks.size() - 1), selectedTrackIdx);
+
+    static const char* kFallbackHex[8] = {
+        "#46B5D8", "#9B66E0", "#E08B3E", "#46C77C",
+        "#D96357", "#E5C14B", "#36C9B8", "#B56EF5"
+    };
+
+    snap.tracks.reserve (static_cast<size_t> (tracks.size()));
+    for (int i = 0; i < tracks.size(); ++i)
+    {
+        auto* t = tracks[i];
+        if (t == nullptr) continue;
+        StudioRemoteServer::TrackSnap tsSnap;
+        tsSnap.index = i;
+        tsSnap.name = t->getName().isNotEmpty() ? t->getName() : ("Track " + juce::String (i + 1));
+        const auto col = t->getColour();
+        tsSnap.colourHex = (col.getAlpha() > 16)
+            ? ("#" + col.toDisplayString (false))
+            : juce::String (kFallbackHex[i % 8]);
+        tsSnap.isMidi = ! TabLogicPluginSlots::isAudioTrack (*t);
+        if (auto* vp = t->getVolumePlugin())
+        {
+            tsSnap.volDb = vp->getVolumeDb();
+            tsSnap.pan = vp->getPan();
+        }
+        tsSnap.mute = t->isMuted (false);
+        tsSnap.solo = t->isSolo (false);
+        tsSnap.recArm = TabLogicAudioRecording::isTrackArmed (*edit, *t);
+        tsSnap.inputMon = static_cast<bool> (t->state.getProperty ("inputMonitoring", false));
+
+        const auto sends = TrackSendsState::loadFromTrack (*t);
+        if (sends.slots[0].enabled) tsSnap.send1Db = static_cast<float> (sends.slots[0].gainDb);
+        if (sends.slots[1].enabled) tsSnap.send2Db = static_cast<float> (sends.slots[1].gainDb);
+
+        if (auto* lm = t->getLevelMeterPlugin())
+        {
+            auto& clientPtr = remoteTrackMeters[&lm->measurer];
+            if (clientPtr == nullptr)
+            {
+                clientPtr = std::make_unique<te::LevelMeasurer::Client>();
+                lm->measurer.addClient (*clientPtr);
+            }
+            const float dbL = clientPtr->getAndClearAudioLevel (0).dB;
+            const float dbR = clientPtr->getAndClearAudioLevel (1).dB;
+            tsSnap.peak = normPeak (juce::jmax (dbL, dbR));
+        }
+
+        snap.tracks.push_back (std::move (tsSnap));
+    }
+
+    // Selected track MIDI Piano Roll clip snapshot
+    if (snap.selectedTrackIdx >= 0 && snap.selectedTrackIdx < tracks.size())
+    {
+        auto* selTrack = tracks[snap.selectedTrackIdx];
+        te::MidiClip* activeClip = nullptr;
+        if (pianoRollView != nullptr)
+            activeClip = pianoRollView->getExistingMidiClip();
+        if (activeClip == nullptr && selTrack != nullptr)
+        {
+            for (auto* c : selTrack->getClips())
+                if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                {
+                    activeClip = mc;
+                    break;
+                }
+        }
+        if (activeClip != nullptr)
+        {
+            snap.clipName = activeClip->getName();
+            snap.clipStartBeat = activeClip->getStartBeat().inBeats();
+            snap.clipLenBeats = juce::jmax (4.0, activeClip->getLengthInBeats().inBeats());
+            const auto& notes = activeClip->getSequence().getNotes();
+            const int maxSend = juce::jmin (notes.size(), 256);
+            snap.notes.reserve (static_cast<size_t> (maxSend));
+            for (int ni = 0; ni < maxSend; ++ni)
+            {
+                if (auto* n = notes[ni])
+                {
+                    StudioRemoteServer::NoteSnap ns;
+                    ns.index = ni;
+                    ns.pitch = n->getNoteNumber();
+                    ns.start = n->getStartBeat().inBeats();
+                    ns.len = n->getLengthBeats().inBeats();
+                    ns.vel = n->getVelocity();
+                    snap.notes.push_back (ns);
+                }
+            }
+        }
+    }
+
+    studioRemoteServer.updateSnapshot (snap);
+}
+
+void MainComponent::handleStudioRemoteCommand (const StudioRemoteServer::ParsedCommand& pc)
+{
+    if (edit == nullptr) return;
+    const auto& cmd = pc.cmd;
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+
+    auto getTrack = [&] (int idx) -> te::AudioTrack*
+    {
+        if (idx >= 0 && idx < tracks.size()) return tracks[idx];
+        return nullptr;
+    };
+
+    auto getOrCreateSelectedMidiClip = [&] () -> te::MidiClip*
+    {
+        if (selectedTrackIdx < 0 || selectedTrackIdx >= tracks.size()) return nullptr;
+        auto* t = tracks[selectedTrackIdx];
+        if (t == nullptr) return nullptr;
+        if (pianoRollView != nullptr)
+            if (auto* mc = pianoRollView->getExistingMidiClip())
+                return mc;
+        for (auto* c : t->getClips())
+            if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                return mc;
+        const double beatSec = 60.0 / juce::jmax (20.0, getBpm());
+        auto created = t->insertMIDIClip (t->getName() + " Region",
+            { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (beatSec * 16.0) }, nullptr);
+        return created.get();
+    };
+
+    bool mixDirty = false;
+    bool editorDirty = false;
+
+    if (cmd == "play")        { onPlayToggle(); }
+    else if (cmd == "stop")   { edit->getTransport().stop (false, false); updateToolbarStates(); }
+    else if (cmd == "rec")    { onRecordToggle(); }
+    else if (cmd == "rewind") { onRewindToStart(); }
+    else if (cmd == "loop")   { toggleCycle(); }
+    else if (cmd == "click")  { toggleClick(); }
+    else if (cmd == "countin"){ toggleCountIn(); }
+    else if (cmd == "bpm")    { setBpm (juce::jlimit (30.0, 280.0, pc.a.getDoubleValue())); }
+    else if (cmd == "seek")
+    {
+        const double b = juce::jmax (0.0, pc.a.getDoubleValue());
+        edit->getTransport().setPosition (edit->tempoSequence.toTime (te::BeatPosition::fromBeats (b)));
+    }
+    else if (cmd == "undo")        { edit->getUndoManager().undo(); mixDirty = true; editorDirty = true; }
+    else if (cmd == "redo")        { edit->getUndoManager().redo(); mixDirty = true; editorDirty = true; }
+    else if (cmd == "captureMidi") { captureRecentMidiNotes(); editorDirty = true; }
+    else if (cmd == "sel")
+    {
+        const int idx = pc.a.getIntValue();
+        if (idx >= 0 && idx < tracks.size())
+            selectTrack (idx);
+    }
+    else if (cmd == "tvol")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+            if (auto* vp = t->getVolumePlugin())
+            {
+                vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, pc.b.getFloatValue()));
+                mixDirty = true;
+            }
+    }
+    else if (cmd == "tpan")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+            if (auto* vp = t->getVolumePlugin())
+            {
+                vp->setPan (juce::jlimit (-1.0f, 1.0f, pc.b.getFloatValue()));
+                mixDirty = true;
+            }
+    }
+    else if (cmd == "tmute")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            t->setMute (! t->isMuted (false));
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "tsolo")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            t->setSolo (! t->isSolo (false));
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "tarm")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            const bool next = ! TabLogicAudioRecording::isTrackArmed (*edit, *t);
+            TabLogicAudioRecording::setTrackArmed (*edit, *t, next);
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "tmon")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            const bool next = ! static_cast<bool> (t->state.getProperty ("inputMonitoring", false));
+            t->state.setProperty ("inputMonitoring", next, nullptr);
+            if (auto* ctx = edit->getCurrentPlaybackContext())
+                for (auto* inInst : ctx->getAllInputs())
+                    if (inInst->getTargets().contains (t->itemID))
+                        inInst->getInputDevice().setMonitorMode (next ? te::InputDevice::MonitorMode::on
+                                                                      : te::InputDevice::MonitorMode::automatic);
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "tsend")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            const int slot = juce::jlimit (0, 1, pc.b.getIntValue());
+            const double db = juce::jlimit (-60.0, 6.0, pc.d.getDoubleValue());
+            auto s = TrackSendsState::loadFromTrack (*t);
+            s.slots[static_cast<size_t> (slot)].busIndex = slot;
+            s.slots[static_cast<size_t> (slot)].busName = TrackSendsState::defaultBusName (slot);
+            s.slots[static_cast<size_t> (slot)].gainDb = db;
+            s.slots[static_cast<size_t> (slot)].enabled = (db > -59.5);
+            TrackSendsState::saveToTrack (*t, s);
+            TrackSendsState::syncTrackAuxSends (*edit, *t, s);
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "mvol")
+    {
+        if (auto mv = edit->getMasterVolumePlugin())
+        {
+            mv->setVolumeDb (juce::jlimit (-60.0f, 6.0f, pc.a.getFloatValue()));
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "mmute")
+    {
+        if (auto mv = edit->getMasterVolumePlugin())
+        {
+            const bool currentlyMuted = (mv->getVolumeDb() <= -59.5f);
+            mv->setVolumeDb (currentlyMuted ? 0.0f : -60.0f);
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "noteAdd")
+    {
+        if (auto* mc = getOrCreateSelectedMidiClip())
+        {
+            const int pitch = juce::jlimit (24, 108, pc.a.getIntValue());
+            const double start = juce::jmax (0.0, pc.b.getDoubleValue());
+            const double len = juce::jlimit (0.125, 16.0, pc.d.getDoubleValue() > 0.0 ? pc.d.getDoubleValue() : 0.5);
+            const int vel = juce::jlimit (1, 127, pc.e.getIntValue() > 0 ? pc.e.getIntValue() : 100);
+            mc->getSequence().addNote (pitch, te::BeatPosition::fromBeats (start),
+                                       te::BeatDuration::fromBeats (len), vel, 0, &edit->getUndoManager());
+            if (pianoRollView != nullptr)
+            {
+                pianoRollView->auditionNoteOn (pitch, vel);
+                juce::Component::SafePointer<PianoRollView> safePr (pianoRollView.get());
+                juce::Timer::callAfterDelay (200, [safePr, pitch] { if (safePr != nullptr) safePr->auditionNoteOff (pitch); });
+            }
+            editorDirty = true;
+        }
+    }
+    else if (cmd == "noteMove")
+    {
+        if (auto* mc = getOrCreateSelectedMidiClip())
+        {
+            const int ni = pc.a.getIntValue();
+            auto& notes = mc->getSequence().getNotes();
+            if (ni >= 0 && ni < notes.size())
+            {
+                auto* n = notes[ni];
+                const int pitch = juce::jlimit (24, 108, pc.b.getIntValue());
+                const double start = juce::jmax (0.0, pc.d.getDoubleValue());
+                n->setNoteNumber (pitch, &edit->getUndoManager());
+                n->setStartAndLength (te::BeatPosition::fromBeats (start), n->getLengthBeats(), &edit->getUndoManager());
+                editorDirty = true;
+            }
+        }
+    }
+    else if (cmd == "noteResize")
+    {
+        if (auto* mc = getOrCreateSelectedMidiClip())
+        {
+            const int ni = pc.a.getIntValue();
+            auto& notes = mc->getSequence().getNotes();
+            if (ni >= 0 && ni < notes.size())
+            {
+                auto* n = notes[ni];
+                const double len = juce::jlimit (0.125, 16.0, pc.b.getDoubleValue());
+                n->setStartAndLength (n->getStartBeat(), te::BeatDuration::fromBeats (len), &edit->getUndoManager());
+                editorDirty = true;
+            }
+        }
+    }
+    else if (cmd == "noteVel")
+    {
+        if (auto* mc = getOrCreateSelectedMidiClip())
+        {
+            const int ni = pc.a.getIntValue();
+            auto& notes = mc->getSequence().getNotes();
+            if (ni >= 0 && ni < notes.size())
+            {
+                notes[ni]->setVelocity (juce::jlimit (1, 127, pc.b.getIntValue()), &edit->getUndoManager());
+                editorDirty = true;
+            }
+        }
+    }
+    else if (cmd == "noteDel")
+    {
+        if (auto* mc = getOrCreateSelectedMidiClip())
+        {
+            const int ni = pc.a.getIntValue();
+            auto& notes = mc->getSequence().getNotes();
+            if (ni >= 0 && ni < notes.size())
+            {
+                mc->getSequence().removeNote (*notes[ni], &edit->getUndoManager());
+                editorDirty = true;
+            }
+        }
+    }
+    else if (cmd == "quantize")
+    {
+        if (auto* mc = getOrCreateSelectedMidiClip())
+        {
+            const double grid = juce::jlimit (0.125, 2.0, pc.a.getDoubleValue() > 0.0 ? pc.a.getDoubleValue() : 0.25);
+            for (auto* n : mc->getSequence().getNotes())
+            {
+                const double snapped = std::round (n->getStartBeat().inBeats() / grid) * grid;
+                n->setStartAndLength (te::BeatPosition::fromBeats (juce::jmax (0.0, snapped)),
+                                      n->getLengthBeats(), &edit->getUndoManager());
+            }
+            editorDirty = true;
+        }
+    }
+    else if (cmd == "transpose")
+    {
+        if (pianoRollView != nullptr)
+        {
+            pianoRollView->transposeSelection (pc.a.getIntValue());
+            editorDirty = true;
+        }
+    }
+    else if (cmd == "legato")
+    {
+        if (pianoRollView != nullptr)
+        {
+            pianoRollView->applyForceLegato();
+            editorDirty = true;
+        }
+    }
+    else if (cmd == "humanize")
+    {
+        if (pianoRollView != nullptr)
+        {
+            pianoRollView->applyHumanizeVelocity();
+            editorDirty = true;
+        }
+    }
+    else if (cmd == "previewNote")
+    {
+        if (pianoRollView != nullptr)
+        {
+            const int pitch = juce::jlimit (24, 108, pc.a.getIntValue());
+            const int vel = juce::jlimit (1, 127, pc.b.getIntValue() > 0 ? pc.b.getIntValue() : 104);
+            pianoRollView->auditionNoteOn (pitch, vel);
+            juce::Component::SafePointer<PianoRollView> safePr (pianoRollView.get());
+            juce::Timer::callAfterDelay (240, [safePr, pitch] { if (safePr != nullptr) safePr->auditionNoteOff (pitch); });
+        }
+    }
+
+    if (mixDirty)
+    {
+        if (inspectorView != nullptr) inspectorView->refreshFromEdit();
+        if (mixerView != nullptr && activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+        if (timelineView != nullptr) timelineView->repaint();
+    }
+    if (editorDirty)
+    {
+        if (pianoRollView != nullptr) pianoRollView->repaint();
+        if (timelineView != nullptr) timelineView->repaint();
+    }
+    publishStudioRemoteSnapshot();
 }

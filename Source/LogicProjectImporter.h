@@ -166,6 +166,79 @@ namespace LogicProjectImporter
         return -1;
     }
 
+    /**
+     * Ensures an imported audio file is 100% playable by Tracktion Engine's audio thread!
+     * Logic Pro frequently stores recordings as .caf (Core Audio Format) or .m4a/compressed AIFF
+     * which macOS CoreAudioFormat reads for waveforms, while Tracktion Engine's audio graph may
+     * fail to decode natively. When Tracktion cannot open the source directly (or it is .caf/.m4a),
+     * this automatically converts it once to a clean 24-bit WAV in a sibling ImportedAudio folder!
+     */
+    inline juce::File ensureTracktionPlayableFile (te::Edit& edit,
+                                                   const juce::File& sourceFile,
+                                                   juce::AudioFormatManager& formatMgr,
+                                                   bool* wasTranscoded = nullptr)
+    {
+        if (wasTranscoded != nullptr) *wasTranscoded = false;
+        if (! sourceFile.existsAsFile())
+            return sourceFile;
+
+        const auto ext = sourceFile.getFileExtension().toLowerCase();
+        const bool alwaysTranscode = (ext == ".caf" || ext == ".m4a" || ext == ".aac" || ext == ".alac");
+
+        if (! alwaysTranscode)
+        {
+            te::AudioFile teFile (edit.engine, sourceFile);
+            if (teFile.isValid() && teFile.getLength() > 0.01 && teFile.getSampleRate() > 0.0)
+                return sourceFile;
+        }
+
+        // Decode with JUCE's CoreAudio-backed formatMgr and write a clean 24-bit PCM WAV for Tracktion!
+        std::unique_ptr<juce::AudioFormatReader> reader (formatMgr.createReaderFor (sourceFile));
+        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+            return sourceFile;
+
+        juce::File cacheDir = edit.editFileRetriever().getParentDirectory().getChildFile ("ImportedAudio");
+        if (! cacheDir.isDirectory())
+            cacheDir.createDirectory();
+        if (! cacheDir.isDirectory())
+            cacheDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ProsodyImportedAudio");
+        cacheDir.createDirectory();
+
+        const auto hash = juce::String::toHexString (sourceFile.getFullPathName().hashCode64());
+        auto wavOut = cacheDir.getChildFile (sourceFile.getFileNameWithoutExtension() + "_" + hash.substring (0, 8) + ".wav");
+
+        if (wavOut.existsAsFile() && wavOut.getSize() > 1024)
+        {
+            te::AudioFile cached (edit.engine, wavOut);
+            if (cached.isValid() && cached.getLength() > 0.01)
+            {
+                if (wasTranscoded != nullptr) *wasTranscoded = true;
+                return wavOut;
+            }
+        }
+
+        juce::WavAudioFormat wavFmt;
+        std::unique_ptr<juce::OutputStream> os (wavOut.createOutputStream());
+        if (os == nullptr)
+            return sourceFile;
+
+        const int numCh = juce::jlimit (1, 2, static_cast<int> (reader->numChannels));
+        auto writer = wavFmt.createWriterFor (os, juce::AudioFormatWriterOptions()
+                                                    .withSampleRate (reader->sampleRate)
+                                                    .withNumChannels (numCh)
+                                                    .withBitsPerSample (24));
+        if (writer == nullptr)
+            return sourceFile;
+
+        if (writer->writeFromAudioReader (*reader, 0, reader->lengthInSamples))
+        {
+            writer.reset();
+            if (wasTranscoded != nullptr) *wasTranscoded = true;
+            return wavOut;
+        }
+        return sourceFile;
+    }
+
     inline ImportResult importIntoEdit (te::Edit& edit,
                                         const juce::File& sourceDir,
                                         juce::AudioFormatManager& formatMgr,
@@ -240,6 +313,9 @@ namespace LogicProjectImporter
         te::AudioTrack* insertAfter = musical.isEmpty() ? nullptr : musical.getLast();
 
         // 3. Create one clean named Audio Track per Logic stem
+        std::vector<te::WaveAudioClip::Ptr> importedClips;
+        int transcodedCount = 0;
+
         for (const auto& af : audioFiles)
         {
             te::TrackInsertPoint tip (nullptr, insertAfter);
@@ -250,12 +326,23 @@ namespace LogicProjectImporter
             const auto cleanName = cleanLogicTrackName (af.getFileNameWithoutExtension());
             track->setName (cleanName);
             track->state.setProperty ("trackKind", "audio", nullptr);
+            track->setMute (false);
+            track->setSolo (false);
+            track->getOutput().setOutputToDefaultDevice (false);
+            if (auto* vp = track->getVolumePlugin())
+                vp->setVolumeDb (0.0f);
+
             const int colIdx = guessColourSwatchIndex (cleanName);
             if (colIdx >= 0)
                 track->state.setProperty ("tabLogicColour", colIdx, nullptr);
 
+            // Convert .caf / .m4a / Tracktion-incompatible Logic audio files to clean 24-bit WAV!
+            bool didTranscode = false;
+            const auto playableFile = ensureTracktionPlayableFile (edit, af, formatMgr, &didTranscode);
+            if (didTranscode) ++transcodedCount;
+
             double lenSec = 4.0;
-            if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (af)))
+            if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (playableFile)))
                 if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
                     lenSec = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
 
@@ -264,18 +351,44 @@ namespace LogicProjectImporter
                                te::TimePosition::fromSeconds (juce::jmax (0.25, lenSec))),
                 {}
             };
-            if (auto clip = te::insertWaveClip (*track, cleanName, af, pos, te::DeleteExistingClips::no))
+            if (auto clip = te::insertWaveClip (*track, cleanName, playableFile, pos, te::DeleteExistingClips::no))
             {
-                // Snap to Broadcast WAV original timestamp if valid and within 30 minutes
-                if (alignBroadcastWav && clip->canSnapToOriginalBWavTime())
+                clip->setMuted (false);
+                clip->setGainDB (0.0f);
+
+                // Snap to Broadcast WAV original timestamp if valid (note: Logic often uses 1-hr SMPTE 3600s!)
+                if (alignBroadcastWav && ! didTranscode && clip->canSnapToOriginalBWavTime())
                 {
                     const auto prevPos = clip->getPosition();
                     clip->snapToOriginalBWavTime();
-                    if (clip->getPosition().getStart().inSeconds() < 0.0
-                        || clip->getPosition().getStart().inSeconds() > 1800.0)
+                    const double snappedStart = clip->getPosition().getStart().inSeconds();
+                    if (snappedStart < 0.0 || snappedStart > 14400.0)
                         clip->setPosition (prevPos);
                 }
+                importedClips.push_back (clip);
                 ++res.audioTracksCreated;
+            }
+        }
+
+        // Normalize shared Logic Pro Broadcast WAV offset (e.g. 01:00:00:00 = 3600s or Bar 57 = 96s)
+        // so all stems stay 100% locked in relative sync AND start cleanly at Bar 1 for immediate playback!
+        if (! importedClips.empty())
+        {
+            double minStart = importedClips.front()->getPosition().getStart().inSeconds();
+            for (const auto& c : importedClips)
+                minStart = juce::jmin (minStart, c->getPosition().getStart().inSeconds());
+
+            if (minStart > 4.0)
+            {
+                for (const auto& c : importedClips)
+                {
+                    const auto p = c->getPosition();
+                    const double newStart = juce::jmax (0.0, p.getStart().inSeconds() - minStart);
+                    const double len = p.getLength().inSeconds();
+                    c->setPosition ({ te::TimeRange (te::TimePosition::fromSeconds (newStart),
+                                                     te::TimePosition::fromSeconds (newStart + len)),
+                                      p.getOffset() });
+                }
             }
         }
 
@@ -359,9 +472,16 @@ namespace LogicProjectImporter
         }
 
         res.ok = (res.audioTracksCreated > 0 || res.midiTracksCreated > 0);
+        if (res.ok)
+        {
+            // Force Tracktion Engine to rebuild the audio playback graph for the newly imported tracks!
+            edit.getTransport().ensureContextAllocated();
+            edit.restartPlayback();
+        }
         res.summary = "Imported '" + res.projectName + "': "
                     + juce::String (res.audioTracksCreated) + " audio, "
                     + juce::String (res.midiTracksCreated) + " MIDI track(s)"
+                    + (transcodedCount > 0 ? (" (" + juce::String (transcodedCount) + " Logic CAF/M4A converted to 24-bit WAV)") : "")
                     + (res.detectedBpm > 0.0 ? (" @ " + juce::String (res.detectedBpm, 1) + " BPM") : "");
         return res;
     }
