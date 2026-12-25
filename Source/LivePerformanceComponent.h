@@ -862,15 +862,15 @@ public:
         }
 
         // =====================================================================
-        // NORD INDEPENDENT PANEL LATCHES: SCENE A | A + B | SCENE B | STORE
+        // NORD SCENE SELECTORS: SCENE A | A + B | SCENE B | STORE
         // =====================================================================
-        sceneABtn.onClick     = [this] { toggleScenePanel (0); };
+        sceneABtn.onClick     = [this] { recallSceneMode (0); };
         sceneBothBtn.onClick  = [this] { recallSceneMode (2); };
-        sceneBBtn.onClick     = [this] { toggleScenePanel (1); };
+        sceneBBtn.onClick     = [this] { recallSceneMode (1); };
         storeSceneBtn.onClick = [this] { storeCurrentScene(); };
-        sceneABtn.setTooltip ("Toggle Nord Panel A ON/OFF (combine with B for dual layer!)");
+        sceneABtn.setTooltip ("Select Scene A only (key A)");
         sceneBothBtn.setTooltip ("Activate BOTH Scene A + Scene B Together! (key D)");
-        sceneBBtn.setTooltip ("Toggle Nord Panel B ON/OFF (combine with A for dual layer!)");
+        sceneBBtn.setTooltip ("Select Scene B only (key B)");
         storeSceneBtn.setTooltip ("Store current layers, zones & FX into active Patch / Scene");
         addAndMakeVisible (sceneABtn);
         addAndMakeVisible (sceneBothBtn);
