@@ -340,6 +340,45 @@ MainComponent::MainComponent()
     cmdPaletteBtn.onClick = [this] { openCommandPalette(); };
     addAndMakeVisible (cmdPaletteBtn);
 
+    quickAiBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1d4659));
+    quickAiBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8ae2ff));
+    quickAiBtn.setTooltip ("Open Floating Studio AI Voice & Text Copilot (Cmd+/): mix, edit audio, match timing, 80s FX");
+    quickAiBtn.onClick = [this]
+    {
+        if (quickCopilotBar != nullptr)
+        {
+            if (quickCopilotBar->isVisible()) quickCopilotBar->setVisible (false);
+            else                              quickCopilotBar->openAndFocus();
+        }
+    };
+    addAndMakeVisible (quickAiBtn);
+
+    quickCopilotBar = std::make_unique<StudioQuickCopilotBar>();
+    quickCopilotBar->onExecutePrompt = [this] (const juce::String& p) -> juce::String
+    {
+        if (aiAssistantView != nullptr)
+        {
+            aiAssistantView->setSelectedTrackIndex (selectedTrackIdx);
+            const auto reply = aiAssistantView->executeQuickPrompt (p, true);
+            inspectorView->refreshFromEdit();
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            if (audioEditorView) audioEditorView->refreshFromTrack();
+            timelineView->repaint();
+            return reply;
+        }
+        return {};
+    };
+    quickCopilotBar->onUndoRequested = [this]
+    {
+        if (aiAssistantView != nullptr)
+        {
+            aiAssistantView->triggerUndoLastAi();
+            inspectorView->refreshFromEdit();
+            timelineView->repaint();
+        }
+    };
+    addChildComponent (*quickCopilotBar);
+
     shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | Cmd+2: Mixer Win | Cmd+K: Keys",
                                juce::dontSendNotification);
     shortcutHintLabel.setFont (TabLogicTheme::uiFont (10.0f, false));
@@ -3186,6 +3225,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             else                                  showNewTrackDialog();
             return true;
         }
+        if (c == '/')
+        {
+            if (quickCopilotBar != nullptr)
+            {
+                if (quickCopilotBar->isVisible()) quickCopilotBar->setVisible (false);
+                else                              quickCopilotBar->openAndFocus();
+            }
+            return true;
+        }
         if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
         if (c == 'f') { timelineView->toggleFlexView(); menuItemsChanged(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
@@ -3624,11 +3672,13 @@ void MainComponent::resized()
 
     lcdBounds = header.withSizeKeepingCentre (juce::jlimit (220, 340, header.getWidth()), 40);
 
-    // 4. Bottom status bar with clickable Quick Command Palette pill
+    // 4. Bottom status bar with clickable Quick Command Palette & AI Voice Copilot pills
     auto footer = area.removeFromBottom (24).reduced (12, 2);
-    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (470, footer.getWidth() * 44 / 100)));
-    footer.removeFromRight (8);
-    cmdPaletteBtn.setBounds (footer.removeFromRight (168).reduced (0, 1));
+    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (420, footer.getWidth() * 38 / 100)));
+    footer.removeFromRight (6);
+    cmdPaletteBtn.setBounds (footer.removeFromRight (156).reduced (0, 1));
+    footer.removeFromRight (6);
+    quickAiBtn.setBounds (footer.removeFromRight (114).reduced (0, 1));
     footer.removeFromRight (8);
     syncStatusLabel.setBounds (footer);
 
@@ -3681,6 +3731,11 @@ void MainComponent::resized()
         if (aiAssistantView) aiAssistantView->setBounds (dockArea);
     }
 
+    if (quickCopilotBar != nullptr)
+    {
+        const int cw = juce::jmin (680, getWidth() - 40);
+        quickCopilotBar->setBounds ((getWidth() - cw) / 2, getHeight() - 134, cw, 100);
+    }
     if (welcomeOverlay != nullptr)
         welcomeOverlay->setBounds (getLocalBounds());
 }

@@ -29,13 +29,18 @@ juce_add_gui_app(TabLogicDAW
     BUNDLE_ID "nz.activatemusic.prosodystudio"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Icons/prosody_studio_512.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Prosody Studio needs audio input access to record tracks."
+    MICROPHONE_PERMISSION_TEXT "Prosody Studio needs audio input access to record tracks and use Voice AI Copilot."
+    PLIST_TO_MERGE "<plist><dict><key>NSSpeechRecognitionUsageDescription</key><string>Prosody Studio uses macOS Speech Recognition so you can talk to the Studio AI Copilot hands-free.</string></dict></plist>"
 )
 
 target_sources(TabLogicDAW PRIVATE
     Source/Main.cpp
     Source/MainComponent.h
     Source/MainComponent.cpp
+    Source/ProsodyVoiceInput.h
+    Source/ProsodyVoiceInput.mm
+    Source/StageLibraryVault.h
+    Source/StageAiCopilot.h
     Source/TabLogicLookAndFeel.h
     Source/PluginHostView.h
     Source/PluginHostView.cpp
@@ -102,6 +107,7 @@ endif()
 
 if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
     target_compile_options(TabLogicDAW PRIVATE -fno-aligned-allocation)
+    target_link_libraries(TabLogicDAW PRIVATE "-framework Speech" "-framework AVFoundation")
 endif()
 
 target_link_libraries(TabLogicDAW PRIVATE
@@ -133,12 +139,16 @@ juce_add_gui_app(TabLogicLive
     BUNDLE_ID "nz.activatemusic.prosodystage"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Icons/prosody_stage_512.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Prosody Stage needs audio input access for live performance."
-    PLIST_TO_MERGE "<plist><dict><key>NSBluetoothAlwaysUsageDescription</key><string>Prosody Stage uses Bluetooth Low Energy to connect directly to Prosody Remote on your tablet without Wi-Fi.</string></dict></plist>"
+    MICROPHONE_PERMISSION_TEXT "Prosody Stage needs audio input access for live performance and Voice AI Copilot."
+    PLIST_TO_MERGE "<plist><dict><key>NSBluetoothAlwaysUsageDescription</key><string>Prosody Stage uses Bluetooth Low Energy to connect directly to Prosody Remote on your tablet without Wi-Fi.</string><key>NSSpeechRecognitionUsageDescription</key><string>Prosody Stage uses macOS Speech Recognition so you can speak commands to Stage AI Copilot.</string></dict></plist>"
 )
 
 target_sources(TabLogicLive PRIVATE
     Source/LiveAppMain.cpp
+    Source/ProsodyVoiceInput.h
+    Source/ProsodyVoiceInput.mm
+    Source/StageLibraryVault.h
+    Source/StageAiCopilot.h
     Source/LiveControllerRouter.h
     Source/LiveMidiMapper.h
     Source/LiveBluetoothRemote.h
@@ -180,7 +190,7 @@ target_compile_definitions(TabLogicLive PRIVATE
 
 if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
     target_compile_options(TabLogicLive PRIVATE -fno-aligned-allocation)
-    target_link_libraries(TabLogicLive PRIVATE "-framework CoreBluetooth")
+    target_link_libraries(TabLogicLive PRIVATE "-framework CoreBluetooth" "-framework Speech" "-framework AVFoundation")
 endif()
 
 target_link_libraries(TabLogicLive PRIVATE

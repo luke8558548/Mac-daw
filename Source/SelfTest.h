@@ -26,6 +26,8 @@
 #include "ProsodyModulatorPlugin.h"
 #include "LiveKeysEngine.h"
 #include "StageTracksAndEqEngine.h"
+#include "StageLibraryVault.h"
+#include "StageAiCopilot.h"
 #include "MelodyneAraIntegration.h"
 #include "MainComponent.h"
 
@@ -1987,6 +1989,118 @@ namespace TabLogicSelfTest
                                      + ", lineBeats=" + juce::String (lineBeats, 3)
                                      + ", nudge=" + juce::String (lineNudgeOk ? 1 : 0)
                                      + ", snap=" + juce::String ((tlSnapOk && prSnapOk && aedSnapOk) ? 1 : 0));
+                        }
+
+                        // 4U. Stage Reusable Song/Patch Vault + Stage AI Copilot + Studio AI (80s Funk Guitar, Volume, Timing Match!)
+                        {
+                            // A. Reusable Stage Library Vault (Save & Reload Church Patch + Song)
+                            auto vDir = tmpDir.getChildFile ("vault_test");
+                            StageLibraryVault::SavedPatchRecord pr;
+                            pr.name = "Gratitude Grand + Shimmer";
+                            pr.category = "Church";
+                            pr.sceneMode = 2;
+                            pr.droneKey = 11;
+                            pr.sceneA.fx.reverbMix = 0.44f;
+                            StageLibraryVault::savePatchToVault (pr, vDir.getChildFile ("Patches"));
+                            const auto loadedPatches = StageLibraryVault::listPatches ("Church", vDir.getChildFile ("Patches"));
+
+                            StageLibraryVault::SavedSongRecord srRec;
+                            srRec.title = "Gratitude";
+                            srRec.category = "Church";
+                            srRec.bpm = 78.0;
+                            srRec.key = "B major";
+                            srRec.patches.push_back (pr);
+                            StageLibraryVault::saveSongToVault (srRec, vDir.getChildFile ("Songs"));
+                            const auto loadedSongs = StageLibraryVault::listSongs ("Church", vDir.getChildFile ("Songs"));
+                            const bool vaultOk = (loadedPatches.size() == 1 && loadedPatches[0].droneKey == 11
+                                                  && loadedSongs.size() == 1 && std::abs (loadedSongs[0].bpm - 78.0) < 0.1
+                                                  && loadedSongs[0].patches.size() == 1);
+
+                            // B. Stage AI Copilot (80s Strings Patch + Church Setlist + Studio Keys Import)
+                            LiveSceneSnapshot sA, sB;
+                            const auto a80s  = StageAiEngine::interpretPrompt ("Make an 80s synth strings patch", sA, sB);
+                            const auto aSet  = StageAiEngine::interpretPrompt ("Build a 4-song church set", sA, sB);
+                            const auto aStud = StageAiEngine::interpretPrompt ("Build patch from keys sounds in Studio song file", sA, sB);
+                            const bool stageAiOk = (a80s.kind == StageAiEngine::StageAiAction::Kind::BuildPatch
+                                                    && a80s.patchName.contains ("80s") && a80s.sceneA.fx.modOn
+                                                    && aSet.kind == StageAiEngine::StageAiAction::Kind::BuildSetlist && aSet.songs.size() == 4
+                                                    && aStud.kind == StageAiEngine::StageAiAction::Kind::ImportStudioKeys);
+
+                            // C. Studio AI Copilot (Volume by Track Name + 80s Funk Guitar + Audio Timing Match!)
+                            auto aiEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("studio_ai_copilot.tracktionedit"));
+                            NewTrackSpec spV; spV.kind = NewTrackSpec::Kind::Audio; spV.count = 1; spV.namePrefix = "Lead Vocal";
+                            TabLogicTrackFactory::createTracks (*aiEdit, spV);
+                            NewTrackSpec spB; spB.kind = NewTrackSpec::Kind::Audio; spB.count = 1; spB.namePrefix = "Backing Vocal";
+                            TabLogicTrackFactory::createTracks (*aiEdit, spB);
+                            NewTrackSpec spG; spG.kind = NewTrackSpec::Kind::Audio; spG.count = 1; spG.namePrefix = "Electric Guitar";
+                            TabLogicTrackFactory::createTracks (*aiEdit, spG);
+
+                            auto aiTracks = TrackSendsState::getMusicalTracks (*aiEdit);
+                            // Generate two percussive burst WAVs: Lead at 0.25s/0.75s/1.25s, Backing late by +55ms!
+                            auto makePulseWav = [&] (const juce::File& f, double offsetSec)
+                            {
+                                const double sr2 = 44100.0;
+                                const int n2 = static_cast<int> (sr2 * 2.0);
+                                juce::AudioBuffer<float> b (1, n2);
+                                b.clear();
+                                for (double tHit : { 0.25, 0.75, 1.25 })
+                                {
+                                    const int s0 = static_cast<int> ((tHit + offsetSec) * sr2);
+                                    for (int k = 0; k < 2200 && (s0 + k) < n2; ++k)
+                                    {
+                                        const float env = std::exp (-static_cast<float> (k) / 450.0f);
+                                        b.setSample (0, s0 + k, 0.85f * env * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (k) / static_cast<float> (sr2)));
+                                    }
+                                }
+                                juce::WavAudioFormat fmt;
+                                std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+                                if (os != nullptr)
+                                    if (auto w = fmt.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr2).withNumChannels (1).withBitsPerSample (16)))
+                                        w->writeFromAudioSampleBuffer (b, 0, n2);
+                            };
+                            auto leadWav = tmpDir.getChildFile ("lead_timing.wav");
+                            auto backWav = tmpDir.getChildFile ("back_timing.wav");
+                            makePulseWav (leadWav, 0.0);
+                            makePulseWav (backWav, 0.055); // +55 ms late!
+
+                            te::AudioTrack* leadTr = nullptr;
+                            te::AudioTrack* backTr = nullptr;
+                            te::AudioTrack* gtrTr  = nullptr;
+                            for (auto* tr : aiTracks)
+                            {
+                                if (tr->getName().containsIgnoreCase ("Lead Vocal"))      leadTr = tr;
+                                if (tr->getName().containsIgnoreCase ("Backing Vocal"))   backTr = tr;
+                                if (tr->getName().containsIgnoreCase ("Electric Guitar")) gtrTr  = tr;
+                            }
+                            te::WaveAudioClip::Ptr backClip;
+                            if (leadTr != nullptr && backTr != nullptr)
+                            {
+                                te::insertWaveClip (*leadTr, "Lead", leadWav, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (2.0) }, {} }, te::DeleteExistingClips::no);
+                                backClip = te::insertWaveClip (*backTr, "Backing", backWav, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (2.0) }, {} }, te::DeleteExistingClips::no);
+                            }
+
+                            AiAssistantView studioAi (*aiEdit);
+                            studioAi.setSize (920, 340);
+                            const float origLeadDb = (leadTr && leadTr->getVolumePlugin()) ? leadTr->getVolumePlugin()->getVolumeDb() : 0.0f;
+                            studioAi.executeQuickPrompt ("Turn Lead Vocal up 3 dB", true);
+                            const float newLeadDb = (leadTr && leadTr->getVolumePlugin()) ? leadTr->getVolumePlugin()->getVolumeDb() : 0.0f;
+                            const bool volAiOk = (std::abs ((newLeadDb - origLeadDb) - 3.0f) < 0.2f);
+
+                            studioAi.executeQuickPrompt ("Make Electric Guitar sound 80s funk", true);
+                            const auto gtrEq = (gtrTr != nullptr) ? RevampEqState::loadFromTrack (*gtrTr) : RevampEqState{};
+                            const bool funkAiOk = (gtrEq.enabled && gtrEq.bands[4].gainDb > 3.5);
+
+                            studioAi.executeQuickPrompt ("Match timing of Backing Vocal to Lead Vocal", true);
+                            const bool timingAiOk = (backClip != nullptr && backClip->getWarpTime()
+                                                     && backClip->getWarpTimeManager().getMarkers().size() >= 4);
+
+                            r.check (vaultOk && stageAiOk && volAiOk && funkAiOk && timingAiOk,
+                                     "Stage Song/Patch Vault, Stage AI Copilot & Studio AI (Volume, 80s Funk, Timing Match)",
+                                     "vault=" + juce::String (vaultOk ? 1 : 0)
+                                     + ", stageAi=" + juce::String (stageAiOk ? 1 : 0)
+                                     + ", vol=" + juce::String (volAiOk ? 1 : 0)
+                                     + ", funk80s=" + juce::String (funkAiOk ? 1 : 0)
+                                     + ", timing=" + juce::String (timingAiOk ? 1 : 0));
                         }
                     }
                 }

@@ -291,4 +291,88 @@ namespace TabLogicFlexWarp
         }
         return count;
     }
+
+    /**
+     * Logic Pro / VocAlign-Style Track Timing Match (Groove Align):
+     * Detects audio transients on both `refClip` and `targetClip`, matches each target hit
+     * to the nearest reference hit within +/- maxWindowSec (e.g. 140 ms), enables Signalsmith
+     * Flex Time on `targetClip`, and places monotonic Warp Markers pulling the target's timing
+     * smoothly into lock with the reference track!
+     * Returns the number of transients aligned.
+     */
+    inline int alignClipTimingToReference (te::WaveAudioClip& targetClip,
+                                           const te::WaveAudioClip& refClip,
+                                           juce::AudioFormatManager& formatMgr,
+                                           double strength01 = 0.90,
+                                           double maxWindowSec = 0.140,
+                                           juce::String* outMsg = nullptr)
+    {
+        const auto refFile = refClip.getCurrentSourceFile().existsAsFile()
+                                 ? refClip.getCurrentSourceFile()
+                                 : refClip.getOriginalFile();
+        const auto tgtFile = targetClip.getCurrentSourceFile().existsAsFile()
+                                 ? targetClip.getCurrentSourceFile()
+                                 : targetClip.getOriginalFile();
+
+        const auto refOnsets = detectTransients (refFile, formatMgr, 0.56f);
+        const auto tgtOnsets = detectTransients (tgtFile, formatMgr, 0.56f);
+        if (refOnsets.empty() || tgtOnsets.empty())
+        {
+            if (outMsg != nullptr)
+                *outMsg = "No clear transients found to align between '" + targetClip.getName() + "' and '" + refClip.getName() + "'.";
+            return 0;
+        }
+
+        const double refStart = refClip.getPosition().getStart().inSeconds();
+        const double tgtStart = targetClip.getPosition().getStart().inSeconds();
+        const double tgtLen   = juce::jmax (0.1, targetClip.getPosition().getLength().inSeconds());
+        const double strength = juce::jlimit (0.1, 1.0, strength01);
+
+        enableFlex (targetClip, true);
+        resetWarpMarkers (targetClip);
+
+        auto& wtm = targetClip.getWarpTimeManager();
+        int alignedCount = 0;
+        double lastWarpSec = 0.04;
+
+        for (double tgtLocal : tgtOnsets)
+        {
+            if (tgtLocal <= 0.05 || tgtLocal >= tgtLen - 0.05)
+                continue;
+            const double tgtAbs = tgtStart + tgtLocal;
+
+            double bestRefAbs = -1.0;
+            double bestDist = maxWindowSec;
+            for (double refLocal : refOnsets)
+            {
+                const double refAbs = refStart + refLocal;
+                const double d = std::abs (refAbs - tgtAbs);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestRefAbs = refAbs;
+                }
+            }
+
+            if (bestRefAbs < 0.0)
+                continue;
+
+            const double desiredLocal = (bestRefAbs - tgtStart);
+            const double warpedLocal  = tgtLocal + (desiredLocal - tgtLocal) * strength;
+            if (warpedLocal <= lastWarpSec + 0.035 || warpedLocal >= tgtLen - 0.05)
+                continue;
+
+            wtm.insertMarker (te::WarpMarker (te::TimePosition::fromSeconds (tgtLocal),
+                                              te::TimePosition::fromSeconds (warpedLocal)));
+            lastWarpSec = warpedLocal;
+            ++alignedCount;
+        }
+
+        if (outMsg != nullptr)
+            *outMsg = alignedCount > 0
+                ? ("Timing Matched '" + targetClip.getName() + "' to '" + refClip.getName()
+                   + "' (" + juce::String (alignedCount) + " transient(s) aligned via Signalsmith Flex)")
+                : ("'" + targetClip.getName() + "' is already closely aligned with '" + refClip.getName() + "'.");
+        return alignedCount;
+    }
 }

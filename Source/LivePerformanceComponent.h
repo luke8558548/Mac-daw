@@ -7,6 +7,8 @@
 #include "LiveMidiMapper.h"
 #include "LiveMidiFeedback.h"
 #include "LiveStageRigSerializer.h"
+#include "StageLibraryVault.h"
+#include "StageAiCopilot.h"
 #include "StageWelcomeOverlay.h"
 #include "AudioHardwareProfiles.h"
 #include "LiveControllerVisualWindow.h"
@@ -832,6 +834,14 @@ public:
         tapTempoBtn.onClick = [this] { handleTapTempo(); };
         addAndMakeVisible (tapTempoBtn);
 
+        stageAiBtn.setClickingTogglesState (true);
+        stageAiBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        stageAiBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
+        stageAiBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff78d4ff));
+        stageAiBtn.setTooltip ("Stage AI Copilot (Cmd+/): Voice or text to build patches, sets, Studio keys & FX");
+        stageAiBtn.onClick = [this] { toggleStageAiCopilot (stageAiBtn.getToggleState()); };
+        addAndMakeVisible (stageAiBtn);
+
         trDownBtn.onClick = [this] { setGlobalTranspose (globalTransposeSt - 1); };
         trUpBtn.onClick   = [this] { setGlobalTranspose (globalTransposeSt + 1); };
         addChildComponent (trDownBtn);
@@ -855,9 +865,11 @@ public:
         dupPatchBtn.onClick       = [this] { addPatchToCurrentSong (true); };
         saveRigBtn.onClick        = [this] { saveLiveRigPreset(); };
         loadRigBtn.onClick        = [this] { loadLiveRigPreset(); };
-        for (auto* b : { &newSongBtn, &addSongBtn, &refreshSetlistBtn, &addPatchBtn, &dupPatchBtn, &saveRigBtn, &loadRigBtn })
+        vaultBtn.onClick          = [this] { toggleStageVault(); };
+        vaultBtn.setTooltip ("Open Reusable Songs & Patches Vault (Church / Band / 80s Library)");
+        for (auto* b : { &newSongBtn, &addSongBtn, &refreshSetlistBtn, &addPatchBtn, &dupPatchBtn, &saveRigBtn, &loadRigBtn, &vaultBtn })
         {
-            b->setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            b->setColour (juce::TextButton::buttonColourId, b == &vaultBtn ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelDark);
             addAndMakeVisible (*b);
         }
 
@@ -1193,10 +1205,26 @@ public:
         midiMapOverlay = std::make_unique<InlineMidiMapOverlay> (*this);
         addChildComponent (*midiMapOverlay);
 
+        // Stage AI Copilot (Voice + Text) & Reusable Songs/Patches Vault Drawers!
+        stageAiPanel = std::make_unique<StageAiCopilotPanel>();
+        stageAiPanel->onPromptSubmitted = [this] (const juce::String& p) { handleStageAiPrompt (p); };
+        stageAiPanel->onUndoRequested   = [this] { undoLastStageAiAction(); };
+        stageAiPanel->onCloseRequested  = [this] { toggleStageAiCopilot (false); };
+        addChildComponent (*stageAiPanel);
+
+        stageVaultPanel = std::make_unique<StageVaultPanel>();
+        stageVaultPanel->onSaveCurrentSong  = [this] (const juce::String& cat) { saveCurrentSongToVault (cat); };
+        stageVaultPanel->onSaveCurrentPatch = [this] (const juce::String& cat) { saveCurrentPatchToVault (cat); };
+        stageVaultPanel->onLoadSongIntoSet  = [this] (const StageLibraryVault::SavedSongRecord& rec) { addVaultSongToSetlist (rec); };
+        stageVaultPanel->onLoadPatch        = [this] (const StageLibraryVault::SavedPatchRecord& rec, bool app) { loadVaultPatchIntoSong (rec, app); };
+        stageVaultPanel->onCloseRequested   = [this] { if (stageVaultPanel) stageVaultPanel->setVisible (false); };
+        addChildComponent (*stageVaultPanel);
+
         // Keep arrow keys & transport shortcuts working even after clicking Stage buttons/sliders
         for (int ci = 0; ci < getNumChildComponents(); ++ci)
             if (auto* child = getChildComponent (ci))
-                if (dynamic_cast<juce::TextEditor*> (child) == nullptr)
+                if (child != stageAiPanel.get() && child != stageVaultPanel.get()
+                    && dynamic_cast<juce::TextEditor*> (child) == nullptr)
                     child->setWantsKeyboardFocus (false);
 
         setWantsKeyboardFocus (true);
@@ -1342,12 +1370,14 @@ public:
         hdr.removeFromRight (6);
         performModeBtn.setBounds (hdr.removeFromRight (76));
         hdr.removeFromRight (6);
-        tapTempoBtn.setBounds (hdr.removeFromRight (60));
+        stageAiBtn.setBounds (hdr.removeFromRight (46));
+        hdr.removeFromRight (6);
+        tapTempoBtn.setBounds (hdr.removeFromRight (56));
         hdr.removeFromRight (6);
         liveMixerBtn.setBounds (hdr.removeFromRight (84));
         hdr.removeFromRight (6);
         tracksToggleBtn.setBounds (hdr.removeFromRight (68));
-        hdr.removeFromRight (12);
+        hdr.removeFromRight (10);
 
         stageLcdBounds = hdr;
 
@@ -1371,13 +1401,16 @@ public:
             addSongBtn.setVisible (showEditBtns);
             saveRigBtn.setVisible (showEditBtns);
             loadRigBtn.setVisible (showEditBtns);
+            vaultBtn.setVisible (showEditBtns);
             if (showEditBtns)
             {
                 auto r2 = sb.removeFromBottom (22);
-                const int bw2 = (r2.getWidth() - 5) / 2;
+                const int bw2 = (r2.getWidth() - 8) / 3;
                 saveRigBtn.setBounds (r2.removeFromLeft (bw2));
-                r2.removeFromLeft (5);
-                loadRigBtn.setBounds (r2);
+                r2.removeFromLeft (4);
+                loadRigBtn.setBounds (r2.removeFromLeft (bw2));
+                r2.removeFromLeft (4);
+                vaultBtn.setBounds (r2);
                 sb.removeFromBottom (4);
                 auto r1 = sb.removeFromBottom (22);
                 const int bw3 = (r1.getWidth() - 8) / 3;
@@ -1712,6 +1745,17 @@ public:
 
         if (midiMapOverlay != nullptr)
             midiMapOverlay->setBounds (getLocalBounds().withTrimmedTop (64));
+        if (stageAiPanel != nullptr)
+        {
+            const int pw = juce::jmin (740, getWidth() - 40);
+            stageAiPanel->setBounds ((getWidth() - pw) / 2, 70, pw, 128);
+        }
+        if (stageVaultPanel != nullptr)
+        {
+            const int vw = juce::jmin (560, getWidth() - 60);
+            const int vh = juce::jmin (500, getHeight() - 120);
+            stageVaultPanel->setBounds (238, 76, vw, vh);
+        }
         if (welcomeOverlay != nullptr)
             welcomeOverlay->setBounds (getLocalBounds());
     }
@@ -1948,6 +1992,16 @@ public:
         if (welcomeOverlay != nullptr && welcomeOverlay->isVisible())
             return false;
 
+        if (key.getModifiers().isCommandDown() && key.getTextCharacter() == '/')
+        {
+            toggleStageAiCopilot (stageAiPanel == nullptr || ! stageAiPanel->isVisible());
+            return true;
+        }
+        if (key == juce::KeyPress::escapeKey)
+        {
+            if (stageAiPanel != nullptr && stageAiPanel->isVisible())    { toggleStageAiCopilot (false); return true; }
+            if (stageVaultPanel != nullptr && stageVaultPanel->isVisible()) { stageVaultPanel->setVisible (false); return true; }
+        }
         if (key.getModifiers().isCommandDown() && (key.getTextCharacter() == 'm' || key.getTextCharacter() == 'M'))
         {
             ctrlInfoBtn.setToggleState (! ctrlInfoBtn.getToggleState(), juce::sendNotificationSync);
@@ -5674,6 +5728,16 @@ private:
     std::unique_ptr<juce::DocumentWindow> midiMapWindow;
     std::unique_ptr<InlineMidiMapOverlay> midiMapOverlay;
     std::unique_ptr<StageWelcomeOverlay> welcomeOverlay;
+    std::unique_ptr<StageAiCopilotPanel> stageAiPanel;
+    std::unique_ptr<StageVaultPanel>     stageVaultPanel;
+    std::unique_ptr<juce::FileChooser>   studioImportChooser;
+    juce::TextButton stageAiBtn { "AI" };
+    juce::TextButton vaultBtn   { "Vault" };
+    bool undoHasSnapshot = false;
+    std::vector<SetlistSong> undoSetlist;
+    int undoSongIdx = 0, undoSceneMode = 0, undoDroneKey = 7;
+    bool undoDroneOn = false;
+    LiveSceneSnapshot undoSceneA, undoSceneB;
 
     struct SetlistTreeRow { bool isSongHeader = false; int songIdx = 0; int patchIdx = -1; juce::Rectangle<int> bounds; };
     std::vector<SetlistTreeRow> setlistTreeRows;
@@ -5744,6 +5808,357 @@ private:
     std::unique_ptr<NordRotaryKnob> fxModRateK, fxModDepthK, fxDriveAmtK, fxToneTiltK;
     std::unique_ptr<NordRotaryKnob> fxEqLowK, fxEqMidK, fxEqHighK;
     std::unique_ptr<NordRotaryKnob> fxDelayFdbkK, fxDelayLoPassK, fxDelayMixK, fxRevDecayK, fxRevHighCutK, fxRevMixK, fxCompAmtK;
+
+    // =========================================================================
+    // STAGE AI COPILOT (VOICE + TEXT) & REUSABLE SONGS / PATCHES VAULT
+    // =========================================================================
+    void toggleStageAiCopilot (bool show)
+    {
+        if (stageAiPanel == nullptr) return;
+        stageAiBtn.setToggleState (show, juce::dontSendNotification);
+        stageAiPanel->setVisible (show);
+        if (show)
+        {
+            stageAiPanel->toFront (true);
+            stageAiPanel->focusPrompt();
+        }
+    }
+
+    void toggleStageVault()
+    {
+        if (stageVaultPanel == nullptr) return;
+        const bool next = ! stageVaultPanel->isVisible();
+        if (next) stageVaultPanel->refreshList();
+        stageVaultPanel->setVisible (next);
+        if (next) stageVaultPanel->toFront (true);
+    }
+
+    void captureUndoStageAiSnapshot()
+    {
+        undoHasSnapshot = true;
+        undoSetlist = setlist;
+        undoSongIdx = currentSongIdx;
+        undoSceneA  = scenes[0];
+        undoSceneB  = scenes[1];
+        undoSceneMode = activeSceneMode;
+        undoDroneKey  = droneEngine.getKeyIndex();
+        undoDroneOn   = droneEngine.isEnabled();
+    }
+
+    void undoLastStageAiAction()
+    {
+        if (! undoHasSnapshot)
+        {
+            if (stageAiPanel) stageAiPanel->setReplyText ("Nothing to undo yet.");
+            return;
+        }
+        setlist = undoSetlist;
+        currentSongIdx = juce::jlimit (0, juce::jmax (0, static_cast<int> (setlist.size()) - 1), undoSongIdx);
+        scenes[0] = undoSceneA;
+        scenes[1] = undoSceneB;
+        droneEngine.setKeyIndex (undoDroneKey);
+        droneEngine.setEnabled (undoDroneOn);
+        droneToggleBtn.setToggleState (undoDroneOn, juce::dontSendNotification);
+        updateDroneKeyStyles();
+        if (! setlist.empty()) loadSongByIndex (currentSongIdx);
+        recallSceneMode (undoSceneMode);
+        undoHasSnapshot = false;
+        if (stageAiPanel) stageAiPanel->setReplyText ("Undid last Stage AI action and restored your previous patches & setlist.");
+    }
+
+    void saveCurrentPatchToVault (const juce::String& category)
+    {
+        storeCurrentScene();
+        StageLibraryVault::SavedPatchRecord rec;
+        rec.category = category.isNotEmpty() ? category : "Church";
+        rec.sceneA = scenes[0];
+        rec.sceneB = scenes[1];
+        rec.sceneMode = activeSceneMode;
+        rec.droneKey = droneEngine.getKeyIndex();
+        rec.name = "Stage Patch";
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+        {
+            const auto& s = setlist[static_cast<size_t> (currentSongIdx)];
+            if (s.activePatchIdx >= 0 && s.activePatchIdx < static_cast<int> (s.patches.size()))
+                rec.name = s.title + " - " + s.patches[static_cast<size_t> (s.activePatchIdx)].name;
+        }
+        if (auto pXml = LiveStageRigSerializer::captureStagePluginsXml (keysLayerTracks, externalFxPlugins))
+            rec.pluginsXml = std::shared_ptr<juce::XmlElement> (pXml.release());
+
+        const auto savedFile = StageLibraryVault::savePatchToVault (rec);
+        if (stageVaultPanel) stageVaultPanel->refreshList();
+        if (stageAiPanel) stageAiPanel->setReplyText ("Saved patch to " + rec.category + " Vault: " + savedFile.getFileName());
+    }
+
+    void saveCurrentSongToVault (const juce::String& category)
+    {
+        if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return;
+        storeCurrentScene();
+        const auto& s = setlist[static_cast<size_t> (currentSongIdx)];
+
+        StageLibraryVault::SavedSongRecord rec;
+        rec.title = s.title;
+        rec.category = category.isNotEmpty() ? category : "Church";
+        rec.bpm = s.bpm;
+        rec.key = s.key;
+        rec.packageDir = s.packageDir;
+        rec.isBuiltInDemo = s.isBuiltInDemo;
+        rec.activePatchIdx = s.activePatchIdx;
+        for (const auto& p : s.patches)
+        {
+            StageLibraryVault::SavedPatchRecord pr;
+            pr.name = p.name; pr.category = rec.category;
+            pr.sceneA = p.sceneA; pr.sceneB = p.sceneB;
+            pr.sceneMode = p.sceneMode; pr.droneKey = p.droneKey;
+            rec.patches.push_back (std::move (pr));
+        }
+        if (auto pXml = LiveStageRigSerializer::captureStagePluginsXml (keysLayerTracks, externalFxPlugins))
+            rec.pluginsXml = std::shared_ptr<juce::XmlElement> (pXml.release());
+
+        const auto savedFile = StageLibraryVault::saveSongToVault (rec);
+        if (stageVaultPanel) stageVaultPanel->refreshList();
+        if (stageAiPanel) stageAiPanel->setReplyText ("Saved song '" + rec.title + "' (" + rec.category + ") to Vault: " + savedFile.getFileName());
+    }
+
+    void addVaultSongToSetlist (const StageLibraryVault::SavedSongRecord& rec)
+    {
+        SetlistSong s;
+        s.packageDir = rec.packageDir;
+        s.title = rec.title;
+        s.bpm = rec.bpm;
+        s.key = rec.key;
+        s.isBuiltInDemo = rec.isBuiltInDemo;
+        s.activePatchIdx = rec.activePatchIdx;
+        for (const auto& p : rec.patches)
+            s.patches.push_back ({ p.name, p.sceneA, p.sceneB, p.sceneMode, p.droneKey });
+        ensureSongHasDefaultPatches (s);
+        setlist.push_back (std::move (s));
+        loadSongByIndex (static_cast<int> (setlist.size()) - 1, true);
+        if (rec.pluginsXml != nullptr)
+            restoreSavedStagePlugins (*rec.pluginsXml);
+        if (stageVaultPanel) stageVaultPanel->setVisible (false);
+        repaint();
+    }
+
+    void loadVaultPatchIntoSong (const StageLibraryVault::SavedPatchRecord& rec, bool appendNew)
+    {
+        if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return;
+        auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+        SongPatch np { rec.name, rec.sceneA, rec.sceneB, rec.sceneMode, rec.droneKey };
+        if (appendNew || song.patches.empty())
+        {
+            song.patches.push_back (np);
+            song.activePatchIdx = static_cast<int> (song.patches.size()) - 1;
+        }
+        else
+        {
+            const int idx = juce::jlimit (0, static_cast<int> (song.patches.size()) - 1, song.activePatchIdx);
+            song.patches[static_cast<size_t> (idx)] = np;
+        }
+        selectSongPatch (song.activePatchIdx);
+        if (rec.pluginsXml != nullptr)
+            restoreSavedStagePlugins (*rec.pluginsXml);
+        if (stageVaultPanel) stageVaultPanel->setVisible (false);
+        repaint();
+    }
+
+    void restoreSavedStagePlugins (const juce::XmlElement& plugXml)
+    {
+        if (edit == nullptr) return;
+        for (auto* lEl : plugXml.getChildWithTagNameIterator ("LayerInstrument"))
+        {
+            const int slot = lEl->getIntAttribute ("slot", -1);
+            if (slot < 0 || slot >= 4 || keysLayerTracks[static_cast<size_t> (slot)] == nullptr) continue;
+            if (auto* loaded = LiveStageRigSerializer::restoreExternalPluginFromXml (
+                    *edit, *keysLayerTracks[static_cast<size_t> (slot)], *lEl, TabLogicPluginSlots::SlotKind::Instrument))
+            {
+                auto& L = keysLayers[static_cast<size_t> (slot)];
+                L.pluginBtn.setButtonText (loaded->getName());
+                L.loadedInstrumentName = loaded->getName();
+                L.enableBtn.setToggleState (true, juce::dontSendNotification);
+                syncKeysLayerToTrack (slot);
+                capturePluginThumbnailDelayed (slot, te::ExternalPlugin::Ptr (loaded));
+            }
+        }
+        for (auto* fEl : plugXml.getChildWithTagNameIterator ("BusFxPlugin"))
+        {
+            const int m = fEl->getIntAttribute ("slot", -1);
+            if (m < 0 || m >= 6 || keysBusTrack == nullptr) continue;
+            if (auto* loaded = LiveStageRigSerializer::restoreExternalPluginFromXml (
+                    *edit, *keysBusTrack, *fEl, TabLogicPluginSlots::SlotKind::AudioFx))
+            {
+                externalFxPlugins[static_cast<size_t> (m)] = loaded;
+                fxGuiBtns[static_cast<size_t> (m)].setEnabled (true);
+                fxGuiBtns[static_cast<size_t> (m)].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+                if (m == 0) fxParams.modExternal = true;
+                if (m == 1) fxParams.driveExternal = true;
+                if (m == 2) fxParams.eqExternal = true;
+                if (m == 3) fxParams.delayExternal = true;
+                if (m == 4) fxParams.reverbExternal = true;
+                if (m == 5) fxParams.compExternal = true;
+            }
+        }
+        pushNordFxToBus();
+        repaint();
+    }
+
+    void importKeysPatchFromStudioFile (const juce::File& fileOrPkg)
+    {
+        juce::File editFile = fileOrPkg;
+        if (fileOrPkg.isDirectory())
+            editFile = fileOrPkg.getChildFile ("mac_project.tracktionedit");
+        if (! editFile.existsAsFile())
+        {
+            if (stageAiPanel) stageAiPanel->setReplyText ("Could not find a .tracktionedit project inside that selection.");
+            return;
+        }
+
+        auto tmpEdit = te::loadEditFromFile (engine, editFile);
+        if (tmpEdit == nullptr)
+        {
+            if (stageAiPanel) stageAiPanel->setReplyText ("Could not load Studio song: " + editFile.getFileName());
+            return;
+        }
+
+        auto pluginsXml = LiveStageRigSerializer::captureStudioInstrumentsForStage (*tmpEdit);
+        const juce::String studioName = fileOrPkg.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+        tmpEdit.reset();
+
+        if (pluginsXml == nullptr || pluginsXml->getNumChildElements() == 0)
+        {
+            if (stageAiPanel) stageAiPanel->setReplyText ("No VST3/AU instrument plugins were found on tracks in '" + studioName + "'.");
+            return;
+        }
+
+        captureUndoStageAiSnapshot();
+        restoreSavedStagePlugins (*pluginsXml);
+
+        // Build a ready-to-play Stage Patch from the imported Studio keys stack!
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+        {
+            auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+            storeCurrentScene();
+            SongPatch sp;
+            sp.name = studioName + " (Studio Keys)";
+            sp.sceneA = scenes[0];
+            sp.sceneB = scenes[1];
+            sp.sceneMode = activeSceneMode;
+            sp.droneKey = droneEngine.getKeyIndex();
+            song.patches.push_back (sp);
+            song.activePatchIdx = static_cast<int> (song.patches.size()) - 1;
+            selectSongPatch (song.activePatchIdx);
+        }
+        if (stageAiPanel)
+            stageAiPanel->setReplyText ("Imported " + juce::String (pluginsXml->getNumChildElements())
+                                        + " instrument layer(s) with exact plugin presets from '" + studioName + "' into a new Stage Patch!");
+        repaint();
+    }
+
+    void handleStageAiPrompt (const juce::String& prompt)
+    {
+        const auto act = StageAiEngine::interpretPrompt (prompt, scenes[0], scenes[1]);
+        if (act.kind == StageAiEngine::StageAiAction::Kind::None)
+            return;
+
+        if (act.kind == StageAiEngine::StageAiAction::Kind::ImportStudioKeys)
+        {
+            if (stageAiPanel) stageAiPanel->setReplyText (act.replyText);
+            studioImportChooser = std::make_unique<juce::FileChooser> (
+                "Select a Prosody Studio Song (.tracktionedit or .lukedaw folder)",
+                getLukeDawSyncRoot(), "*.tracktionedit;*.lukedaw");
+            studioImportChooser->launchAsync (
+                juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectDirectories,
+                [this] (const juce::FileChooser& fc)
+                {
+                    auto chosen = fc.getResult();
+                    if (chosen.exists())
+                        importKeysPatchFromStudioFile (chosen);
+                });
+            return;
+        }
+
+        if (act.kind == StageAiEngine::StageAiAction::Kind::SaveToVault)
+        {
+            if (act.saveSongInsteadOfPatch) saveCurrentSongToVault (act.vaultCategory);
+            else                            saveCurrentPatchToVault (act.vaultCategory);
+            return;
+        }
+
+        captureUndoStageAiSnapshot();
+
+        if (act.kind == StageAiEngine::StageAiAction::Kind::BuildPatch)
+        {
+            if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size()))
+                return;
+            auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+            SongPatch p;
+            p.name      = act.patchName.isNotEmpty() ? act.patchName : "AI Stage Patch";
+            p.sceneA    = act.sceneA;
+            p.sceneB    = act.sceneB;
+            p.sceneMode = act.sceneMode;
+            p.droneKey  = (act.droneKey >= 0) ? act.droneKey : droneEngine.getKeyIndex();
+            song.patches.push_back (p);
+            song.activePatchIdx = static_cast<int> (song.patches.size()) - 1;
+            selectSongPatch (song.activePatchIdx);
+            if (stageAiPanel) stageAiPanel->setReplyText (act.replyText);
+            repaint();
+            return;
+        }
+
+        if (act.kind == StageAiEngine::StageAiAction::Kind::BuildSetlist)
+        {
+            if (act.replaceSetlist) setlist.clear();
+            const int firstNewIdx = static_cast<int> (setlist.size());
+            for (const auto& sp : act.songs)
+            {
+                SetlistSong s;
+                s.title = sp.title;
+                s.bpm = sp.bpm;
+                s.key = sp.key;
+                s.isBuiltInDemo = true;
+                const auto basePatch = StageAiEngine::buildPatchRecipe (sp.styleHint.isNotEmpty() ? sp.styleHint : sp.title, scenes[0], scenes[1]);
+                SongPatch p1 { "1. Intro / Verse",  basePatch.sceneA, basePatch.sceneB, 0, sp.droneKey };
+                SongPatch p2 { "2. Chorus Stack",   basePatch.sceneA, basePatch.sceneB, 2, sp.droneKey };
+                SongPatch p3 { "3. Bridge Swell",   basePatch.sceneA, basePatch.sceneB, 1, sp.droneKey };
+                s.patches = { p1, p2, p3 };
+                s.activePatchIdx = 0;
+                setlist.push_back (std::move (s));
+            }
+            if (! setlist.empty())
+                loadSongByIndex (juce::jlimit (0, static_cast<int> (setlist.size()) - 1, firstNewIdx), true);
+            if (stageAiPanel) stageAiPanel->setReplyText (act.replyText);
+            repaint();
+            return;
+        }
+
+        if (act.kind == StageAiEngine::StageAiAction::Kind::TweakLiveRig)
+        {
+            if (act.setTempo && edit != nullptr && edit->tempoSequence.getNumTempos() > 0)
+            {
+                edit->tempoSequence.getTempo (0)->setBpm (act.newBpm);
+                if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+                    setlist[static_cast<size_t> (currentSongIdx)].bpm = act.newBpm;
+            }
+            if (act.setDroneKey) { droneEngine.setKeyIndex (act.newDroneKey); updateDroneKeyStyles(); }
+            if (act.setDroneOn)  { droneEngine.setEnabled (act.droneOnVal); droneToggleBtn.setToggleState (act.droneOnVal, juce::dontSendNotification); updateDroneKeyStyles(); }
+            if (act.setSceneMode) recallSceneMode (act.newSceneMode);
+            if (act.tweakLayerIdx >= 0 && act.tweakLayerIdx < 4)
+            {
+                auto& sl = keysLayers[static_cast<size_t> (act.tweakLayerIdx)].volSlider;
+                sl.setValue (juce::jlimit (-60.0, 6.0, sl.getValue() + act.tweakLayerDbDelta), juce::sendNotificationSync);
+            }
+            if (act.tweakReverbMix && fxRevMixK != nullptr)
+                fxRevMixK->setValue (juce::jlimit (0.0f, 1.0f, fxRevMixK->getValue() + act.reverbMixDelta), true);
+            if (act.tweakDelayMix && fxDelayMixK != nullptr)
+                fxDelayMixK->setValue (juce::jlimit (0.0f, 1.0f, fxDelayMixK->getValue() + act.delayMixDelta), true);
+            if (act.tweakBrightness && fxToneTiltK != nullptr)
+                fxToneTiltK->setValue (juce::jlimit (0.0f, 1.0f, fxToneTiltK->getValue() + act.brightnessDelta), true);
+
+            if (stageAiPanel) stageAiPanel->setReplyText (act.replyText);
+            pushHardwareMidiFeedback();
+            repaint();
+        }
+    }
 
     int globalTransposeSt = 0;
     double lastTapSec = 0.0;

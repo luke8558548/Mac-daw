@@ -414,6 +414,8 @@ private:
     // Status bar
     juce::Label syncStatusLabel;
     juce::TextButton cmdPaletteBtn { "Cmd+Shift+P  Quick Actions" };
+    juce::TextButton quickAiBtn    { "AI Voice  Cmd+/" };
+    std::unique_ptr<StudioQuickCopilotBar> quickCopilotBar;
     juce::Label shortcutHintLabel;
     juce::Rectangle<int> focusTrayBounds;
     te::LevelMeasurer* boundMasterMeasurer = nullptr;

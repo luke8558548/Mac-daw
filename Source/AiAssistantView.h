@@ -7,6 +7,9 @@
 #include "TrackSends.h"
 #include "EqWindow.h"
 #include "ChannelStripPresets.h"
+#include "FlexWarpEngine.h"
+#include "AudioTakesAndFades.h"
+#include "ProsodyVoiceInput.h"
 
 #include <algorithm>
 #include <array>
@@ -66,7 +69,24 @@ public:
         juce::StringArray masterPluginQueries;
         bool openMelodyne = false;
 
-        // Selected-track polish / sound design actions
+        // Selected-track polish / sound design / mix / audio edit actions
+        int targetTrackIndex = -1;
+        bool setVolDelta = false;
+        float volDeltaDb = 0.0f;
+        bool setVolExact = false;
+        float volExactDb = 0.0f;
+        bool setMute = false;
+        bool muteVal = false;
+        bool setSolo = false;
+        bool soloVal = false;
+        bool runTimingMatch = false;
+        int timingRefTrackIdx = -1;
+        bool runNormalizeAudio = false;
+        bool runFadeOut = false;
+        double fadeOutBars = 2.0;
+        bool runFadeIn = false;
+        double fadeInBars = 1.0;
+
         juce::StringArray trackPluginQueries;
         bool hasEq = false;
         RevampEqState eqState;
@@ -176,6 +196,30 @@ public:
         };
         addAndMakeVisible (chatInput);
 
+        micBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        micBtn.setTooltip ("Tap to speak a voice command (macOS Speech Recognition)");
+        micBtn.onClick = [this]
+        {
+            if (voiceInput.isListening()) voiceInput.stopListening();
+            else                          voiceInput.startListening();
+        };
+        addAndMakeVisible (micBtn);
+
+        voiceInput.onPartialTranscript = [this] (const juce::String& txt) { chatInput.setText (txt, false); };
+        voiceInput.onFinalTranscript = [this] (const juce::String& txt)
+        {
+            chatInput.clear();
+            if (txt.trim().isNotEmpty())
+                sendUserMessage (txt.trim());
+        };
+        voiceInput.onStateChanged = [this] (bool listening, const juce::String& msg)
+        {
+            micBtn.setButtonText (listening ? "STOP" : "MIC");
+            micBtn.setColour (juce::TextButton::buttonColourId, listening ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark);
+            if (msg.isNotEmpty()) notifyStatus (msg);
+            repaint();
+        };
+
         sendBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
         sendBtn.onClick = [this]
         {
@@ -207,10 +251,33 @@ public:
 
     ~AiAssistantView() override
     {
+        voiceInput.stopListening();
         stopTimer();
         if (masterMeasurer != nullptr)
             masterMeasurer->removeClient (masterMeterClient);
     }
+
+    /** Public 1-call entry point used by the Floating Quick Copilot Bar (Cmd+/) and SelfTest! */
+    juce::String executeQuickPrompt (const juce::String& prompt, bool autoApply = true)
+    {
+        const auto clean = prompt.trim();
+        if (clean.isEmpty()) return {};
+        if (! hasRunAnalysis) analyzeSessionQuietly();
+        addChatMessage (true, clean);
+        pendingAction = {};
+        const auto reply = buildConversationalPlan (clean, pendingAction);
+        if (autoApply && pendingAction.valid)
+        {
+            applyPendingAction();
+            return reply;
+        }
+        applyBtn.setEnabled (pendingAction.valid);
+        addChatMessage (false, reply, "AI STUDIO");
+        repaint();
+        return reply;
+    }
+
+    void triggerUndoLastAi() { undoLastAiChange(); }
 
     void setSelectedTrackIndex (int idx) { selectedTrackIdx = juce::jmax (0, idx); repaint(); }
     void setSongKey (const juce::String& keyName) { songKeyName = keyName.isNotEmpty() ? keyName : "G major"; }
@@ -337,8 +404,10 @@ public:
             }
         }
 
-        // Right Main Area: Chat Feed -> Action Bar -> Chat Input
+        // Right Main Area: Chat Feed -> Action Bar -> Chat Input (with Voice Mic!)
         auto inputRow = a.removeFromBottom (30);
+        micBtn.setBounds (inputRow.removeFromLeft (56));
+        inputRow.removeFromLeft (6);
         sendBtn.setBounds (inputRow.removeFromRight (68));
         inputRow.removeFromRight (6);
         chatInput.setBounds (inputRow);
@@ -814,11 +883,224 @@ private:
         }).detach();
     }
 
+    static double extractFirstNumber (const juce::String& text, double fallback)
+    {
+        juce::String num;
+        bool seen = false;
+        for (int i = 0; i < text.length(); ++i)
+        {
+            const auto ch = text[i];
+            if (juce::CharacterFunctions::isDigit (ch) || (ch == '.' && seen)
+                || (ch == '-' && ! seen && i + 1 < text.length() && juce::CharacterFunctions::isDigit (text[i + 1])))
+            {
+                num += ch;
+                if (juce::CharacterFunctions::isDigit (ch)) seen = true;
+            }
+            else if (seen) break;
+        }
+        return seen ? num.getDoubleValue() : fallback;
+    }
+
+    int findTrackIndexByPrompt (const juce::String& prompt, int fallbackIdx) const
+    {
+        const auto low = prompt.toLowerCase();
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        if (tracks.isEmpty()) return -1;
+
+        // 1. Track number match ("track 2", "track 3")
+        const int tp = low.indexOf ("track ");
+        if (tp >= 0)
+        {
+            const int n = static_cast<int> (extractFirstNumber (low.substring (tp + 6), -1.0));
+            if (n >= 1 && n <= tracks.size())
+                return n - 1;
+        }
+
+        // 2. Best multi-word match against real track names (so "Backing Vocal" beats "Lead Vocal" even if named "Backing Vocal 1"!)
+        int bestIdx = -1;
+        int bestScore = 0;
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            const auto tn = tracks[i]->getName().toLowerCase();
+            int score = 0;
+            if (tn.length() >= 3 && low.contains (tn))
+                score += 10;
+
+            auto words = juce::StringArray::fromTokens (tn, " _-/", "");
+            for (const auto& w : words)
+            {
+                if (w.length() >= 3 && low.contains (w))
+                    score += 3;
+            }
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0)
+            return bestIdx;
+
+        // 3. Role keyword fallback
+        static const std::pair<const char*, const char*> kAliases[] = {
+            { "vocal", "vox" }, { "vox", "vocal" }, { "guitar", "gtr" }, { "gtr", "guitar" },
+            { "piano", "key" }, { "keys", "piano" }, { "drum", "perc" }, { "bass", "sub" },
+            { "pad", "synth" }, { "synth", "pad" }
+        };
+        for (const auto& [k1, k2] : kAliases)
+        {
+            if (low.contains (k1))
+            {
+                for (int i = 0; i < tracks.size(); ++i)
+                {
+                    const auto tn = tracks[i]->getName().toLowerCase();
+                    if (tn.contains (k1) || tn.contains (k2))
+                        return i;
+                }
+            }
+        }
+        return juce::jlimit (0, tracks.size() - 1, fallbackIdx);
+    }
+
     juce::String buildConversationalPlan (const juce::String& prompt, PendingAction& act)
     {
         const auto p = prompt.toLowerCase();
         const juce::String style = styleBox.getText();
-        const juce::String trName = getSelectedTrackName();
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        const int targetIdx = findTrackIndexByPrompt (prompt, selectedTrackIdx);
+        act.targetTrackIndex = targetIdx;
+        const juce::String trName = (targetIdx >= 0 && targetIdx < tracks.size())
+                                        ? tracks[targetIdx]->getName() : getSelectedTrackName();
+
+        // 0A. Track Timing Match / Groove Align ("match timing of backing vocal to lead vocal" / "align track 2 to track 1")
+        if ((p.contains ("timing") || p.contains ("align") || p.contains ("sync"))
+            && (p.contains ("match") || p.contains ("align") || p.contains ("tighten") || p.contains ("to ")))
+        {
+            int tgtI = targetIdx;
+            int refI = -1;
+            const int toPos = p.lastIndexOf (" to ");
+            if (toPos > 0)
+            {
+                tgtI = findTrackIndexByPrompt (prompt.substring (0, toPos), selectedTrackIdx);
+                refI = findTrackIndexByPrompt (prompt.substring (toPos + 4), 0);
+            }
+            if (refI < 0 || refI == tgtI)
+                refI = (tgtI == 0 && tracks.size() > 1) ? 1 : 0;
+
+            act.valid = true;
+            act.targetTrackIndex = tgtI;
+            act.runTimingMatch = true;
+            act.timingRefTrackIdx = refI;
+            const juce::String tgtName = (tgtI >= 0 && tgtI < tracks.size()) ? tracks[tgtI]->getName() : trName;
+            const juce::String refName = (refI >= 0 && refI < tracks.size()) ? tracks[refI]->getName() : "Track 1";
+            act.summaryLabel = "Match Timing: '" + tgtName + "' -> '" + refName + "' (Signalsmith Flex)";
+            return "Got it! I'll detect transients on '" + refName + "' and '" + tgtName
+                   + "', enable Signalsmith Flex Time, and lock '" + tgtName + "'s timing smoothly to '" + refName + "'.";
+        }
+
+        // 0B. 80s Funk Guitar / 80s Synth Strings Creative Tone Recipes!
+        if (p.contains ("80s") && (p.contains ("funk") || p.contains ("guitar") || p.contains ("gtr")))
+        {
+            act.valid = true;
+            act.eqState = RevampEqState::makeDefault();
+            act.eqState.enabled = true;
+            act.eqState.bands[0].enabled = true; act.eqState.bands[0].frequencyHz = 115.0; // Clean Funk HPF
+            act.eqState.bands[2].enabled = true; act.eqState.bands[2].frequencyHz = 380.0;  act.eqState.bands[2].gainDb = -2.6;
+            act.eqState.bands[4].enabled = true; act.eqState.bands[4].frequencyHz = 4200.0; act.eqState.bands[4].gainDb = 4.0;
+            act.eqState.bands[5].enabled = true; act.eqState.bands[5].frequencyHz = 8500.0; act.eqState.bands[5].gainDb = 2.6;
+            act.hasEq = true;
+            act.trackPluginQueries = { "UADx 1176 FET", "FabFilter Pro-Q 4", "Chorus" };
+            act.setBus1 = true; act.bus1Db = -13.0; act.bus1Label = "80s Plate"; act.bus1Needle = "ValhallaVintageVerb";
+            act.setBus2 = true; act.bus2Db = -11.5; act.bus2Label = "Slap Delay"; act.bus2Needle = "H-Delay";
+            act.summaryLabel = "80s Funk Guitar Chain on '" + trName + "' (Sparkle EQ + 1176 + Chorus + H-Delay)";
+            return "Dialed in an 80s Funk Guitar chain on '" + trName + "': tight 115 Hz high-pass, scooped 380 Hz mids, "
+                   "glassy +4 dB 4.2 kHz Nile Rodgers sparkle, snappy 1176 compression, stereo Chorus, and short slapback H-Delay!";
+        }
+
+        // 0C. Direct Audio Edits (Normalize / Fade In / Fade Out)
+        if (p.contains ("normalize") || p.contains ("normalise"))
+        {
+            act.valid = true;
+            act.runNormalizeAudio = true;
+            act.summaryLabel = "Normalize Audio on '" + trName + "' to -1.0 dBFS";
+            return "I'll normalize the audio clip(s) on '" + trName + "' cleanly to -1.0 dBFS peak.";
+        }
+        if (p.contains ("fade out") || p.contains ("fade in"))
+        {
+            act.valid = true;
+            const double bars = juce::jlimit (0.25, 8.0, extractFirstNumber (p, 2.0));
+            if (p.contains ("fade out")) { act.runFadeOut = true; act.fadeOutBars = bars; }
+            if (p.contains ("fade in"))  { act.runFadeIn  = true; act.fadeInBars  = bars; }
+            act.summaryLabel = juce::String (act.runFadeOut ? "Fade Out " : "Fade In ") + juce::String (bars, 1) + " bar(s) on '" + trName + "'";
+            return "Added a smooth " + juce::String (bars, 1) + "-bar " + (act.runFadeOut ? "fade-out" : "fade-in") + " on '" + trName + "'.";
+        }
+
+        // 0D. Direct Mix Controls: Volume / Pan / Mute / Solo / Reverb / Delay Sends
+        const bool isVolCmd = p.contains ("volume") || p.contains ("louder") || p.contains ("quieter")
+                           || (p.contains ("turn ") && (p.contains ("up") || p.contains ("down")))
+                           || p.contains ("db");
+        const bool isPanCmd = p.contains ("pan ") || p.contains (" left") || p.contains (" right") || p.contains ("center");
+        const bool isMuteSolo = p.contains ("mute") || p.contains ("solo");
+        const bool isAddVerbDelay = (p.contains ("add ") || p.contains ("send ")) && (p.contains ("reverb") || p.contains ("delay") || p.contains ("verb"));
+
+        if (isVolCmd || isPanCmd || isMuteSolo || isAddVerbDelay)
+        {
+            juce::StringArray acts;
+            if (isVolCmd)
+            {
+                const bool down = p.contains ("down") || p.contains ("quieter") || p.contains ("lower") || p.contains ("reduce");
+                const double val = extractFirstNumber (p, 2.5);
+                if (p.contains ("set ") && p.contains (" to "))
+                {
+                    act.setVolExact = true;
+                    act.volExactDb = static_cast<float> (juce::jlimit (-60.0, 6.0, val));
+                    acts.add ("Volume -> " + juce::String (act.volExactDb, 1) + " dB");
+                }
+                else
+                {
+                    act.setVolDelta = true;
+                    const double mag = (std::abs (val) > 0.05 && std::abs (val) <= 24.0) ? std::abs (val) : 2.5;
+                    act.volDeltaDb = static_cast<float> (down ? -mag : mag);
+                    acts.add ("Volume " + juce::String (act.volDeltaDb > 0 ? "+" : "") + juce::String (act.volDeltaDb, 1) + " dB");
+                }
+            }
+            if (isPanCmd)
+            {
+                act.setPan = true;
+                double pct = extractFirstNumber (p, 40.0);
+                if (pct > 1.0) pct = juce::jlimit (0.0, 100.0, pct) / 100.0;
+                if (p.contains ("center") || p.contains ("centre")) act.pan = 0.0;
+                else if (p.contains ("left"))  act.pan = -juce::jlimit (0.1, 1.0, pct);
+                else if (p.contains ("right")) act.pan =  juce::jlimit (0.1, 1.0, pct);
+                acts.add ("Pan -> " + (std::abs (act.pan) < 0.02 ? juce::String ("Center")
+                                                                 : ((act.pan < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (act.pan) * 100.0)))));
+            }
+            if (p.contains ("unmute"))      { act.setMute = true; act.muteVal = false; acts.add ("Unmuted"); }
+            else if (p.contains ("mute"))   { act.setMute = true; act.muteVal = true;  acts.add ("Muted"); }
+            if (p.contains ("unsolo"))      { act.setSolo = true; act.soloVal = false; acts.add ("Unsoloed"); }
+            else if (p.contains ("solo"))   { act.setSolo = true; act.soloVal = true;  acts.add ("Soloed"); }
+
+            if (isAddVerbDelay)
+            {
+                if (p.contains ("reverb") || p.contains ("verb"))
+                {
+                    act.setBus1 = true; act.bus1Db = -10.5; act.bus1Label = "Valhalla"; act.bus1Needle = "ValhallaVintageVerb";
+                    acts.add ("+ Valhalla Reverb Send (-10.5 dB)");
+                }
+                if (p.contains ("delay"))
+                {
+                    act.setBus2 = true; act.bus2Db = -13.0; act.bus2Label = "H-Delay"; act.bus2Needle = "H-Delay";
+                    acts.add ("+ H-Delay Send (-13.0 dB)");
+                }
+            }
+
+            if (! acts.isEmpty())
+            {
+                act.valid = true;
+                act.summaryLabel = trName + ": " + acts.joinIntoString (", ");
+                return "Done! Updated '" + trName + "': " + acts.joinIntoString (", ") + ".";
+            }
+        }
 
         // 1. Melodyne / Vocal Pitch Editing
         if (p.contains ("melodyne") || p.contains ("tune") || p.contains ("pitch"))
@@ -935,11 +1217,86 @@ private:
     {
         if (! pendingAction.valid) return;
         const auto act = pendingAction;
-        auto* t = getSelectedTrack();
+        auto allTracks = TrackSendsState::getMusicalTracks (edit);
+        auto* t = (act.targetTrackIndex >= 0 && act.targetTrackIndex < allTracks.size())
+                      ? allTracks[act.targetTrackIndex]
+                      : getSelectedTrack();
         if (t != nullptr) saveUndoSnapshot (*t);
 
         if (act.runTrimHeadroom)
             applyPreOzoneHeadroomTrim();
+
+        // Track Timing Match (Signalsmith Flex transient groove-align!)
+        if (act.runTimingMatch && t != nullptr
+            && act.timingRefTrackIdx >= 0 && act.timingRefTrackIdx < allTracks.size())
+        {
+            auto* refTr = allTracks[act.timingRefTrackIdx];
+            te::WaveAudioClip* refWc = nullptr;
+            te::WaveAudioClip* tgtWc = nullptr;
+            for (auto* c : refTr->getClips()) if (auto* w = dynamic_cast<te::WaveAudioClip*> (c)) { refWc = w; break; }
+            for (auto* c : t->getClips())     if (auto* w = dynamic_cast<te::WaveAudioClip*> (c)) { tgtWc = w; break; }
+            if (refWc != nullptr && tgtWc != nullptr)
+            {
+                juce::String alignMsg;
+                TabLogicFlexWarp::alignClipTimingToReference (*tgtWc, *refWc, formatMgr, 0.90, 0.140, &alignMsg);
+                if (alignMsg.isNotEmpty()) notifyStatus (alignMsg);
+            }
+        }
+
+        if (act.setVolDelta && t != nullptr)
+            if (auto* vp = t->getVolumePlugin())
+                vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, vp->getVolumeDb() + act.volDeltaDb));
+        if (act.setVolExact && t != nullptr)
+            if (auto* vp = t->getVolumePlugin())
+                vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, act.volExactDb));
+        if (act.setMute && t != nullptr) t->setMute (act.muteVal);
+        if (act.setSolo && t != nullptr) t->setSolo (act.soloVal);
+
+        if (act.runNormalizeAudio && t != nullptr)
+        {
+            for (auto* c : t->getClips())
+            {
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    const auto f = wc->getCurrentSourceFile().existsAsFile() ? wc->getCurrentSourceFile() : wc->getOriginalFile();
+                    if (auto r = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (f)))
+                    {
+                        float pk = 0.0f;
+                        const int n = static_cast<int> (juce::jmin<juce::int64> (r->lengthInSamples, 48000 * 60));
+                        juce::AudioBuffer<float> buf (juce::jmin (2, static_cast<int> (r->numChannels)), 4096);
+                        for (int pos = 0; pos < n; pos += 4096)
+                        {
+                            const int chunk = juce::jmin (4096, n - pos);
+                            r->read (&buf, 0, chunk, pos, true, buf.getNumChannels() > 1);
+                            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                                pk = juce::jmax (pk, buf.getMagnitude (ch, 0, chunk));
+                        }
+                        if (pk > 0.0005f)
+                            wc->setGainDB (juce::jlimit (-24.0f, 18.0f, -1.0f - juce::Decibels::gainToDecibels (pk)));
+                    }
+                }
+            }
+        }
+
+        if ((act.runFadeOut || act.runFadeIn) && t != nullptr)
+        {
+            const double secPerBar = 4.0 * (60.0 / juce::jmax (20.0, edit.tempoSequence.getBpmAt ({})));
+            for (auto* c : t->getClips())
+            {
+                const double maxF = c->getPosition().getLength().inSeconds() * 0.48;
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    if (act.runFadeIn)  wc->setFadeIn  (te::TimeDuration::fromSeconds (juce::jmin (maxF, act.fadeInBars * secPerBar)));
+                    if (act.runFadeOut) wc->setFadeOut (te::TimeDuration::fromSeconds (juce::jmin (maxF, act.fadeOutBars * secPerBar)));
+                }
+                else if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                {
+                    const double fi = act.runFadeIn  ? juce::jmin (maxF, act.fadeInBars * secPerBar)  : TabLogicMidiFades::getFadeInSec (*mc);
+                    const double fo = act.runFadeOut ? juce::jmin (maxF, act.fadeOutBars * secPerBar) : TabLogicMidiFades::getFadeOutSec (*mc);
+                    TabLogicMidiFades::applyFades (*mc, fi, fo, TabLogicMidiFades::getCurveType (*mc));
+                }
+            }
+        }
 
         if (act.openMelodyne && t != nullptr)
         {
@@ -1179,6 +1536,8 @@ private:
     ChatFeedComponent chatFeed;
     std::vector<ChatMessage> chatMessages;
     juce::TextButton applyBtn { "Apply to Session" };
+    juce::TextButton micBtn { "MIC" };
+    ProsodyVoiceInput voiceInput;
     juce::TextEditor chatInput;
     juce::TextButton sendBtn { "Send" };
     juce::Rectangle<int> chatAreaBounds, actionBarBounds;
@@ -1195,4 +1554,144 @@ private:
     int lastUndoTrackIdx = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AiAssistantView)
+};
+
+/**
+ * Compact Floating Voice + Text Quick Copilot Bar for Prosody Studio (toggle with Cmd+/ or footer AI Mic pill!):
+ *  - Speak or type any mix/edit command without leaving the Timeline ("Turn vocals up 2 dB",
+ *    "Make guitar sound 80s funk", "Match timing of backing vocal to lead vocal", "Add Valhalla reverb").
+ *  - Executes immediately via AiAssistantView::executeQuickPrompt() with 1-click Undo AI!
+ */
+class StudioQuickCopilotBar : public juce::Component
+{
+public:
+    StudioQuickCopilotBar()
+    {
+        titleLabel.setText ("PROSODY STUDIO AI COPILOT  (VOICE OR TYPE)", juce::dontSendNotification);
+        titleLabel.setFont (TabLogicTheme::uiFont (10.0f, true));
+        titleLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
+        addAndMakeVisible (titleLabel);
+
+        statusLabel.setText ("Try: \"Turn vocals up 2 dB\", \"Make guitar sound 80s funk\", \"Match timing of track 2 to track 1\", \"Add Valhalla reverb\"",
+                             juce::dontSendNotification);
+        statusLabel.setFont (TabLogicTheme::uiFont (9.6f, false));
+        statusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
+        addAndMakeVisible (statusLabel);
+
+        micBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        micBtn.setTooltip ("Tap to speak a Studio command (macOS Speech Recognition)");
+        micBtn.onClick = [this]
+        {
+            if (voiceInput.isListening()) voiceInput.stopListening();
+            else                          voiceInput.startListening();
+        };
+        addAndMakeVisible (micBtn);
+
+        input.setTextToShowWhenEmpty ("Speak or type a Studio command (Enter to run immediately)...",
+                                      TabLogicTheme::kMutedCream.withAlpha (0.55f));
+        input.setColour (juce::TextEditor::backgroundColourId, TabLogicTheme::kForestBg.darker (0.28f));
+        input.setColour (juce::TextEditor::textColourId, TabLogicTheme::kCreamText);
+        input.setColour (juce::TextEditor::outlineColourId, TabLogicTheme::kWalnutEdge);
+        input.setColour (juce::TextEditor::focusedOutlineColourId, TabLogicTheme::kAmberTape);
+        input.onReturnKey = [this] { submit(); };
+        addAndMakeVisible (input);
+
+        runBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
+        runBtn.onClick = [this] { submit(); };
+        addAndMakeVisible (runBtn);
+
+        undoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        undoBtn.onClick = [this] { if (onUndoRequested) onUndoRequested(); };
+        addAndMakeVisible (undoBtn);
+
+        closeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        closeBtn.onClick = [this]
+        {
+            voiceInput.stopListening();
+            setVisible (false);
+        };
+        addAndMakeVisible (closeBtn);
+
+        voiceInput.onPartialTranscript = [this] (const juce::String& txt)
+        {
+            input.setText (txt, false);
+            statusLabel.setText ("Listening: \"" + txt + "\"", juce::dontSendNotification);
+        };
+        voiceInput.onFinalTranscript = [this] (const juce::String& txt)
+        {
+            input.setText (txt, false);
+            submit();
+        };
+        voiceInput.onStateChanged = [this] (bool listening, const juce::String& msg)
+        {
+            micBtn.setButtonText (listening ? "STOP MIC" : "MIC");
+            micBtn.setColour (juce::TextButton::buttonColourId, listening ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark);
+            if (msg.isNotEmpty()) statusLabel.setText (msg, juce::dontSendNotification);
+            repaint();
+        };
+    }
+
+    ~StudioQuickCopilotBar() override { voiceInput.stopListening(); }
+
+    void openAndFocus()
+    {
+        setVisible (true);
+        toFront (true);
+        input.grabKeyboardFocus();
+    }
+
+    void setReply (const juce::String& txt) { statusLabel.setText (txt, juce::dontSendNotification); repaint(); }
+
+    std::function<juce::String (const juce::String&)> onExecutePrompt;
+    std::function<void ()> onUndoRequested;
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat();
+        g.setColour (TabLogicTheme::kHeaderBg.darker (0.20f).withAlpha (0.97f));
+        g.fillRoundedRectangle (b, 10.0f);
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+        g.drawRoundedRectangle (b.reduced (0.8f), 10.0f, 1.4f);
+    }
+
+    void resized() override
+    {
+        auto b = getLocalBounds().reduced (12, 8);
+        auto top = b.removeFromTop (18);
+        closeBtn.setBounds (top.removeFromRight (24));
+        top.removeFromRight (6);
+        undoBtn.setBounds  (top.removeFromRight (66));
+        top.removeFromRight (8);
+        titleLabel.setBounds (top);
+
+        b.removeFromTop (5);
+        auto row = b.removeFromTop (28);
+        micBtn.setBounds (row.removeFromLeft (72));
+        row.removeFromLeft (6);
+        runBtn.setBounds (row.removeFromRight (62));
+        row.removeFromRight (6);
+        input.setBounds (row);
+
+        b.removeFromTop (5);
+        statusLabel.setBounds (b);
+    }
+
+private:
+    void submit()
+    {
+        const auto txt = input.getText().trim();
+        if (txt.isEmpty()) return;
+        if (voiceInput.isListening()) voiceInput.stopListening();
+        if (onExecutePrompt)
+        {
+            const auto reply = onExecutePrompt (txt);
+            if (reply.isNotEmpty()) statusLabel.setText (reply, juce::dontSendNotification);
+        }
+        input.clear();
+    }
+
+    ProsodyVoiceInput voiceInput;
+    juce::Label titleLabel, statusLabel;
+    juce::TextButton micBtn { "MIC" }, runBtn { "Run" }, undoBtn { "Undo AI" }, closeBtn { "X" };
+    juce::TextEditor input;
 };
