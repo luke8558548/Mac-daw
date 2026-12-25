@@ -28,6 +28,17 @@ public:
             stage->setSize (1440, 880);
             stage->resized();
             saveComp (*stage, "07_stage_main.png");
+            stage->setPerformModeForAudit (true);
+            stage->resized();
+            saveComp (*stage, "13_stage_perform.png");
+            stage->setPerformModeForAudit (false);
+            stage->setMixEqDrawerForAudit (true);
+            stage->resized();
+            saveComp (*stage, "14_stage_mix_eq.png");
+            stage->setMixEqDrawerForAudit (false);
+            stage->openWelcomeHub();
+            stage->resized();
+            saveComp (*stage, "15_stage_welcome.png");
             stage.reset();
 
             LiveHardwareControllerMapView rigNektar (LiveHardwareControllerMapView::ControllerTab::NektarKeys);
@@ -41,6 +52,12 @@ public:
             rigXl3.resized();
             rigXl3.notifyLiveCc (13, 0.65f);
             saveComp (rigXl3, "09_stage_rig_xl3.png");
+
+            LiveHardwareControllerMapView rigJuno (LiveHardwareControllerMapView::ControllerTab::RolandJunoDS88);
+            rigJuno.setSize (1040, 620);
+            rigJuno.resized();
+            rigJuno.notifyLiveCc (74, 0.68f);
+            saveComp (rigJuno, "16_stage_rig_juno.png");
 
             std::_Exit (0);
         }

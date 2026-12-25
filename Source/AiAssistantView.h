@@ -644,7 +644,7 @@ private:
         juce::PluginDescription desc;
         if (! findInstalledOzoneSuite (desc))
         {
-            addChatMessage (false, "I couldn't find Ozone in your scanned plugins yet — click Plugins -> Scan AU + VST3 first, then click Master w/ Ozone 12 again.");
+            addChatMessage (false, "I couldn't find Ozone in your scanned plugins yet - click Plugins -> Scan AU + VST3 first, then click Master w/ Ozone 12 again.");
             return;
         }
 
@@ -1162,7 +1162,7 @@ private:
             act.valid = true;
             act.openMelodyne = true;
             act.summaryLabel = "Open Melodyne on " + trName + " (Slot 1)";
-            return "Great call — Melodyne works best right at Slot 1 before EQ and compression so it tracks clean raw audio. "
+            return "Great call - Melodyne works best right at Slot 1 before EQ and compression so it tracks clean raw audio. "
                    "Click 'Apply to Session' and I'll insert & open Melodyne on " + trName + " for you (you can also click the Melodyne button next to Flex anytime!).";
         }
 
@@ -1483,7 +1483,7 @@ private:
         applyBtn.setEnabled (false);
         updateStatusUi();
         if (onMixChanged) onMixChanged();
-        addChatMessage (false, "Applied: " + act.summaryLabel + "! Have a listen — tell me if you want it brighter, warmer, wider, or click Undo AI anytime.", "DONE");
+        addChatMessage (false, "Applied: " + act.summaryLabel + "! Have a listen - tell me if you want it brighter, warmer, wider, or click Undo AI anytime.", "DONE");
         notifyStatus ("Applied AI action: " + act.summaryLabel);
         repaint();
     }

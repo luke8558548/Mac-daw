@@ -732,11 +732,11 @@ public:
             if (intLufs <= -69.5f)
                 tip = juce::String (preset.shortTag) + ": " + preset.vibeNote;
             else if (hotPeak)
-                tip = "Assistant: Peak exceeds " + juce::String (ceilDb, 1) + " dBTP — lower Ozone Ceiling.";
+                tip = "Assistant: Peak exceeds " + juce::String (ceilDb, 1) + " dBTP - lower Ozone Ceiling.";
             else if (delta < -1.5f)
                 tip = "Assistant: Raise Ozone Maximizer +" + juce::String (-delta, 1) + " dB to hit target.";
             else if (delta > 1.5f)
-                tip = "Assistant: Mix is +" + juce::String (delta, 1) + " dB hot — ease limiter back.";
+                tip = "Assistant: Mix is +" + juce::String (delta, 1) + " dB hot - ease limiter back.";
             else
                 tip = "Assistant: Spot-on loudness & ceiling for distribution!";
 

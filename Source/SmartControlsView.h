@@ -277,8 +277,9 @@ private:
 
         if (auto* vp = t->getVolumePlugin())
         {
-            const float db = vp->getVolumeDb();
-            setCell (0, (db + 60.0) / 66.0, db <= -59.5f ? "-inf" : juce::String (db, 1) + " dB");
+            const float rawDb = vp->getVolumeDb();
+            const float db = (std::abs (rawDb) < 0.05f) ? 0.0f : rawDb;
+            setCell (0, (db + 60.0) / 66.0, db <= -59.5f ? "-inf" : (db > 0.05f ? "+" : "") + juce::String (db, 1) + " dB");
             const float pan = vp->getPan();
             setCell (1, (pan + 1.0) * 0.5, std::abs (pan) < 0.03f ? "C"
                                            : (pan < 0 ? "L" + juce::String (juce::roundToInt (-pan * 100))

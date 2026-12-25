@@ -3492,6 +3492,19 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             inspectorView->refreshFromEdit();
             return true;
         }
+        if (c == 'p' && key.getModifiers().isAltDown())
+        {
+            if (edit != nullptr)
+            {
+                edit->recordingPunchInOut = ! edit->recordingPunchInOut.get();
+                if (timelineView != nullptr) timelineView->repaint();
+                syncStatusLabel.setText (edit->recordingPunchInOut.get()
+                                             ? "Auto-Punch Recording: ON (Cmd+Opt+P)"
+                                             : "Auto-Punch Recording: OFF",
+                                         juce::dontSendNotification);
+            }
+            return true;
+        }
         if (c == 'p' && key.getModifiers().isShiftDown())
         {
             openCommandPalette();
@@ -3516,6 +3529,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         {
             if (key.getModifiers().isShiftDown()) newProject();
             else                                  showNewTrackDialog();
+            return true;
+        }
+        if (c == '?' || (c == '/' && key.getModifiers().isShiftDown()))
+        {
+            ProsodyShortcutsOverlay::showShortcutsDialog (this);
             return true;
         }
         if (c == '/')
@@ -3794,13 +3812,19 @@ void MainComponent::paint (juce::Graphics& g)
         g.setFont (TabLogicTheme::uiFont (7.8f, true));
         g.drawText ("BPM", bpmZone.withTrimmedTop (25), juce::Justification::centred);
 
-        // Zone 3: KEY • SIG (clickable!)
+        // Zone 3: KEY / LIVE TIME SIG (updates dynamically from Global Time Signature Track!)
+        juce::String liveSigStr = "4/4";
+        if (edit != nullptr)
+        {
+            const auto& sigRef = edit->tempoSequence.getTimeSigAt (edit->getTransport().getPosition());
+            liveSigStr = juce::String (sigRef.numerator.get()) + "/" + juce::String (sigRef.denominator.get());
+        }
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
         g.drawText (musicalTypingEnabled ? "TYPING" : "KEY / SIG", keyZone.withHeight (10), juce::Justification::centred);
         g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (11.5f));
-        g.drawText (musicalTypingEnabled ? ("C" + juce::String (musicalTypingOctave)) : "4/4",
+        g.drawText (musicalTypingEnabled ? ("C" + juce::String (musicalTypingOctave)) : liveSigStr,
                     keyZone.withTrimmedTop (9).withHeight (15), juce::Justification::centred);
         g.setColour (TabLogicTheme::kAmberCenter.withAlpha (0.92f));
         g.setFont (TabLogicTheme::uiFont (8.8f, true));

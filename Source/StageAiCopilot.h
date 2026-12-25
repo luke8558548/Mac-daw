@@ -245,7 +245,7 @@ namespace StageAiEngine
         act.reverbPluginQuery  = "Valhalla";
         act.delayPluginQuery   = "H-Delay";
         act.summary = "Built '" + act.patchName + "' (Scene A: Verse Piano+Pad | Scene B: Big Shimmer Chorus Swell + Dotted-8th Delay)";
-        act.replyText = "Ready for stage! Built '" + act.patchName + "' — Scene A gives you an intimate Piano + warm Pad, Scene B opens up full Shimmer Pad, Lead, Sub Bass, dotted-8th H-Delay & lush Valhalla reverb. Hit A+B for max anthem energy.";
+        act.replyText = "Ready for stage! Built '" + act.patchName + "' - Scene A gives you an intimate Piano + warm Pad, Scene B opens up full Shimmer Pad, Lead, Sub Bass, dotted-8th H-Delay & lush Valhalla reverb. Hit A+B for max anthem energy.";
         return act;
     }
 
@@ -264,7 +264,7 @@ namespace StageAiEngine
         {
             act.kind = StageAiAction::Kind::ImportStudioKeys;
             act.summary = "Import Keys instruments & FX from a Prosody Studio song into a new Stage Patch";
-            act.replyText = "Opening your Prosody Studio song picker — I'll pull its Keys/Piano/Synth plugins and saved presets straight into a playable Stage Patch!";
+            act.replyText = "Opening your Prosody Studio song picker - I'll pull its Keys/Piano/Synth plugins and saved presets straight into a playable Stage Patch!";
             return act;
         }
 
@@ -278,7 +278,7 @@ namespace StageAiEngine
             else if (low.contains ("piano") || low.contains ("pad")) act.vaultCategory = "Piano + Pads";
             else                                                     act.vaultCategory = "Church";
             act.summary = juce::String (act.saveSongInsteadOfPatch ? "Saved Song to " : "Saved Patch to ") + act.vaultCategory + " Vault";
-            act.replyText = act.summary + " — you can now drop it into any future setlist from the Vault drawer!";
+            act.replyText = act.summary + " - you can now drop it into any future setlist from the Vault drawer!";
             return act;
         }
 

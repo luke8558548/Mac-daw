@@ -104,9 +104,18 @@ public:
             mc->setBottomPane (MainComponent::BottomPane::AiStudio);
             mc->resized();
             savePng ("05_studio_aistudio.png");
+            mc->setBottomPane (MainComponent::BottomPane::SmartControls);
+            mc->resized();
+            savePng ("10_studio_smart_controls.png");
+            mc->setBottomPane (MainComponent::BottomPane::Play);
+            mc->resized();
+            savePng ("11_studio_midi_keys.png");
             mc->setBottomPane (MainComponent::BottomPane::None);
             mc->resized();
             savePng ("06_studio_tracks.png");
+            mc->openWelcomeHub();
+            mc->resized();
+            savePng ("12_studio_welcome.png");
             mc.reset();
             std::_Exit (0);
         }

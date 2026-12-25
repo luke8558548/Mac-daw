@@ -7,6 +7,7 @@
 
 #include <array>
 #include <functional>
+#include <set>
 #include <vector>
 
 /**
@@ -309,17 +310,23 @@ private:
     {
         if (c.defaultTarget == "sustain")
             return c.defaultName;
-        StageMidiMapping m;
-        if (findMappingForCc (c.cc, m))
-            return m.label;
+        if (activeTab == appliedHardwareTab || customRemappedCcs.count (c.cc) > 0)
+        {
+            StageMidiMapping m;
+            if (findMappingForCc (c.cc, m))
+                return m.label;
+        }
         return c.defaultName;
     }
 
     juce::String resolveTargetId (const ControlSpec& c) const
     {
-        StageMidiMapping m;
-        if (findMappingForCc (c.cc, m))
-            return m.targetId;
+        if (activeTab == appliedHardwareTab || customRemappedCcs.count (c.cc) > 0)
+        {
+            StageMidiMapping m;
+            if (findMappingForCc (c.cc, m))
+                return m.targetId;
+        }
         return c.defaultTarget;
     }
 
@@ -339,6 +346,8 @@ private:
     {
         auto& mm = StageMidiMapper::instance();
         mm.clearAllMappings();
+        appliedHardwareTab = activeTab;
+        customRemappedCcs.clear();
         for (const auto& c : controls)
             if (c.defaultTarget.isNotEmpty() && c.cc > 0)
                 mm.setMapping (c.cc, c.defaultTarget, c.defaultName);
@@ -415,6 +424,7 @@ private:
             if (ti >= 0 && ti < numT)
             {
                 StageMidiMapper::instance().setMapping (ccNum, kTargets[ti].target, kTargets[ti].label);
+                safeThis->customRemappedCcs.insert (ccNum);
                 safeThis->oledLine1 = "MAPPED CC " + juce::String (ccNum);
                 safeThis->oledLine2 = kTargets[ti].label;
                 if (safeThis->onMappingsChanged) safeThis->onMappingsChanged();
@@ -992,6 +1002,8 @@ private:
     }
 
     ControllerTab activeTab = ControllerTab::LaunchControlXL3;
+    ControllerTab appliedHardwareTab = ControllerTab::LaunchControlXL3;
+    std::set<int> customRemappedCcs;
     int junoKnobBank = 0; // 0=Patch, 1=EQ/FX, 2=Assign 1-4
     juce::TextButton tabXl3Btn    { "Launch Control XL 3" };
     juce::TextButton tabJunoBtn   { "Roland JUNO-DS88" };

@@ -1685,7 +1685,7 @@ private:
         {
             g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.78f));
             g.setFont (TabLogicTheme::uiFont (11.5f, false));
-            g.drawText ("No monophonic vocal/melody pitch blobs detected — try Melodyne tab for polyphonic audio.",
+            g.drawText ("No monophonic vocal/melody pitch blobs detected - try Melodyne tab for polyphonic audio.",
                         grid.toNearestInt(), juce::Justification::centred, true);
             return;
         }

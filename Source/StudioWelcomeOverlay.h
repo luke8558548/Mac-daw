@@ -195,7 +195,7 @@ public:
             {
                 g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
                 g.setFont (TabLogicTheme::uiFont (11.0f, false));
-                g.drawText ("No saved sessions yet — start a new template on the right!", listBox.reduced (12), juce::Justification::centred);
+                g.drawText ("No saved sessions yet - start a new template on the right!", listBox.reduced (12), juce::Justification::centred);
             }
             else
             {

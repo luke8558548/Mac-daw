@@ -10,7 +10,8 @@ namespace
     juce::String mixerFormatDb (double db)
     {
         if (db <= -59.5) return "-inf";
-        return (db > 0.05 ? "+" : "") + juce::String (db, 1) + " dB";
+        const double clean = (std::abs (db) < 0.05) ? 0.0 : db;
+        return (clean > 0.05 ? "+" : "") + juce::String (clean, 1) + " dB";
     }
 }
 

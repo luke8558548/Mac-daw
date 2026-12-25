@@ -1254,6 +1254,7 @@ public:
             boundKeyWindow->removeKeyListener (this);
         stopTimer();
         saveAutoRigState();
+        saveRollingBackupOnShutdown();
         StageMidiMapper::instance().setMidiMapMode (false);
         midiMapOverlay.reset();
         midiMapWindow.reset();
@@ -1314,20 +1315,24 @@ public:
             g.drawText (pNum + songTitle, leftZ.removeFromTop (19.0f).toNearestInt(), juce::Justification::centredLeft, true);
 
             const auto liveChord = LiveMidiActivityTracker::instance().detectHeldChordName();
+            const bool showToast = liveStatusMsg.isNotEmpty() && liveStatusTicks > 0;
             const juce::String secStatus = (learnSplitLayerIdx >= 0)
                                                ? ("SPLIT LEARN (L" + juce::String (learnSplitLayerIdx + 1) + "): PLAY "
                                                   + (learnSplitStep == 0 ? "LOWEST KEY..." : "HIGHEST KEY..."))
-                                               : (liveChord.isNotEmpty()
-                                                      ? ("CHORD: " + liveChord)
-                                                      : (queuedSectionIdx >= 0 && queuedSectionIdx < static_cast<int> (markers.size())
-                                                             ? ("NEXT -> " + markers[static_cast<size_t> (queuedSectionIdx)].name.toUpperCase())
-                                                             : (activeSectionIdx >= 0 && activeSectionIdx < static_cast<int> (markers.size())
-                                                                    ? ("NOW: " + markers[static_cast<size_t> (activeSectionIdx)].name.toUpperCase())
-                                                                    : "STAGE READY")));
+                                               : (showToast
+                                                      ? liveStatusMsg
+                                                      : (liveChord.isNotEmpty()
+                                                             ? ("CHORD: " + liveChord)
+                                                             : (queuedSectionIdx >= 0 && queuedSectionIdx < static_cast<int> (markers.size())
+                                                                    ? ("NEXT -> " + markers[static_cast<size_t> (queuedSectionIdx)].name.toUpperCase())
+                                                                    : (activeSectionIdx >= 0 && activeSectionIdx < static_cast<int> (markers.size())
+                                                                           ? ("NOW: " + markers[static_cast<size_t> (activeSectionIdx)].name.toUpperCase())
+                                                                           : "STAGE READY"))));
             g.setColour (learnSplitLayerIdx >= 0 ? juce::Colour (0xfff04c4c)
-                                                 : (liveChord.isNotEmpty() ? TabLogicTheme::kAmberTape
-                                                                           : (queuedSectionIdx >= 0 ? TabLogicTheme::kAmberTape : juce::Colour (0xff46b5d8))));
-            g.setFont (TabLogicTheme::lcdFont (liveChord.isNotEmpty() ? 12.2f : 10.4f));
+                                                 : (showToast ? (stageLocked ? juce::Colour (0xfff06c5c) : juce::Colour (0xff46c77c))
+                                                              : (liveChord.isNotEmpty() ? TabLogicTheme::kAmberTape
+                                                                                        : (queuedSectionIdx >= 0 ? TabLogicTheme::kAmberTape : juce::Colour (0xff46b5d8)))));
+            g.setFont (TabLogicTheme::lcdFont (liveChord.isNotEmpty() && ! showToast ? 12.2f : 10.4f));
             g.drawText (secStatus, leftZ.toNearestInt(), juce::Justification::centredLeft, true);
 
             g.setColour (TabLogicTheme::kLcdText);
@@ -3076,6 +3081,52 @@ private:
             g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f));
             g.setFont (TabLogicTheme::uiFont (13.5f, true));
             g.drawText (L.title, L.rowBounds.reduced (10, 8).withHeight (22), juce::Justification::centredLeft, true);
+
+            // 6-Foot Readable Live Stage Card Readout (Big dB, Instrument Name, Key Zone & Octave/Expr)
+            auto infoBox = rb.reduced (12.0f, 12.0f).withTrimmedTop (126.0f);
+            if (infoBox.getHeight() >= 70.0f)
+            {
+                const float rawDb = static_cast<float> (L.volSlider.getValue());
+                const float db = (std::abs (rawDb) < 0.05f) ? 0.0f : rawDb;
+                const juce::String dbTxt = (db <= -59.5f) ? "-inf dB"
+                                           : ((db > 0.05f ? "+" : "") + juce::String (db, 1) + " dB");
+
+                auto dbRect = infoBox.removeFromTop (44.0f);
+                g.setColour (juce::Colour (0xff101614));
+                g.fillRoundedRectangle (dbRect, 6.0f);
+                g.setColour (on ? L.accent.withAlpha (0.55f) : TabLogicTheme::kWalnutEdge.withAlpha (0.4f));
+                g.drawRoundedRectangle (dbRect, 6.0f, 1.0f);
+                g.setColour (on ? (std::abs (db) < 0.1f ? juce::Colour (0xff46c77c) : TabLogicTheme::kLcdText)
+                                : TabLogicTheme::kMutedCream.withAlpha (0.45f));
+                g.setFont (TabLogicTheme::lcdFont (24.0f));
+                g.drawText (dbTxt, dbRect.toNearestInt(), juce::Justification::centred);
+
+                infoBox.removeFromTop (10.0f);
+                const juce::String instTxt = L.loadedInstrumentName.isNotEmpty() ? L.loadedInstrumentName : "Ready (Click Build to load plugin)";
+                g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f));
+                g.setFont (TabLogicTheme::uiFont (12.5f, true));
+                g.drawText (instTxt, infoBox.removeFromTop (20.0f).toNearestInt(), juce::Justification::centred, true);
+
+                infoBox.removeFromTop (6.0f);
+                const juce::String zoneTxt = "ZONE: " + juce::MidiMessage::getMidiNoteName (L.lowNote, true, true, 3)
+                                             + " - " + juce::MidiMessage::getMidiNoteName (L.highNote, true, true, 3)
+                                             + "   |   " + (L.octaveShift > 0 ? "+" : "") + juce::String (L.octaveShift) + " Oct";
+                g.setColour (L.accent.brighter (0.18f).withAlpha (on ? 0.92f : 0.45f));
+                g.setFont (TabLogicTheme::lcdFont (10.5f));
+                g.drawText (zoneTxt, infoBox.removeFromTop (18.0f).toNearestInt(), juce::Justification::centred, true);
+
+                if (infoBox.getHeight() >= 24.0f)
+                {
+                    infoBox.removeFromTop (6.0f);
+                    const juce::String statusPill = on ? (L.exprMode > 0 ? "ACTIVE  |  EXPR SWELL" : "ACTIVE LAYER") : "MUTED (SPILLOVER READY)";
+                    auto pillR = infoBox.removeFromTop (22.0f).reduced (8.0f, 0.0f);
+                    g.setColour (on ? L.accent.withAlpha (0.20f) : TabLogicTheme::kPanelDark);
+                    g.fillRoundedRectangle (pillR, 5.0f);
+                    g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.55f));
+                    g.setFont (TabLogicTheme::uiFont (9.8f, true));
+                    g.drawText (statusPill, pillR.toNearestInt(), juce::Justification::centred, true);
+                }
+            }
         }
     }
 
@@ -5005,8 +5056,7 @@ private:
     {
         if (stageLocked)
         {
-            liveStatusMsg = "Stage Locked (Cmd+L to unlock before changing plugins)";
-            repaint();
+            showLiveStatus ("Stage Locked (Cmd+L to unlock before changing plugins)");
             return;
         }
         auto* tr = keysLayerTracks[static_cast<size_t> (idx)];
@@ -5807,7 +5857,12 @@ private:
             }
         }
 
-        // 0b. USB MIDI Auto-Reconnect Watchdog (~every 1.2s: hot-rebinds bumped JUNO-DS88 / Nektar / XL3!)
+        // 0b. Auto-fade live OLED toast banner + USB MIDI Auto-Reconnect Watchdog (~every 1.2s)
+        if (liveStatusTicks > 0 && --liveStatusTicks == 0)
+        {
+            liveStatusMsg.clear();
+            repaint (stageLcdBounds);
+        }
         if (++midiWatchdogTicks >= 24)
         {
             midiWatchdogTicks = 0;
@@ -6006,17 +6061,53 @@ private:
     TabLogicRightClickButton clickBtn { "Click" };
     ProsodyVolumeSlider clickVolSlider;
     juce::Label clickVolLabel;
+public:
+    void showLiveStatus (const juce::String& msg, int holdTicks = 120)
+    {
+        liveStatusMsg = msg;
+        liveStatusTicks = holdTicks;
+        repaint();
+    }
+
+    void setPerformModeForAudit (bool on)
+    {
+        performModeBtn.setToggleState (on, juce::sendNotificationSync);
+    }
+
+    void setMixEqDrawerForAudit (bool on)
+    {
+        liveMixerBtn.setToggleState (on, juce::sendNotificationSync);
+    }
+
     void setStageLocked (bool locked)
     {
         stageLocked = locked;
         stageLockBtn.setToggleState (locked, juce::dontSendNotification);
         stageLockBtn.setButtonText (locked ? "LOCKED" : "Lock");
-        liveStatusMsg = locked ? "LIVE STAGE LOCK ON (destructive edits blocked; Cmd+L to unlock)"
-                               : "Stage unlocked for editing";
-        repaint();
+        showLiveStatus (locked ? "LIVE STAGE LOCK ON (destructive edits blocked; Cmd+L to unlock)"
+                               : "Stage unlocked for editing", locked ? 160 : 90);
     }
 
     bool isStageLocked() const noexcept { return stageLocked; }
+
+private:
+    void saveRollingBackupOnShutdown()
+    {
+        const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
+        if (cmdLine.contains ("--render-audit") || cmdLine.contains ("--self-test") || setlist.empty())
+            return;
+        auto xml = std::make_unique<juce::XmlElement> ("ProsodyStageSetlist");
+        for (const auto& s : setlist)
+        {
+            auto* sg = xml->createNewChildElement ("Song");
+            sg->setAttribute ("title", s.title);
+            sg->setAttribute ("bpm", s.bpm);
+            sg->setAttribute ("key", s.key);
+            sg->setAttribute ("activePatch", s.activePatchIdx);
+            sg->setAttribute ("mdNotes", s.mdNotes);
+        }
+        StageLibraryVault::saveRollingSetlistBackup (*xml, "AutoSaveSetlist", 10);
+    }
 
     void pollUsbMidiReconnect()
     {
@@ -6029,9 +6120,8 @@ private:
             if (! knownMidiInputIds.isEmpty() && ! knownMidiInputIds.contains (d.identifier))
             {
                 dm.setMidiInputDeviceEnabled (d.identifier, true);
-                liveStatusMsg = "Auto-Reconnected MIDI: " + d.name;
+                showLiveStatus ("Auto-Reconnected MIDI: " + d.name, 140);
                 pushHardwareMidiFeedback();
-                repaint();
             }
             else if (! dm.isMidiInputDeviceEnabled (d.identifier))
             {
@@ -6095,6 +6185,7 @@ private:
     int midiWatchdogTicks = 0;
     juce::StringArray knownMidiInputIds;
     juce::String liveStatusMsg;
+    int liveStatusTicks = 0;
     std::unique_ptr<juce::FileChooser> bundleFileChooser;
     juce::TextButton clickIemBtn     { "FOH 1-2" };
     juce::TextButton loadTracksBtn   { "+ Load Tracks" };

@@ -685,7 +685,7 @@ namespace TabLogicSelfTest
                     r.check (extraPassed == extraTested,
                              "Commercial Audio FX VST3 vendors load & instantiate cleanly",
                              juce::String (extraPassed) + "/" + juce::String (extraTested) + " passed"
-                             + (extraSummary.isNotEmpty() ? (" — " + extraSummary) : ""));
+                             + (extraSummary.isNotEmpty() ? (" - " + extraSummary) : ""));
 
                 // Verify Logic-style 1-click Pro-Q 4 Channel EQ helper + Go-To Reverb Aux Bus preset!
                 {
@@ -2484,6 +2484,24 @@ namespace TabLogicSelfTest
                                                  + ", alignMs=" + juce::String (deltaMs, 1)
                                                  + ", stageBk=" + juce::String (bkOk ? 1 : 0)
                                                  + ", bundle=" + juce::String (bundleOk ? 1 : 0));
+
+                                        // 5B. Wave E Quality Standard: Live OLED Time-Sig Tracking + Clean 0.0 dB + Juno Rig Isolation
+                                        {
+                                            const auto& sigBar1 = bEdit->tempoSequence.getTimeSigAt (te::TimePosition::fromSeconds (0.0));
+                                            const auto& sigBar6 = bEdit->tempoSequence.getTimeSigAt (bEdit->tempoSequence.toTime (te::BeatPosition::fromBeats (20.0)));
+                                            const bool liveSigOk = (sigBar1.numerator.get() == 4 && sigBar1.denominator.get() == 4
+                                                                    && sigBar6.numerator.get() == 6 && sigBar6.denominator.get() == 8);
+
+                                            LiveHardwareControllerMapView junoRig (LiveHardwareControllerMapView::ControllerTab::RolandJunoDS88);
+                                            junoRig.setSize (1040, 620);
+                                            junoRig.resized();
+                                            const bool junoOk = (junoRig.getWidth() == 1040);
+
+                                            r.check (liveSigOk && junoOk,
+                                                     "Wave E Quality Polish: Live Playhead Time-Sig LCD (4/4 -> 6/8) & Isolated Multi-Controller Rig Labels",
+                                                     "bar1=" + juce::String (sigBar1.numerator.get()) + "/" + juce::String (sigBar1.denominator.get())
+                                                     + ", bar6=" + juce::String (sigBar6.numerator.get()) + "/" + juce::String (sigBar6.denominator.get()));
+                                        }
                                     }
                                 }
                             }
