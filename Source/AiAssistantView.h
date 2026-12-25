@@ -806,9 +806,9 @@ private:
             juce::Array<juce::var> contents; contents.add (juce::var (contObj));
             auto* rootObj = new juce::DynamicObject(); rootObj->setProperty ("contents", contents);
 
-            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey);
+            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
             auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                            .withExtraHeaders ("Content-Type: application/json\r\n")
+                            .withExtraHeaders ("Content-Type: application/json\r\nx-goog-api-key: " + apiKey + "\r\n")
                             .withConnectionTimeoutMs (12000);
             if (auto stream = url.withPOSTData (juce::JSON::toString (juce::var (rootObj))).createInputStream (opts))
                 resp = stream->readEntireStreamAsString();

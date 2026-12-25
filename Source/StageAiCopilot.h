@@ -409,7 +409,7 @@ namespace StageAiEngine
         return buildPatchRecipe (prompt, curA, curB);
     }
 
-    /** Shared Gemini API key path (same key as Prosody Studio — enter once, works in both apps!). */
+    /** Shared Gemini API key path (unified with Prosody Studio ai_config.json + GEMINI_API_KEY env var). */
     inline juce::File getSharedGeminiKeyFile()
     {
         auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
@@ -418,18 +418,77 @@ namespace StageAiEngine
         return dir.getChildFile ("gemini_key.txt");
     }
 
+    inline juce::File getSharedAiConfigFile()
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                       .getChildFile ("TabLogicDAW");
+        dir.createDirectory();
+        return dir.getChildFile ("ai_config.json");
+    }
+
     inline juce::String loadSharedGeminiApiKey()
     {
-        auto f = getSharedGeminiKeyFile();
+        const auto env = juce::SystemStats::getEnvironmentVariable ("GEMINI_API_KEY", "").trim();
+        if (env.isNotEmpty()) return env;
+
+        const auto cfg = getSharedAiConfigFile();
+        if (cfg.existsAsFile())
+            if (auto* obj = juce::JSON::parse (cfg.loadFileAsString()).getDynamicObject())
+                if (const auto k = obj->getProperty ("geminiApiKey").toString().trim(); k.isNotEmpty())
+                    return k;
+
+        const auto f = getSharedGeminiKeyFile();
         return f.existsAsFile() ? f.loadFileAsString().trim() : juce::String();
     }
 
     inline void saveSharedGeminiApiKey (const juce::String& key)
     {
-        getSharedGeminiKeyFile().replaceWithText (key.trim());
+        const auto trimmed = key.trim();
+        getSharedGeminiKeyFile().replaceWithText (trimmed);
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("geminiApiKey", trimmed);
+        getSharedAiConfigFile().replaceWithText (juce::JSON::toString (juce::var (obj), true));
     }
 
-    /** Optional live Gemini 2.5 Flash upgrade for open-ended song references & creative Stage patches! */
+    inline void verifyGeminiKeyAsync (const juce::String& apiKey,
+                                      std::function<void (bool ok, juce::String message)> callback)
+    {
+        const auto key = apiKey.trim();
+        if (key.isEmpty())
+        {
+            if (callback) callback (false, "Cleared Gemini key (Built-in Offline Stage AI active).");
+            return;
+        }
+        std::thread ([key, callback]
+        {
+            auto* part = new juce::DynamicObject();
+            part->setProperty ("text", "Reply with OK");
+            juce::Array<juce::var> parts; parts.add (part);
+            auto* content = new juce::DynamicObject();
+            content->setProperty ("parts", parts);
+            juce::Array<juce::var> contents; contents.add (content);
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("contents", contents);
+
+            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
+            int statusCode = 0;
+            juce::String resp;
+            const auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                  .withExtraHeaders ("Content-Type: application/json\r\nx-goog-api-key: " + key + "\r\n")
+                                  .withConnectionTimeoutMs (8000)
+                                  .withStatusCode (&statusCode);
+            if (auto stream = url.withPOSTData (juce::JSON::toString (juce::var (root))).createInputStream (opts))
+                resp = stream->readEntireStreamAsString();
+
+            bool ok = (statusCode >= 200 && statusCode < 300 && resp.contains ("candidates"));
+            juce::String msg = ok
+                ? "Gemini 3.5 Flash-Lite connected & verified! Shared with Prosody Studio."
+                : ("Gemini key saved, but test failed (HTTP " + juce::String (statusCode) + "). Check the key in Google AI Studio.");
+            juce::MessageManager::callAsync ([callback, ok, msg] { if (callback) callback (ok, msg); });
+        }).detach();
+    }
+
+    /** Optional live Gemini 3.5 Flash-Lite upgrade for open-ended song references & creative Stage patches! */
     inline void queryGeminiStagePatchAsync (const juce::String& prompt,
                                             const juce::String& installedPluginHint,
                                             const LiveSceneSnapshot& baseA,
@@ -461,14 +520,17 @@ namespace StageAiEngine
             auto* content = new juce::DynamicObject();
             content->setProperty ("parts", parts);
             juce::Array<juce::var> contents; contents.add (content);
+            auto* genCfg = new juce::DynamicObject();
+            genCfg->setProperty ("responseMimeType", "application/json");
             auto* root = new juce::DynamicObject();
             root->setProperty ("contents", contents);
+            root->setProperty ("generationConfig", genCfg);
 
-            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey);
+            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
             juce::String resp;
             const auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                  .withExtraHeaders ("Content-Type: application/json\r\n")
-                                  .withConnectionTimeoutMs (10000);
+                                  .withExtraHeaders ("Content-Type: application/json\r\nx-goog-api-key: " + apiKey + "\r\n")
+                                  .withConnectionTimeoutMs (12000);
             if (auto stream = url.withPOSTData (juce::JSON::toString (juce::var (root))).createInputStream (opts))
                 resp = stream->readEntireStreamAsString();
 
@@ -495,7 +557,7 @@ namespace StageAiEngine
                     if (o->hasProperty ("patchName") && o->getProperty ("patchName").toString().isNotEmpty())
                         act.patchName = o->getProperty ("patchName").toString();
                     if (o->hasProperty ("reply") && o->getProperty ("reply").toString().isNotEmpty())
-                        act.replyText = "[Gemini 2.5] " + o->getProperty ("reply").toString();
+                        act.replyText = "[Gemini] " + o->getProperty ("reply").toString();
                     if (o->hasProperty ("droneKey")) act.droneKey = static_cast<int> (o->getProperty ("droneKey"));
                     if (o->hasProperty ("sceneMode")) act.sceneMode = juce::jlimit (0, 2, static_cast<int> (o->getProperty ("sceneMode")));
                     if (o->hasProperty ("modOn")) act.sceneA.fx.modOn = static_cast<bool> (o->getProperty ("modOn"));
@@ -526,6 +588,73 @@ namespace StageAiEngine
 }
 
 /**
+ * Crisp vector Studio Microphone Icon Button (replaces text "MIC" in Stage AI Copilot).
+ */
+class ProsodyMicIconButton : public juce::Button
+{
+public:
+    ProsodyMicIconButton() : juce::Button ("VoiceMic") {}
+
+    void setListening (bool shouldListen)
+    {
+        if (listening != shouldListen)
+        {
+            listening = shouldListen;
+            repaint();
+        }
+    }
+
+    void paintButton (juce::Graphics& g, bool isOver, bool isDown) override
+    {
+        auto b = getLocalBounds().toFloat().reduced (0.5f);
+        auto bg = listening ? TabLogicTheme::kRecordRed
+                            : (isDown ? TabLogicTheme::kHeaderBg.brighter (0.12f)
+                                      : (isOver ? TabLogicTheme::kPanelDark.brighter (0.10f)
+                                                : TabLogicTheme::kPanelDark));
+        g.setColour (bg);
+        g.fillRoundedRectangle (b, 6.0f);
+        g.setColour (listening ? juce::Colours::white.withAlpha (0.75f)
+                               : (isOver ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge));
+        g.drawRoundedRectangle (b, 6.0f, 1.2f);
+
+        const float cx = b.getCentreX();
+        const float cy = b.getCentreY();
+        g.setColour (listening ? juce::Colours::white : TabLogicTheme::kAmberTape);
+
+        if (listening)
+        {
+            // Active pulsing dot + stop square
+            g.fillRoundedRectangle (cx - 4.5f, cy - 4.5f, 9.0f, 9.0f, 2.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.35f));
+            g.drawEllipse (cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, 1.3f);
+            return;
+        }
+
+        // Studio condenser microphone capsule
+        g.fillRoundedRectangle (cx - 3.2f, cy - 8.5f, 6.4f, 10.2f, 3.2f);
+        // Subtle grille lines across capsule
+        g.setColour (bg.withAlpha (0.55f));
+        g.drawLine (cx - 2.2f, cy - 5.2f, cx + 2.2f, cy - 5.2f, 0.9f);
+        g.drawLine (cx - 2.2f, cy - 2.6f, cx + 2.2f, cy - 2.6f, 0.9f);
+
+        // U-cradle arc around capsule
+        g.setColour (TabLogicTheme::kAmberTape);
+        juce::Path cradle;
+        cradle.addArc (cx - 5.6f, cy - 5.0f, 11.2f, 10.6f,
+                       juce::MathConstants<float>::halfPi,
+                       juce::MathConstants<float>::pi * 1.5f, true);
+        g.strokePath (cradle, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // Stem + stand foot
+        g.drawLine (cx, cy + 5.6f, cx, cy + 8.6f, 1.5f);
+        g.drawLine (cx - 3.8f, cy + 8.6f, cx + 3.8f, cy + 8.6f, 1.5f);
+    }
+
+private:
+    bool listening = false;
+};
+
+/**
  * Compact Voice + Text Copilot Bar for Prosody Stage (toggled via 'AI' button or Cmd+/).
  */
 class StageAiCopilotPanel : public juce::Component
@@ -538,12 +667,11 @@ public:
         titleLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
         addAndMakeVisible (titleLabel);
 
-        statusLabel.setText ("Speak or type any live request — builds patches, sets, Studio keys & FX tweaks (1-click Undo).", juce::dontSendNotification);
+        statusLabel.setText ("Speak or type any live request - builds patches, sets, Studio keys & FX tweaks (1-click Undo).", juce::dontSendNotification);
         statusLabel.setFont (TabLogicTheme::uiFont (9.8f, false));
         statusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
         addAndMakeVisible (statusLabel);
 
-        micBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         micBtn.setTooltip ("Tap to speak a voice command (macOS Speech Recognition)");
         micBtn.onClick = [this] { toggleVoiceMic(); };
         addAndMakeVisible (micBtn);
@@ -566,25 +694,46 @@ public:
         undoBtn.onClick = [this] { if (onUndoRequested) onUndoRequested(); };
         addAndMakeVisible (undoBtn);
 
-        geminiKeyBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-        geminiKeyBtn.setTooltip ("Set shared Gemini API key for live Gemini 2.5 Flash song-reference patch design");
+        refreshGeminiButtonStyle();
+        geminiKeyBtn.setTooltip ("Configure & test Gemini 3.5 Flash-Lite API key (shared automatically with Prosody Studio)");
         geminiKeyBtn.onClick = [this]
         {
-            auto* aw = new juce::AlertWindow ("Shared Gemini 2.5 API Key",
-                                              "Paste your Gemini API key (shared automatically with Prosody Studio):",
+            auto* aw = new juce::AlertWindow ("Gemini 3.5 Flash-Lite API Setup",
+                                              "Paste your Google AI Studio Gemini API key below (shared across Prosody Stage & Studio).\n"
+                                              "Don't have one yet? Click 'Get Free Key' to create one in 10 seconds.",
                                               juce::MessageBoxIconType::NoIcon);
-            aw->addTextEditor ("key", StageAiEngine::loadSharedGeminiApiKey(), "API Key:");
-            aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+            aw->addTextEditor ("key", StageAiEngine::loadSharedGeminiApiKey(), "Gemini API Key:");
+            aw->addButton ("Save & Test", 1, juce::KeyPress (juce::KeyPress::returnKey));
+            aw->addButton ("Get Free Key...", 2);
             aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
             juce::Component::SafePointer<StageAiCopilotPanel> safe (this);
             aw->enterModalState (true, juce::ModalCallbackFunction::create ([safe, aw] (int r)
             {
-                if (r == 1 && safe != nullptr)
+                if (r == 2)
                 {
-                    StageAiEngine::saveSharedGeminiApiKey (aw->getTextEditorContents ("key"));
-                    safe->setReplyText (StageAiEngine::loadSharedGeminiApiKey().isNotEmpty()
-                                            ? "Gemini 2.5 Flash live key saved! Stage AI now uses Gemini for open-ended song references."
-                                            : "Cleared Gemini key (Offline Stage AI active).");
+                    juce::URL ("https://aistudio.google.com/apikey").launchInDefaultBrowser();
+                }
+                else if (r == 1 && safe != nullptr)
+                {
+                    const auto key = aw->getTextEditorContents ("key").trim();
+                    StageAiEngine::saveSharedGeminiApiKey (key);
+                    safe->refreshGeminiButtonStyle();
+                    if (key.isEmpty())
+                    {
+                        safe->setReplyText ("Cleared Gemini key (Built-in Offline Stage AI active).");
+                    }
+                    else
+                    {
+                        safe->setReplyText ("Testing Gemini 3.5 Flash-Lite connection...");
+                        StageAiEngine::verifyGeminiKeyAsync (key, [safe] (bool /*ok*/, juce::String msg)
+                        {
+                            if (safe != nullptr)
+                            {
+                                safe->refreshGeminiButtonStyle();
+                                safe->setReplyText (msg);
+                            }
+                        });
+                    }
                 }
                 delete aw;
             }), true);
@@ -638,8 +787,7 @@ public:
         };
         voiceInput.onStateChanged = [this] (bool listening, const juce::String& msg)
         {
-            micBtn.setButtonText (listening ? "STOP MIC" : "MIC");
-            micBtn.setColour (juce::TextButton::buttonColourId, listening ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark);
+            micBtn.setListening (listening);
             if (msg.isNotEmpty())
                 statusLabel.setText (msg, juce::dontSendNotification);
             repaint();
@@ -670,7 +818,7 @@ public:
         auto top = b.removeFromTop (20);
         closeBtn.setBounds (top.removeFromRight (24));
         top.removeFromRight (6);
-        geminiKeyBtn.setBounds (top.removeFromRight (78));
+        geminiKeyBtn.setBounds (top.removeFromRight (88));
         top.removeFromRight (6);
         undoBtn.setBounds  (top.removeFromRight (66));
         top.removeFromRight (8);
@@ -678,7 +826,7 @@ public:
 
         b.removeFromTop (5);
         auto row = b.removeFromTop (28);
-        micBtn.setBounds (row.removeFromLeft (72));
+        micBtn.setBounds (row.removeFromLeft (36));
         row.removeFromLeft (6);
         runBtn.setBounds (row.removeFromRight (64));
         row.removeFromRight (6);
@@ -712,9 +860,18 @@ private:
         if (onPromptSubmitted) onPromptSubmitted (txt);
     }
 
+    void refreshGeminiButtonStyle()
+    {
+        const bool hasKey = StageAiEngine::loadSharedGeminiApiKey().isNotEmpty();
+        geminiKeyBtn.setButtonText (hasKey ? "Gemini ON" : "Gemini API");
+        geminiKeyBtn.setColour (juce::TextButton::buttonColourId,
+                                hasKey ? TabLogicTheme::kForestAccent.darker (0.15f) : TabLogicTheme::kPanelDark);
+    }
+
     ProsodyVoiceInput voiceInput;
     juce::Label titleLabel, statusLabel;
-    juce::TextButton micBtn { "MIC" }, runBtn { "Run" }, undoBtn { "Undo AI" }, geminiKeyBtn { "Gemini Key" }, closeBtn { "X" };
+    ProsodyMicIconButton micBtn;
+    juce::TextButton runBtn { "Run" }, undoBtn { "Undo AI" }, geminiKeyBtn { "Gemini API" }, closeBtn { "X" };
     juce::TextEditor promptEditor;
     std::array<juce::TextButton, 5> chips;
 };
