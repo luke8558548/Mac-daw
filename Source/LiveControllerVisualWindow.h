@@ -61,8 +61,27 @@ public:
         addAndMakeVisible (applyPresetBtn);
 
         componentsBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
-        componentsBtn.setTooltip ("Open Novation Components (web/app) to edit Launch Control XL 3 Custom Modes & OLED names");
-        componentsBtn.onClick = [] { juce::URL ("https://components.novationmusic.com/").launchInDefaultBrowser(); };
+        componentsBtn.setTooltip ("Open the Novation Components desktop app (/Applications/Components.app) to edit Launch Control XL 3 Custom Modes & OLED names");
+        componentsBtn.onClick = []
+        {
+            const juce::File candidates[] = {
+                juce::File ("/Applications/Components.app"),
+                juce::File ("/Applications/Novation Components.app"),
+                juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Applications/Components.app")
+            };
+            for (const auto& app : candidates)
+            {
+                if (app.exists())
+                {
+                    juce::ChildProcess proc;
+                    if (proc.start (juce::StringArray { "/usr/bin/open", "-a", app.getFullPathName() }))
+                        return;
+                    if (app.startAsProcess())
+                        return;
+                }
+            }
+            juce::URL ("https://components.novationmusic.com/").launchInDefaultBrowser();
+        };
         addAndMakeVisible (componentsBtn);
 
         junoBankBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff8c2d26));
