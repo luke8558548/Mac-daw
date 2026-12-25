@@ -459,8 +459,10 @@ void MainComponent::buildWorkspaceViews()
         if (audioEditorView != nullptr)
         {
             audioEditorView->setSongKey (currentMusicalKey);
-            audioEditorView->setEditorMode (audioMode == 1 ? AudioEditorView::EditorMode::FlexPitch
-                                                           : AudioEditorView::EditorMode::MelodyneDock);
+            const auto mode = (audioMode == 0) ? AudioEditorView::EditorMode::FlexTime
+                            : (audioMode == 1) ? AudioEditorView::EditorMode::FlexPitch
+                                               : AudioEditorView::EditorMode::MelodyneDock;
+            audioEditorView->setEditorMode (mode);
         }
     };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
@@ -1965,6 +1967,7 @@ void MainComponent::openCommandPalette()
         { "Apply MIDI Chord Strum",                 "Editor",    [this] { if (pianoRollView) pianoRollView->applyStrumSelection (true, 0.045); } },
         { "Humanize MIDI Velocities",               "Editor",    [this] { if (pianoRollView) pianoRollView->applyHumanizeVelocity(); } },
         { "Toggle Flex Rhythm & Warp View",         "Audio",     [this] { if (timelineView) timelineView->toggleFlexView(); } },
+        { "Open Flex Time Editor (Warp & Quantize)","Audio",     [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::FlexTime); } },
         { "Open Flex Pitch Editor (Blobs & Key Snap)","Pitch",   [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::FlexPitch); } },
         { "Open Docked Melodyne Pitch Editor",      "Pitch",     [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::MelodyneDock); } },
         { "Rack: Worship Lead Vocal (Melodyne+UAD)", "Rack",     [this] { menuItemSelected (kTrackRackBase + 0, 2); } },
@@ -2397,7 +2400,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     switch (pane)
     {
         case BottomPane::PianoRoll:     dockTitleLabel.setText ("MIDI EDITOR  //  " + trackName, juce::dontSendNotification); break;
-        case BottomPane::AudioEditor:   dockTitleLabel.setText ("AUDIO EDITOR (WAVEFORM / FLEX PITCH / MELODYNE)  //  " + trackName, juce::dontSendNotification); break;
+        case BottomPane::AudioEditor:   dockTitleLabel.setText ("AUDIO TRACK EDITOR (AUDIO / FLEX TIME / FLEX PITCH / MELODYNE)  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::SmartControls: dockTitleLabel.setText ("SMART CONTROLS  //  " + trackName + "  (Press B to toggle)", juce::dontSendNotification); break;
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
         case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;

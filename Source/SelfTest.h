@@ -1698,6 +1698,23 @@ namespace TabLogicSelfTest
                                  + (blobs.size() >= 2 ? (" (" + juce::String (blobs[0].detectedMidi, 2) + ", " + juce::String (blobs[1].detectedMidi, 2) + ")") : "")
                                  + ", render=" + juce::String (renderOk ? 1 : 0)
                                  + ", racks=" + juce::String (static_cast<int> (ProsodyPluginRacks::getRacks().size())));
+
+                        // 4N. Audio Track Editor: Move Audio Region in Editor + Flex Time Mode Inside Editor
+                        AudioEditorView aed (*fpEdit);
+                        aed.setSize (1000, 320);
+                        aed.setTargetClip (fpClip.get());
+                        const bool moveOk = aed.moveActiveClipToSec (1.5)
+                                            && std::abs (fpClip->getPosition().getStart().inSeconds() - 1.5) < 0.01;
+                        aed.nudgeActiveClipBeats (1.0); // +1 beat at 120 BPM = +0.5s -> 2.0s
+                        const bool nudgeOk = std::abs (fpClip->getPosition().getStart().inSeconds() - 2.0) < 0.02;
+                        aed.setEditorMode (AudioEditorView::EditorMode::FlexTime);
+                        const bool flexEdOk = (aed.getEditorMode() == AudioEditorView::EditorMode::FlexTime
+                                               && TabLogicFlexWarp::isFlexEnabled (*fpClip));
+                        r.check (moveOk && nudgeOk && flexEdOk,
+                                 "Logic Audio Track Editor (Move/Nudge Region + Flex Time Warp Mode)",
+                                 "move=" + juce::String (moveOk ? 1 : 0)
+                                 + ", nudge=" + juce::String (nudgeOk ? 1 : 0)
+                                 + ", flex=" + juce::String (flexEdOk ? 1 : 0));
                     }
                 }
                 edit2.reset();

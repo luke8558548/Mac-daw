@@ -1938,6 +1938,7 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                          true, std::abs (curPitch - static_cast<float> (kPitchChoices[pi])) < 0.2f);
         flx.addSubMenu ("Transpose Audio Pitch", pit);
         m.addSubMenu ("Flex Time & Rhythm (Signalsmith)", flx);
+        m.addItem (730, "Edit Timing in Flex Time (Audio Editor)");
         m.addItem (74, "Edit Pitch in Flex Pitch (Blobs & Key Snap)");
         m.addItem (75, "Edit Pitch in Melodyne (Docked in Editor)");
 
@@ -2143,6 +2144,10 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 break;
             case 72:
                 if (wc != nullptr) { wc->unpackTakes (true); if (safeThis->onMixChanged) safeThis->onMixChanged(); safeThis->repaint(); }
+                break;
+            case 730:
+                safeThis->setSelectedTrackIndex (trackIdx);
+                if (safeThis->onOpenAudioPitchEditor) safeThis->onOpenAudioPitchEditor (trackIdx, 0);
                 break;
             case 74:
                 safeThis->setSelectedTrackIndex (trackIdx);
