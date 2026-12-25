@@ -63,6 +63,11 @@ TimelineView::TimelineView (te::Edit& editToUse)
     tempoBtn.onClick = [this] { toggleTempoTrack(); };
     addAndMakeVisible (tempoBtn);
 
+    snapBtn.setTooltip ("Snap to Grid ON/OFF (Cmd+Shift+G) - Hold Cmd while dragging for temporary free move (Logic Pro)");
+    snapBtn.onClick = [this] { setSnapToGrid (! snapToGrid); };
+    snapBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+    addAndMakeVisible (snapBtn);
+
     // Authentic Logic Pro Joined Dual-Slot Tool Selector (Primary | Cmd/Right-Click)
     toolSelector.setOptions ({
         { 1, TabLogicTools::ToolIcon::Pointer,     "Pointer Tool",  "T", false },
@@ -178,6 +183,18 @@ void TimelineView::setAutomationParam (AutomationParam p)
 {
     autoParam = p;
     autoModeBtn.setButtonText (p == AutomationParam::Volume ? "Vol" : "Pan");
+    repaint();
+}
+
+void TimelineView::setSnapToGrid (bool enabled)
+{
+    snapToGrid = enabled;
+    snapBtn.setButtonText (snapToGrid ? "Snap" : "Free");
+    snapBtn.setColour (juce::TextButton::buttonColourId,
+                       snapToGrid ? juce::Colour (0xff275d73) : TabLogicTheme::kPanelBg);
+    if (onStatusMessage)
+        onStatusMessage (snapToGrid ? "Grid Snap: ON (clips snap to beats/bars - hold Cmd to bypass)"
+                                    : "Grid Snap: OFF (free micro-positioning across timeline)");
     repaint();
 }
 
@@ -916,8 +933,10 @@ bool TimelineView::applyGridToolAt (GridTool tool, const juce::MouseEvent& e, fl
     {
         if (clip != nullptr)
         {
-            const double snapped = std::round (clickSec / secPerBeat) * secPerBeat;
-            const auto splitPos = te::TimePosition::fromSeconds (snapped);
+            const double splitSec = (snapToGrid && ! e.mods.isCommandDown())
+                                        ? (std::round (clickSec / secPerBeat) * secPerBeat)
+                                        : juce::jmax (0.0, clickSec);
+            const auto splitPos = te::TimePosition::fromSeconds (splitSec);
             if (clip->getPosition().getStart() < splitPos && clip->getPosition().getEnd() > splitPos)
             {
                 if (auto* tr = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
@@ -1296,7 +1315,9 @@ te::MidiClip* TimelineView::createMidiRegionAtTime (int trackIdx, double startSe
 
     auto* track = tracks[trackIdx];
     const double secPerBar = 4.0 * (60.0 / getBpm());
-    const double snappedStart = juce::jmax (0.0, std::floor (startSec / secPerBar) * secPerBar);
+    const double snappedStart = snapToGrid
+                                    ? juce::jmax (0.0, std::floor (startSec / secPerBar) * secPerBar)
+                                    : juce::jmax (0.0, startSec);
     const double lenSec = juce::jmax (secPerBar * 0.25, lengthBars * secPerBar);
 
     te::TimeRange r (te::TimePosition::fromSeconds (snappedStart),
@@ -1373,8 +1394,8 @@ void TimelineView::showEmptyGridContextMenu (int trackIdx, double clickSec)
 
     if (! isAudio)
     {
-        m.addItem (1, "Create MIDI Region (4 Bars)   Double-Click");
-        m.addItem (2, "Create MIDI Region (1 Bar)");
+        m.addItem (1, "Create MIDI Region (1 Bar)   Double-Click");
+        m.addItem (2, "Create MIDI Region (4 Bars)");
         m.addItem (3, "Create MIDI Region (8 Bars)");
         if (hasCycle)
             m.addItem (4, "Create MIDI Region (Cycle Range)");
@@ -1403,8 +1424,8 @@ void TimelineView::showEmptyGridContextMenu (int trackIdx, double clickSec)
         if (trackIdx < 0 || trackIdx >= trs.size()) return;
         auto* t = trs[trackIdx];
 
-        if (id == 1)      safeThis->createMidiRegionAtTime (trackIdx, clickSec, 4.0);
-        else if (id == 2) safeThis->createMidiRegionAtTime (trackIdx, clickSec, 1.0);
+        if (id == 1)      safeThis->createMidiRegionAtTime (trackIdx, clickSec, 1.0);
+        else if (id == 2) safeThis->createMidiRegionAtTime (trackIdx, clickSec, 4.0);
         else if (id == 3) safeThis->createMidiRegionAtTime (trackIdx, clickSec, 8.0);
         else if (id == 4)
         {
@@ -4247,6 +4268,8 @@ void TimelineView::resized()
     hZoomLabel.setBounds (bar.removeFromRight (16));
     bar.removeFromRight (6);
     zoomLabel.setBounds (bar.removeFromRight (54));
+    bar.removeFromRight (6);
+    snapBtn.setBounds (bar.removeFromRight (46));
 }
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)
@@ -5391,24 +5414,27 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     else if (dragMode == DragMode::MoveClip && draggedClip != nullptr)
     {
         const double rawStart = juce::jmax (0.0, xToTime (e.position.x, gridX, gridW) - dragClickOffsetSec);
-        const double snappedStart = std::round (rawStart / secPerBeat) * secPerBeat;
+        const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
+        const double targetStart = doSnap ? (std::round (rawStart / secPerBeat) * secPerBeat) : rawStart;
         if (multiDragOrigins.size() > 1)
         {
-            const double deltaSec = snappedStart - dragOriginStartSec;
+            const double deltaSec = targetStart - dragOriginStartSec;
             for (const auto& [sc, origS] : multiDragOrigins)
                 sc->setStart (te::TimePosition::fromSeconds (juce::jmax (0.0, origS + deltaSec)), false, true);
         }
         else
         {
-            draggedClip->setStart (te::TimePosition::fromSeconds (snappedStart), false, true);
+            draggedClip->setStart (te::TimePosition::fromSeconds (targetStart), false, true);
         }
         repaint();
     }
     else if (dragMode == DragMode::ResizeClip && draggedClip != nullptr)
     {
         const double curEnd = xToTime (e.position.x, gridX, gridW);
-        const double snappedEnd = std::round (curEnd / secPerBeat) * secPerBeat;
-        const double newLen = juce::jmax (secPerBeat * 0.5, snappedEnd - dragOriginStartSec);
+        const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
+        const double targetEnd = doSnap ? (std::round (curEnd / secPerBeat) * secPerBeat) : curEnd;
+        const double minLen = doSnap ? (secPerBeat * 0.5) : 0.05;
+        const double newLen = juce::jmax (minLen, targetEnd - dragOriginStartSec);
         draggedClip->setLength (te::TimeDuration::fromSeconds (newLen), true);
         repaint();
     }
@@ -5788,7 +5814,7 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
         {
             const double secPerBar = 4.0 * (60.0 / getBpm());
             double clickSec = xToTime (e.position.x, gridX, gridW);
-            double bars = 4.0;
+            double bars = 1.0;
             const auto lr = edit.getTransport().getLoopRange();
             if (edit.getTransport().looping.get() && lr.getLength().inSeconds() > 0.2
                 && clickSec >= lr.getStart().inSeconds() && clickSec <= lr.getEnd().inSeconds())

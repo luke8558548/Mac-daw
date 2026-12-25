@@ -89,6 +89,14 @@ public:
         catchBtn.onClick = [this] { catchPlayhead = catchBtn.getToggleState(); updateModeVisibility(); };
         addAndMakeVisible (catchBtn);
 
+        snapBtn.setClickingTogglesState (true);
+        snapBtn.setToggleState (true, juce::dontSendNotification);
+        snapBtn.setTooltip ("Snap to Grid ON/OFF (Cmd+Shift+G) - Turn off for sample-free audio positioning");
+        snapBtn.onClick = [this] { setSnapToGrid (snapBtn.getToggleState()); };
+        snapBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        snapBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
+        addAndMakeVisible (snapBtn);
+
         zoomLabel.setText ("Zoom", juce::dontSendNotification);
         zoomLabel.setFont (TabLogicTheme::lcdFont (9.2f));
         zoomLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
@@ -142,7 +150,7 @@ public:
         };
         addAndMakeVisible (gainSlider);
 
-        // Quick Nudge Region Left / Right buttons (-1 beat / +1 beat) right beside drag-to-move!
+        // Quick Nudge Region Left / Right buttons (-1 grid line / +1 grid line) for fine editing!
         auto styleInspBtn = [this] (juce::TextButton& b, const juce::String& tip, juce::Colour col = TabLogicTheme::kPanelDark)
         {
             b.setTooltip (tip);
@@ -150,10 +158,10 @@ public:
             addChildComponent (b);
         };
 
-        styleInspBtn (nudgeLeftBtn,  "Nudge Audio Region earlier by 1 beat (or drag region header in editor)");
-        nudgeLeftBtn.onClick = [this] { nudgeActiveClipBeats (-1.0); };
-        styleInspBtn (nudgeRightBtn, "Nudge Audio Region later by 1 beat (or drag region header in editor)");
-        nudgeRightBtn.onClick = [this] { nudgeActiveClipBeats (1.0); };
+        styleInspBtn (nudgeLeftBtn,  "Nudge Audio Region back by 1 grid line (zoom in for finer steps)");
+        nudgeLeftBtn.onClick = [this] { nudgeActiveClipGridLines (-1); };
+        styleInspBtn (nudgeRightBtn, "Nudge Audio Region forward by 1 grid line (zoom in for finer steps)");
+        nudgeRightBtn.onClick = [this] { nudgeActiveClipGridLines (1); };
         styleInspBtn (quickFadeBtn,  "Toggle smooth 0.25s Fade In & Out on this Audio Region");
         quickFadeBtn.onClick = [this]
         {
@@ -433,6 +441,32 @@ public:
         return true;
     }
 
+    bool isSnapToGridEnabled() const noexcept { return snapToGrid; }
+    void setSnapToGrid (bool enabled)
+    {
+        snapToGrid = enabled;
+        snapBtn.setToggleState (snapToGrid, juce::dontSendNotification);
+        snapBtn.setButtonText (snapToGrid ? "Snap" : "Free");
+        if (onStatusMessage)
+            onStatusMessage (snapToGrid ? "Audio Editor Snap: ON (snaps to visible grid lines)"
+                                        : "Audio Editor Snap: OFF (free precision audio editing)");
+        repaint();
+    }
+
+    /** Returns the duration (in beats) of 1 visible vertical grid line at the current zoom level. */
+    double getGridLineBeats() const noexcept
+    {
+        const int subPerBeat = (pixelsPerBeat >= 160.0) ? 8
+                             : (pixelsPerBeat >= 80.0)  ? 4
+                             : (pixelsPerBeat >= 40.0)  ? 2 : 1;
+        return 1.0 / static_cast<double> (subPerBeat);
+    }
+
+    void nudgeActiveClipGridLines (int deltaLines)
+    {
+        nudgeActiveClipBeats (static_cast<double> (deltaLines) * getGridLineBeats());
+    }
+
     void nudgeActiveClipBeats (double deltaBeats)
     {
         auto* wc = getActiveWaveClip();
@@ -611,11 +645,13 @@ public:
         modeFlexPitchBtn.setBounds (top.removeFromLeft (82)); top.removeFromLeft (10);
         melodyneBtn.setBounds      (top.removeFromLeft (108)); top.removeFromLeft (12);
 
-        // Right utilities (Zoom + Catch + Edit Tools)
+        // Right utilities (Zoom + Snap + Catch + Edit Tools)
         zoomSlider.setBounds   (top.removeFromRight (96));
         top.removeFromRight (4);
         zoomLabel.setBounds    (top.removeFromRight (34));
         top.removeFromRight (8);
+        snapBtn.setBounds      (top.removeFromRight (48));
+        top.removeFromRight (6);
         catchBtn.setBounds     (top.removeFromRight (52));
         top.removeFromRight (6);
         toolsMenuBtn.setBounds (top.removeFromRight (82));
@@ -1003,10 +1039,10 @@ public:
         {
             const double curSec = xToBeat (e.position.x, leftX) * secPerBeat;
             double newStart = juce::jmax (0.0, dragStartSecOrigin + (curSec - dragAnchorSec));
-            // Snap cleanly to 1/4 beat unless Cmd is held for sample-free micro-alignment!
-            if (! e.mods.isCommandDown())
+            // Snap cleanly to visible grid line when Snap is ON (unless Cmd is held for sample-free micro-alignment!)
+            if (snapToGrid && ! e.mods.isCommandDown())
             {
-                const double qSec = secPerBeat * 0.25;
+                const double qSec = secPerBeat * getGridLineBeats();
                 newStart = std::round (newStart / qSec) * qSec;
             }
             moveActiveClipToSec (newStart);
@@ -1016,10 +1052,10 @@ public:
         if (dragKind == DragKind::TrimRight)
         {
             const double curSec = xToBeat (e.position.x, leftX) * secPerBeat;
-            double newLen = juce::jmax (0.1, dragLenSecOrigin + (curSec - dragAnchorSec));
-            if (! e.mods.isCommandDown())
+            double newLen = juce::jmax (0.05, dragLenSecOrigin + (curSec - dragAnchorSec));
+            if (snapToGrid && ! e.mods.isCommandDown())
             {
-                const double qSec = secPerBeat * 0.25;
+                const double qSec = secPerBeat * getGridLineBeats();
                 newLen = juce::jmax (qSec, std::round (newLen / qSec) * qSec);
             }
             wc->setLength (te::TimeDuration::fromSeconds (newLen), true);
@@ -1033,9 +1069,9 @@ public:
         {
             const double curSec = xToBeat (e.position.x, leftX) * secPerBeat;
             double delta = curSec - dragAnchorSec;
-            if (! e.mods.isCommandDown())
+            if (snapToGrid && ! e.mods.isCommandDown())
             {
-                const double qSec = secPerBeat * 0.25;
+                const double qSec = secPerBeat * getGridLineBeats();
                 delta = std::round (delta / qSec) * qSec;
             }
             delta = juce::jlimit (-dragOffsetOrigin, dragLenSecOrigin - 0.1, delta);
@@ -1284,9 +1320,11 @@ private:
             }
         }
 
-        // Bar / Beat vertical grid lines
+        // Bar / Beat vertical grid lines (matches getGridLineBeats() 1:1!)
         const double visBeats = (static_cast<double> (canvasBounds.getRight()) - static_cast<double> (leftX)) / juce::jmax (1.0, pixelsPerBeat);
-        const int subPerBeat = (pixelsPerBeat >= 80.0) ? 4 : (pixelsPerBeat >= 40.0 ? 2 : 1);
+        const int subPerBeat = (pixelsPerBeat >= 160.0) ? 8
+                             : (pixelsPerBeat >= 80.0)  ? 4
+                             : (pixelsPerBeat >= 40.0)  ? 2 : 1;
         const int firstSub = juce::jmax (0, static_cast<int> (std::floor (scrollBeats * subPerBeat)));
         const int lastSub  = static_cast<int> (std::ceil ((scrollBeats + visBeats + 1.0) * subPerBeat));
         const int barSubs  = 4 * subPerBeat;
@@ -1874,6 +1912,7 @@ private:
     juce::String songKey { "G major" };
     float pitchCorrectPct = 85.0f;
     bool snapToKey = true;
+    bool snapToGrid = true;
     int flexLowMidi = 48;
     int flexHighMidi = 72;
     float lastPitchRowH = 14.0f;
@@ -1894,6 +1933,7 @@ private:
     juce::Label      clipBadgeLabel;
     juce::TextButton toolsMenuBtn     { "Edit Tools" };
     juce::TextButton catchBtn         { "Catch" };
+    juce::TextButton snapBtn          { "Snap" };
     juce::Label      zoomLabel;
     juce::Slider     zoomSlider;
 
@@ -1901,8 +1941,8 @@ private:
     juce::Label      regionPosLabel;
     juce::Label      gainLabel, gainValLabel;
     juce::Slider     gainSlider;
-    juce::TextButton nudgeLeftBtn  { "< Beat" };
-    juce::TextButton nudgeRightBtn { "Beat >" };
+    juce::TextButton nudgeLeftBtn  { "< Line" };
+    juce::TextButton nudgeRightBtn { "Line >" };
     juce::TextButton quickFadeBtn  { "Fade" };
 
     juce::TextButton normBtn  { "Normalize" };

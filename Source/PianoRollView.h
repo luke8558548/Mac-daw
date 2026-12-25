@@ -39,6 +39,8 @@ public:
     float  getRowHeight() const noexcept     { return rowHeightPx; }
     bool   isCatchEnabled() const noexcept          { return catchPlayhead; }
     void   setCatchEnabled (bool shouldCatch);
+    bool   isSnapToGridEnabled() const noexcept     { return snapToGrid; }
+    void   setSnapToGrid (bool enabled);
     bool   isControllerLaneVisible() const noexcept { return showControllerLane; }
     void   setControllerLaneVisible (bool show);
     bool   isScaleFoldEnabled() const noexcept      { return scaleFoldEnabled; }
@@ -123,6 +125,7 @@ private:
     bool showControllerLane = true;
     bool scaleFoldEnabled = false;
     bool catchPlayhead = true;
+    bool snapToGrid = true;
     LaneMode laneMode = LaneMode::Velocity;
     EditorTool leftTool  = EditorTool::Pointer;
     EditorTool rightTool = EditorTool::Pencil;
@@ -170,6 +173,7 @@ private:
     // Logic Pro local toolbar: Insp | Catch | Vel/CC hide toggle | Lane box | Ghost | Centered Dual-Tool Capsule
     juce::TextButton  localInspBtn  { "Insp" };
     juce::TextButton  catchBtn      { "Catch" };
+    juce::TextButton  snapBtn       { "Snap" };
     juce::TextButton  laneToggleBtn { "Vel/CC" };
     juce::ComboBox    laneModeBox;
     LogicToolSelector toolSelector;

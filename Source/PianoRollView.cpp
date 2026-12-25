@@ -82,6 +82,10 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     catchBtn.onClick = [this] { setCatchEnabled (! catchPlayhead); };
     addAndMakeVisible (catchBtn);
 
+    snapBtn.setTooltip ("Snap to Grid ON/OFF (Cmd+Shift+G) - Turn off for free unquantized note placement (Logic Pro)");
+    snapBtn.onClick = [this] { setSnapToGrid (! snapToGrid); };
+    addAndMakeVisible (snapBtn);
+
     // Logic Pro Automation / Velocity Lane Show/Hide Toggle!
     laneToggleBtn.setTooltip ("Show / Hide Velocity & MIDI CC Lane (like Logic Pro Automation button)");
     laneToggleBtn.onClick = [this] { setControllerLaneVisible (! showControllerLane); };
@@ -412,6 +416,8 @@ void PianoRollView::updateToolbarColours()
     };
     mark (localInspBtn,  showLocalInspector, TabLogicTheme::kMenuActive);
     mark (catchBtn,      catchPlayhead,      TabLogicTheme::kAmberTape.darker (0.25f));
+    mark (snapBtn,       snapToGrid,         juce::Colour (0xff275d73));
+    snapBtn.setButtonText (snapToGrid ? "Snap" : "Free");
     mark (laneToggleBtn, showControllerLane, TabLogicTheme::kForestAccent.darker (0.12f));
     mark (foldBtn,       scaleFoldEnabled,   TabLogicTheme::kForestAccent);
 }
@@ -461,6 +467,16 @@ void PianoRollView::setCatchEnabled (bool shouldCatch)
 {
     catchPlayhead = shouldCatch;
     updateToolbarColours();
+    repaint();
+}
+
+void PianoRollView::setSnapToGrid (bool enabled)
+{
+    snapToGrid = enabled;
+    updateToolbarColours();
+    if (onStatusMessage)
+        onStatusMessage (snapToGrid ? "MIDI Editor Snap: ON (notes snap to grid - hold Cmd to bypass)"
+                                    : "MIDI Editor Snap: OFF (free unquantized note placement & timing)");
     repaint();
 }
 
@@ -1261,7 +1277,7 @@ void PianoRollView::applyLaneEditAt (juce::Point<float> pos, bool eraseMode)
         auto* param = getActiveAutoParam();
         if (param == nullptr) return;
         const double rawBeat = juce::jmax (0.0, xToBeat (pos.x));
-        const double snappedBeat = std::round (rawBeat * 4.0) * 0.25;
+        const double snappedBeat = snapToGrid ? (std::round (rawBeat * 4.0) * 0.25) : rawBeat;
         const auto tPos = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (snappedBeat));
         auto& curve = param->getCurve();
         const auto range = param->getValueRange();
@@ -1319,7 +1335,8 @@ void PianoRollView::applyLaneEditAt (juce::Point<float> pos, bool eraseMode)
     {
         const int ccNum = activeControllerNumber();
         const double rawBeat = xToBeat (pos.x);
-        const double snappedBeat = juce::jlimit (0.0, kMaxBeats - 0.125, std::round (rawBeat * 4.0) * 0.25);
+        const double snappedBeat = juce::jlimit (0.0, kMaxBeats - 0.125,
+                                                 snapToGrid ? (std::round (rawBeat * 4.0) * 0.25) : rawBeat);
 
         mc->getSequence().removeControllersBetween (
             ccNum,
@@ -1852,6 +1869,8 @@ void PianoRollView::resized()
     localInspBtn.setBounds (bar.removeFromLeft (42));
     bar.removeFromLeft (4);
     catchBtn.setBounds (bar.removeFromLeft (46));
+    bar.removeFromLeft (4);
+    snapBtn.setBounds (bar.removeFromLeft (44));
     bar.removeFromLeft (6);
     laneToggleBtn.setBounds (bar.removeFromLeft (54));
     bar.removeFromLeft (4);
@@ -2309,7 +2328,10 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     selectedNotes.clear();
     const int clickedNote = yToNoteNumber (e.position.y);
     const double snap = (pixelsPerBeat >= 72.0) ? 0.25 : 0.5;
-    const double clickedBeat = std::floor (xToBeat (e.position.x) / snap) * snap;
+    const double rawBeat = juce::jmax (0.0, xToBeat (e.position.x));
+    const double clickedBeat = (snapToGrid && ! e.mods.isCommandDown())
+                                   ? (std::floor (rawBeat / snap) * snap)
+                                   : rawBeat;
     auto* um = &edit.getUndoManager();
     um->beginNewTransaction ("Add MIDI Note");
     if (auto* added = mc->getSequence().addNote (clickedNote,
@@ -2457,8 +2479,10 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
     if (dragMode == DragMode::ResizeNote)
     {
         const double cursorBeat = xToBeat (e.position.x);
-        const double snappedEnd = std::round (cursorBeat * 4.0) * 0.25;
-        const double newLen = juce::jlimit (0.25, kMaxBeats - dragOriginBeat, snappedEnd - dragOriginBeat);
+        const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
+        const double targetEnd = doSnap ? (std::round (cursorBeat * 4.0) * 0.25) : cursorBeat;
+        const double minLen = doSnap ? 0.25 : 0.04;
+        const double newLen = juce::jlimit (minLen, kMaxBeats - dragOriginBeat, targetEnd - dragOriginBeat);
         draggedNote->setStartAndLength (te::BeatPosition::fromBeats (dragOriginBeat),
                                         te::BeatDuration::fromBeats (newLen),
                                         nullptr);
@@ -2471,10 +2495,11 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
         if (newNote != draggedNote->getNoteNumber())
             auditionNoteOn (newNote, draggedNote->getVelocity());
         const double rawStart = xToBeat (e.position.x) - dragClickOffsetBeats;
-        const double snappedStart = juce::jlimit (0.0, kMaxBeats - dragOriginLength,
-                                                  std::round (rawStart * 4.0) * 0.25);
+        const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
+        const double targetStart = juce::jlimit (0.0, kMaxBeats - dragOriginLength,
+                                                 doSnap ? (std::round (rawStart * 4.0) * 0.25) : rawStart);
         draggedNote->setNoteNumber (newNote, nullptr);
-        draggedNote->setStartAndLength (te::BeatPosition::fromBeats (snappedStart),
+        draggedNote->setStartAndLength (te::BeatPosition::fromBeats (targetStart),
                                         te::BeatDuration::fromBeats (dragOriginLength),
                                         nullptr);
         updateSelectedNoteReadout();

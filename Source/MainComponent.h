@@ -463,6 +463,8 @@ private:
     int selectedTrackIdx = 0;
     bool showInspector = true;
     bool lowLatencyMode = false;
+    bool returnToLocateAfterRec = true;
+    double lastRecordStartSec = 0.0;
     std::vector<te::ExternalPlugin::Ptr> llmBypassedPlugins;
     BottomPane activeBottomPane = BottomPane::PianoRoll;
     float bottomDockRatio = 0.46f;

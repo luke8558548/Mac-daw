@@ -115,6 +115,7 @@ namespace
         kTransOverlapTakeFolder,
         kTransOverlapLayerTracks,
         kTransOverlapReplace,
+        kTransReturnToLocateAfterRec,
         kTransLowLatency,
         kTransBpmUp,
         kTransBpmDown,
@@ -1245,6 +1246,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
             m.addSubMenu ("Overlapping Audio Recording", ovMenu);
         }
 
+        m.addItem (kTransReturnToLocateAfterRec, "Return Playhead to Last Start After Recording",
+                   true, returnToLocateAfterRec);
         m.addItem (kTransLowLatency, "Low-Latency Monitoring Mode",       true, lowLatencyMode);
         m.addSeparator();
         m.addSectionHeader ("TEMPO");
@@ -1520,6 +1523,16 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             TabLogicAudioRecording::setAudioOverlapMode (*edit, TabLogicAudioRecording::AudioOverlapMode::Replace);
             menuItemsChanged();
             syncStatusLabel.setText ("Audio Recording Mode: Replace / Punch-In", juce::dontSendNotification);
+            break;
+        case kTransReturnToLocateAfterRec:
+            returnToLocateAfterRec = ! returnToLocateAfterRec;
+            if (edit != nullptr)
+                edit->state.setProperty ("returnToLocateAfterRec", returnToLocateAfterRec, nullptr);
+            menuItemsChanged();
+            syncStatusLabel.setText (returnToLocateAfterRec
+                                         ? "Record Start: Playhead automatically returns to last start point when stopping a recording"
+                                         : "Record Start: Playhead stays where recording stopped",
+                                     juce::dontSendNotification);
             break;
         case kTransLowLatency:    toggleLowLatencyMode(); break;
         case kTransBpmUp:      adjustBpm (1.0); break;
@@ -2675,7 +2688,11 @@ void MainComponent::onPlayToggle()
     {
         transport.stop (false, false);
         if (wasRec)
+        {
+            if (returnToLocateAfterRec)
+                transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, lastRecordStartSec)));
             finishRecordingAndApplyOverlapMode();
+        }
     }
     else
     {
@@ -2740,6 +2757,10 @@ void MainComponent::showRecordModePopupMenu()
                true, ov == TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks);
     m.addItem (3, "Replace / Punch-In",
                true, ov == TabLogicAudioRecording::AudioOverlapMode::Replace);
+    m.addSeparator();
+    m.addSectionHeader ("RECORD PLAYHEAD START");
+    m.addItem (4, "Return Playhead to Last Start on Stop  (Record from Same Spot)",
+               true, returnToLocateAfterRec);
 
     juce::Component::SafePointer<MainComponent> safeThis (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&recBtn), [safeThis] (int id)
@@ -2748,6 +2769,7 @@ void MainComponent::showRecordModePopupMenu()
         if (id == 1)      safeThis->menuItemSelected (kTransOverlapTakeFolder, 4);
         else if (id == 2) safeThis->menuItemSelected (kTransOverlapLayerTracks, 4);
         else if (id == 3) safeThis->menuItemSelected (kTransOverlapReplace, 4);
+        else if (id == 4) safeThis->menuItemSelected (kTransReturnToLocateAfterRec, 4);
     });
 }
 
@@ -2757,10 +2779,14 @@ void MainComponent::onRecordToggle()
     if (transport.isRecording())
     {
         transport.stop (false, false);
+        if (returnToLocateAfterRec)
+            transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, lastRecordStartSec)));
         finishRecordingAndApplyOverlapMode();
     }
     else
     {
+        // Remember exactly where the playhead was located before recording so Stop returns here cleanly!
+        lastRecordStartSec = juce::jmax (0.0, transport.getPosition().inSeconds());
         // Logic Pro–style smart auto-arm: if no track is armed yet, arm the currently selected track!
         auto tracks = TrackSendsState::getMusicalTracks (*edit);
         bool anyArmed = false;
@@ -3163,7 +3189,22 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
         if (c == 'f') { timelineView->toggleFlexView(); menuItemsChanged(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
-        if (c == 'g') { pluginHostView->openActivePluginGUI(); return true; }
+        if (c == 'g')
+        {
+            if (key.getModifiers().isShiftDown())
+            {
+                const bool nextSnap = ! timelineView->isSnapToGridEnabled();
+                timelineView->setSnapToGrid (nextSnap);
+                if (pianoRollView) pianoRollView->setSnapToGrid (nextSnap);
+                if (audioEditorView) audioEditorView->setSnapToGrid (nextSnap);
+                syncStatusLabel.setText (nextSnap ? "Grid Snap: ON across Timeline & Editors (Cmd+Shift+G)"
+                                                  : "Grid Snap: OFF across Timeline & Editors (Free Edit)",
+                                         juce::dontSendNotification);
+                return true;
+            }
+            pluginHostView->openActivePluginGUI();
+            return true;
+        }
         if (c == 't') { pianoRollView->splitAtPlayhead(); timelineView->repaint(); return true; }
         if (c == 'j') { pianoRollView->glueTrackClips();  timelineView->repaint(); return true; }
         if (c == '.') { sendMidiPanic(); return true; }

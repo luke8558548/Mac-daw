@@ -69,7 +69,9 @@ public:
     int  getSelectedClipCount() const noexcept { return static_cast<int> (selectedClips.size()); }
     int  getSelectedTrackCount() const noexcept { return static_cast<int> (selectedTrackIndices.size()); }
     int  selectRegionBox (double startSec, double endSec, int firstTrackIdx, int lastTrackIdx);
-    te::MidiClip* createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars = 4.0);
+    te::MidiClip* createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars = 1.0);
+    bool isSnapToGridEnabled() const noexcept { return snapToGrid; }
+    void setSnapToGrid (bool enabled);
     void pushLiveRecordPeak (float peak01) noexcept;
     void pushLiveMidiEvent (int midiNote, bool isNoteOn, int velocity);
     void selectClip (te::Clip* clip) { selectedClip = clip; if (onClipSelected) onClipSelected (clip); repaint(); }
@@ -179,6 +181,7 @@ private:
     bool showAutomation = false;
     bool showFlexView = false;
     bool showTempoTrack = false;
+    bool snapToGrid = true;
     AutomationParam autoParam = AutomationParam::Volume;
 
     static constexpr float kToolBarH    = 30.0f;
@@ -197,6 +200,7 @@ private:
     juce::TextButton  flexBtn      { "Flex" };
     juce::TextButton  melodyneBtn  { "Melodyne" };
     juce::TextButton  tempoBtn     { "Tempo" };
+    juce::TextButton  snapBtn      { "Snap" };
     LogicToolSelector toolSelector;
     juce::Label       hZoomLabel   { {}, "H" };
     juce::Slider hZoomSlider;

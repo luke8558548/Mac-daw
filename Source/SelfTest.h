@@ -1939,6 +1939,55 @@ namespace TabLogicSelfTest
                                      + ", preserved=" + juce::String (compPreservedOk ? 1 : 0)
                                      + ", movedEnd=" + juce::String (movedEnd, 2) + "s");
                         }
+
+                        // 4T. 1-Bar Default MIDI Region, 1-Grid-Line Audio Editor Nudge & Snap-to-Grid Toggle
+                        {
+                            auto uxEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("ux_snap_1bar.tracktionedit"));
+                            NewTrackSpec spU;
+                            spU.kind = NewTrackSpec::Kind::SoftwareInstrument;
+                            spU.count = 1;
+                            spU.namePrefix = "Keys";
+                            TabLogicTrackFactory::createTracks (*uxEdit, spU);
+
+                            TimelineView uTl (*uxEdit);
+                            uTl.setSize (960, 320);
+                            auto* oneBarMidi = uTl.createMidiRegionAtTime (0, 2.0); // default = 1 bar (= 2.0s @ 120 BPM!)
+                            const bool oneBarOk = (oneBarMidi != nullptr
+                                                   && std::abs (oneBarMidi->getPosition().getLength().inSeconds() - 2.0) < 0.05);
+
+                            uTl.setSnapToGrid (false);
+                            const bool tlSnapOk = (! uTl.isSnapToGridEnabled());
+                            uTl.setSnapToGrid (true);
+
+                            PianoRollView uPr (*uxEdit);
+                            uPr.setSize (900, 300);
+                            uPr.setSnapToGrid (false);
+                            const bool prSnapOk = (! uPr.isSnapToGridEnabled());
+
+                            auto* uTr = TrackSendsState::getMusicalTracks (*uxEdit).getFirst();
+                            auto uClip = te::insertWaveClip (*uTr, "NudgeLineTest", fpWav,
+                                { { te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (2.0) }, {} },
+                                te::DeleteExistingClips::no);
+                            AudioEditorView uAed (*uxEdit);
+                            uAed.setSize (1000, 320);
+                            uAed.setTargetClip (uClip.get());
+                            const double lineBeats = uAed.getGridLineBeats();
+                            const double beforeSec = uClip->getPosition().getStart().inSeconds();
+                            uAed.nudgeActiveClipGridLines (+1);
+                            const double afterSec = uClip->getPosition().getStart().inSeconds();
+                            const double expectedDelta = lineBeats * 0.5; // 120 BPM => 0.5s/beat
+                            const bool lineNudgeOk = (lineBeats <= 0.5
+                                                      && std::abs ((afterSec - beforeSec) - expectedDelta) < 0.01);
+                            uAed.setSnapToGrid (false);
+                            const bool aedSnapOk = (! uAed.isSnapToGridEnabled());
+
+                            r.check (oneBarOk && tlSnapOk && prSnapOk && lineNudgeOk && aedSnapOk,
+                                     "1-Bar Default MIDI Region, 1-Grid-Line Audio Nudge & Snap-to-Grid Toggle",
+                                     "oneBar=" + juce::String (oneBarOk ? 1 : 0)
+                                     + ", lineBeats=" + juce::String (lineBeats, 3)
+                                     + ", nudge=" + juce::String (lineNudgeOk ? 1 : 0)
+                                     + ", snap=" + juce::String ((tlSnapOk && prSnapOk && aedSnapOk) ? 1 : 0));
+                        }
                     }
                 }
                 edit2.reset();
