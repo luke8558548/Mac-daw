@@ -736,17 +736,41 @@ public:
         };
         addChildComponent (ctrlInfoBtn);
 
+        // Click ON/OFF + Click Volume live cleanly inside the Tracks drawer (right-click Click for IEM 3-4 router!)
         clickBtn.setClickingTogglesState (true);
         clickBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         clickBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kForestAccent);
         clickBtn.setTooltip ("Toggle Click Track ON/OFF (Right-click for Multi-Output FOH / IEM 3-4 Router)");
         clickBtn.onClick = [this] { if (edit) edit->clickTrackEnabled = clickBtn.getToggleState(); };
         clickBtn.onRightClick = [this] { openMultiOutputRouterMenu(); };
-        addAndMakeVisible (clickBtn);
+        addChildComponent (clickBtn);
+
+        clickVolSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        clickVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        clickVolSlider.setRange (-40.0, 6.0, 0.1);
+        clickVolSlider.setSkewFactorFromMidPoint (-10.0);
+        clickVolSlider.setValue (-1.5, juce::dontSendNotification);
+        clickVolSlider.setDoubleClickReturnValue (true, 0.0);
+        clickVolSlider.setTooltip ("Click Track Volume (snaps magnetically at 0.0 dB; double-click for 0 dB)");
+        clickVolSlider.onValueChange = [this]
+        {
+            const float db = static_cast<float> (clickVolSlider.getValue());
+            const float lin = (db <= -39.5f) ? 0.0f : juce::Decibels::decibelsToGain (db);
+            if (edit != nullptr)
+                edit->clickTrackGain = lin;
+            clickVolLabel.setText (db <= -39.5f ? "Off" : (juce::String (db, 1) + "dB"), juce::dontSendNotification);
+        };
+        addChildComponent (clickVolSlider);
+
+        clickVolLabel.setFont (TabLogicTheme::lcdFont (8.6f));
+        clickVolLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
+        clickVolLabel.setJustificationType (juce::Justification::centredLeft);
+        clickVolLabel.setText ("-1.5dB", juce::dontSendNotification);
+        addChildComponent (clickVolLabel);
 
         stageMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         stageMoreBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
-        stageMoreBtn.setTooltip ("Controllers, Hardware Rig View, MIDI Map (Cmd+M), Tap Tempo, Transpose, Output Routing, Audio Setup & MIDI Panic");
+        stageMoreBtn.setTooltip ("Controllers, Hardware Rig View, MIDI Map (Cmd+M), Click Toggle, Transpose, Output Routing, Audio Setup & MIDI Panic");
         stageMoreBtn.onClick = [this]
         {
             if (StageMidiMapper::instance().isMidiMapMode())
@@ -762,7 +786,7 @@ public:
         clickIemBtn.onClick = [this] { openMultiOutputRouterMenu(); };
         addChildComponent (clickIemBtn);
 
-        // Backing Tracks Drawer Controls (simple on the surface, deep-dive capable!)
+        // Backing Tracks Drawer Controls (simple on the surface, full load/auto-section/fade/EQ/Click ready!)
         loadTracksBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff23523d));
         loadTracksBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
         loadTracksBtn.setTooltip ("Load multi-track backing files (WAV / AIFF / MP3 / M4A) and auto-detect song sections");
@@ -798,8 +822,13 @@ public:
         loopSectionBtn.onClick = [this] { toggleActiveSectionLoop(); };
         addChildComponent (loopSectionBtn);
 
+        // Tap Tempo sits prominently right in the clean Stage top bar!
+        tapTempoBtn.setButtonText ("TAP");
+        tapTempoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        tapTempoBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        tapTempoBtn.setTooltip ("Tap Tempo (T): click repeatedly in time to set live BPM & sync Delays");
         tapTempoBtn.onClick = [this] { handleTapTempo(); };
-        addChildComponent (tapTempoBtn);
+        addAndMakeVisible (tapTempoBtn);
 
         trDownBtn.onClick = [this] { setGlobalTranspose (globalTransposeSt - 1); };
         trUpBtn.onClick   = [this] { setGlobalTranspose (globalTransposeSt + 1); };
@@ -1021,29 +1050,43 @@ public:
         fxEqLowK      = std::make_unique<NordRotaryKnob> ("LOW",   TabLogicTheme::kAmberTape, 0.5f, true);
         fxEqMidK      = std::make_unique<NordRotaryKnob> ("MID",   TabLogicTheme::kAmberTape, 0.5f, true);
         fxEqHighK     = std::make_unique<NordRotaryKnob> ("HIGH",  TabLogicTheme::kAmberTape, 0.5f, true);
-        fxDelayFdbkK  = std::make_unique<NordRotaryKnob> ("FDBK",  juce::Colour (0xff46c77c), fxParams.delayFdbk);
-        fxDelayMixK   = std::make_unique<NordRotaryKnob> ("MIX",   juce::Colour (0xff46c77c), fxParams.delayMix);
-        fxRevDecayK   = std::make_unique<NordRotaryKnob> ("DECAY", juce::Colour (0xffb56ef5), fxParams.reverbDecay);
-        fxRevMixK     = std::make_unique<NordRotaryKnob> ("MIX",   juce::Colour (0xffb56ef5), fxParams.reverbMix);
-        fxCompAmtK    = std::make_unique<NordRotaryKnob> ("COMP",  juce::Colour (0xffe5c14b), fxParams.compAmt);
+        fxDelayFdbkK   = std::make_unique<NordRotaryKnob> ("FDBK",    juce::Colour (0xff46c77c), fxParams.delayFdbk / 0.85f);
+        fxDelayLoPassK = std::make_unique<NordRotaryKnob> ("LoPass",  juce::Colour (0xff46c77c), fxParams.delayLoPass);
+        fxDelayLoPassK->formatValue = [] (float v)
+        {
+            const float hz = 500.0f * std::pow (18000.0f / 500.0f, v);
+            return hz >= 1000.0f ? (juce::String (hz / 1000.0f, 1) + "k") : (juce::String (juce::roundToInt (hz)) + "Hz");
+        };
+        fxDelayMixK    = std::make_unique<NordRotaryKnob> ("MIX",     juce::Colour (0xff46c77c), fxParams.delayMix);
+        fxRevDecayK    = std::make_unique<NordRotaryKnob> ("DECAY",   juce::Colour (0xffb56ef5), fxParams.reverbDecay);
+        fxRevHighCutK  = std::make_unique<NordRotaryKnob> ("HighCut", juce::Colour (0xffb56ef5), fxParams.reverbHighCut);
+        fxRevHighCutK->formatValue = [] (float v)
+        {
+            const float hz = 700.0f * std::pow (18000.0f / 700.0f, v);
+            return hz >= 1000.0f ? (juce::String (hz / 1000.0f, 1) + "k") : (juce::String (juce::roundToInt (hz)) + "Hz");
+        };
+        fxRevMixK      = std::make_unique<NordRotaryKnob> ("MIX",     juce::Colour (0xffb56ef5), fxParams.reverbMix);
+        fxCompAmtK     = std::make_unique<NordRotaryKnob> ("COMP",    juce::Colour (0xffe5c14b), fxParams.compAmt);
 
         auto wireFxK = [this] (std::unique_ptr<NordRotaryKnob>& k, std::function<void (float)> fn)
         {
             k->onValueChanged = [this, cb = std::move (fn)] (float v) { cb (v); pushNordFxToBus(); };
             addAndMakeVisible (*k);
         };
-        wireFxK (fxModRateK,   [this] (float v) { fxParams.modRate = v; });
-        wireFxK (fxModDepthK,  [this] (float v) { fxParams.modDepth = v; });
-        wireFxK (fxDriveAmtK,  [this] (float v) { fxParams.driveAmt = v; });
-        wireFxK (fxToneTiltK,  [this] (float v) { fxParams.toneTilt = v; });
-        wireFxK (fxEqLowK,     [this] (float v) { fxParams.eqLow  = (v - 0.5f) * 24.0f; });
-        wireFxK (fxEqMidK,     [this] (float v) { fxParams.eqMid  = (v - 0.5f) * 24.0f; });
-        wireFxK (fxEqHighK,    [this] (float v) { fxParams.eqHigh = (v - 0.5f) * 24.0f; });
-        wireFxK (fxDelayFdbkK, [this] (float v) { fxParams.delayFdbk = v * 0.85f; });
-        wireFxK (fxDelayMixK,  [this] (float v) { fxParams.delayMix = v; });
-        wireFxK (fxRevDecayK,  [this] (float v) { fxParams.reverbDecay = v; });
-        wireFxK (fxRevMixK,    [this] (float v) { fxParams.reverbMix = v; });
-        wireFxK (fxCompAmtK,   [this] (float v) { fxParams.compAmt = v; });
+        wireFxK (fxModRateK,     [this] (float v) { fxParams.modRate = v; });
+        wireFxK (fxModDepthK,    [this] (float v) { fxParams.modDepth = v; });
+        wireFxK (fxDriveAmtK,    [this] (float v) { fxParams.driveAmt = v; });
+        wireFxK (fxToneTiltK,    [this] (float v) { fxParams.toneTilt = v; });
+        wireFxK (fxEqLowK,       [this] (float v) { fxParams.eqLow  = (v - 0.5f) * 24.0f; });
+        wireFxK (fxEqMidK,       [this] (float v) { fxParams.eqMid  = (v - 0.5f) * 24.0f; });
+        wireFxK (fxEqHighK,      [this] (float v) { fxParams.eqHigh = (v - 0.5f) * 24.0f; });
+        wireFxK (fxDelayFdbkK,   [this] (float v) { fxParams.delayFdbk = v * 0.85f; });
+        wireFxK (fxDelayLoPassK, [this] (float v) { fxParams.delayLoPass = v; });
+        wireFxK (fxDelayMixK,    [this] (float v) { fxParams.delayMix = v; });
+        wireFxK (fxRevDecayK,    [this] (float v) { fxParams.reverbDecay = v; });
+        wireFxK (fxRevHighCutK,  [this] (float v) { fxParams.reverbHighCut = v; });
+        wireFxK (fxRevMixK,      [this] (float v) { fxParams.reverbMix = v; });
+        wireFxK (fxCompAmtK,     [this] (float v) { fxParams.compAmt = v; });
 
         // Stage Tonic Drone Pad: 3 Quick Sounds (Warm / Ambient / Shimmer) + Deeper Dive (...) + Compact Filter & Vol Knobs!
         droneToggleBtn.setClickingTogglesState (true);
@@ -1289,7 +1332,7 @@ public:
         hdr.removeFromRight (6);
         performModeBtn.setBounds (hdr.removeFromRight (76));
         hdr.removeFromRight (6);
-        clickBtn.setBounds (hdr.removeFromRight (60));
+        tapTempoBtn.setBounds (hdr.removeFromRight (60));
         hdr.removeFromRight (6);
         liveMixerBtn.setBounds (hdr.removeFromRight (84));
         hdr.removeFromRight (6);
@@ -1389,6 +1432,9 @@ public:
             fadeTracksBtn.setVisible (false);
             tracksMixEqBtn.setVisible (false);
             loopSectionBtn.setVisible (false);
+            clickBtn.setVisible (false);
+            clickVolSlider.setVisible (false);
+            clickVolLabel.setVisible (false);
             performAreaBounds = ws;
             auto pa = performAreaBounds.reduced (16, 14);
             pa.removeFromTop (108); // Giant OLED banner painted in paintPerformStageView
@@ -1448,6 +1494,9 @@ public:
             fadeTracksBtn.setVisible (false);
             tracksMixEqBtn.setVisible (false);
             loopSectionBtn.setVisible (false);
+            clickBtn.setVisible (false);
+            clickVolSlider.setVisible (false);
+            clickVolLabel.setVisible (false);
 
             auto dm = deepMixerBounds.reduced (6);
             if (stageEqView != nullptr)
@@ -1470,28 +1519,39 @@ public:
             if (stageEqView != nullptr)   stageEqView->setVisible (false);
         }
 
-        // Optional Backing Tracks & Section Pads Drawer (simple on the surface, full load/auto-section/fade/EQ ready!)
+        // Optional Backing Tracks & Section Pads Drawer (includes Click ON/OFF + Click Volume!)
         const bool showTrackHdr = showTracksSection && ! showDeepMixer;
         loadTracksBtn.setVisible (showTrackHdr);
         autoSectionsBtn.setVisible (showTrackHdr);
         fadeTracksBtn.setVisible (showTrackHdr);
         tracksMixEqBtn.setVisible (showTrackHdr);
         loopSectionBtn.setVisible (showTrackHdr);
+        clickBtn.setVisible (showTrackHdr);
+        clickVolSlider.setVisible (showTrackHdr);
+        clickVolLabel.setVisible (showTrackHdr);
         if (showTracksSection)
         {
             tracksPanelBounds = ws.removeFromTop (148);
             ws.removeFromTop (8);
             auto tp = tracksPanelBounds.reduced (10, 7);
             auto hdrBar = tp.removeFromTop (22);
-            tracksMixEqBtn.setBounds  (hdrBar.removeFromRight (74));
-            hdrBar.removeFromRight (5);
-            loopSectionBtn.setBounds  (hdrBar.removeFromRight (74));
-            hdrBar.removeFromRight (5);
-            fadeTracksBtn.setBounds   (hdrBar.removeFromRight (104));
-            hdrBar.removeFromRight (5);
-            autoSectionsBtn.setBounds (hdrBar.removeFromRight (96));
-            hdrBar.removeFromRight (5);
-            loadTracksBtn.setBounds   (hdrBar.removeFromRight (98));
+            tracksMixEqBtn.setBounds  (hdrBar.removeFromRight (68));
+            hdrBar.removeFromRight (4);
+            loopSectionBtn.setBounds  (hdrBar.removeFromRight (66));
+            hdrBar.removeFromRight (4);
+            fadeTracksBtn.setBounds   (hdrBar.removeFromRight (96));
+            hdrBar.removeFromRight (4);
+            autoSectionsBtn.setBounds (hdrBar.removeFromRight (88));
+            hdrBar.removeFromRight (4);
+            loadTracksBtn.setBounds   (hdrBar.removeFromRight (92));
+            hdrBar.removeFromRight (10);
+
+            // Click ON/OFF + Click Volume right inside the Tracks bar!
+            clickVolLabel.setBounds  (hdrBar.removeFromRight (38));
+            hdrBar.removeFromRight (2);
+            clickVolSlider.setBounds (hdrBar.removeFromRight (88));
+            hdrBar.removeFromRight (4);
+            clickBtn.setBounds       (hdrBar.removeFromRight (52));
 
             tp.removeFromTop (4);
             sectionPadsBounds = tp.removeFromTop (44);
@@ -1617,20 +1677,21 @@ public:
                 k2.setBounds (a.reduced (2, 0));
             };
 
+            auto lay3 = [&] (int idx, NordRotaryKnob& k1, NordRotaryKnob& k2, NordRotaryKnob& k3)
+            {
+                auto a = nordModRects[static_cast<size_t> (idx)].reduced (8, 6);
+                layoutModHeader (idx, a);
+                const int kw = a.getWidth() / 3;
+                k1.setBounds (a.removeFromLeft (kw).reduced (1, 0));
+                k2.setBounds (a.removeFromLeft (kw).reduced (1, 0));
+                k3.setBounds (a.reduced (1, 0));
+            };
+
             lay2 (0, *fxModRateK,   *fxModDepthK);
             lay2 (1, *fxDriveAmtK,  *fxToneTiltK);
-
-            {
-                auto a = nordModRects[2].reduced (8, 6);
-                layoutModHeader (2, a);
-                const int kw = a.getWidth() / 3;
-                fxEqLowK->setBounds  (a.removeFromLeft (kw).reduced (1, 0));
-                fxEqMidK->setBounds  (a.removeFromLeft (kw).reduced (1, 0));
-                fxEqHighK->setBounds (a.reduced (1, 0));
-            }
-
-            lay2 (3, *fxDelayFdbkK, *fxDelayMixK);
-            lay2 (4, *fxRevDecayK,  *fxRevMixK);
+            lay3 (2, *fxEqLowK,     *fxEqMidK,      *fxEqHighK);
+            lay3 (3, *fxDelayFdbkK, *fxDelayLoPassK,*fxDelayMixK);
+            lay3 (4, *fxRevDecayK,  *fxRevHighCutK, *fxRevMixK);
 
             {
                 auto a = nordModRects[5].reduced (8, 6);
@@ -2161,24 +2222,26 @@ private:
             for (int m = 0; m < 6; ++m)
                 addComp (owner.fxOnBtns[static_cast<size_t> (m)], "fxon:" + juce::String (m), juce::String (kFxLbls[m]) + " ON/OFF");
 
-            // All 12 Nord / External FX Knobs — click any FX knob in MIDI Map mode to bind to a hardware knob/slider!
-            NordRotaryKnob* fxKnobs[12] = {
+            // All 14 Nord / External FX Knobs (including H-Delay LoPass & Valhalla HighCut!)
+            NordRotaryKnob* fxKnobs[14] = {
                 owner.fxModRateK.get(), owner.fxModDepthK.get(),
                 owner.fxDriveAmtK.get(), owner.fxToneTiltK.get(),
                 owner.fxEqLowK.get(), owner.fxEqMidK.get(), owner.fxEqHighK.get(),
                 owner.fxDelayFdbkK.get(), owner.fxDelayMixK.get(),
                 owner.fxRevDecayK.get(), owner.fxRevMixK.get(),
-                owner.fxCompAmtK.get()
+                owner.fxCompAmtK.get(),
+                owner.fxDelayLoPassK.get(), owner.fxRevHighCutK.get()
             };
-            static const char* kFxKnobLbls[12] = {
+            static const char* kFxKnobLbls[14] = {
                 "FX: Mod Rate", "FX: Mod Depth",
                 "FX: Amp Drive", "FX: Amp Tone",
                 "FX: EQ Low", "FX: EQ Mid", "FX: EQ High",
                 "FX: Delay Fdbk", "FX: Delay Mix",
                 "FX: Reverb Decay", "FX: Reverb Mix",
-                "FX: Comp Amount"
+                "FX: Comp Amount",
+                "FX: Delay LoPass", "FX: Reverb HighCut"
             };
-            for (int k = 0; k < 12; ++k)
+            for (int k = 0; k < 14; ++k)
                 if (fxKnobs[k] != nullptr)
                     addComp (*fxKnobs[k], "fxval:" + juce::String (k), kFxKnobLbls[k]);
 
@@ -2351,7 +2414,10 @@ private:
     {
         if (edit == nullptr) return;
         // Route click to hardware outputs 3-4 when IEM 3-4 is enabled and a 4+ channel interface is connected
-        edit->clickTrackGain = 0.85f;
+        {
+            const float cDb = static_cast<float> (clickVolSlider.getValue());
+            edit->clickTrackGain = (cDb <= -39.5f) ? 0.0f : juce::Decibels::decibelsToGain (cDb);
+        }
         auto& dm = engine.getDeviceManager();
 
         auto findOutPairName = [&dm] (const juce::StringArray& tokens) -> juce::String
@@ -2767,15 +2833,16 @@ private:
             keysLayers[static_cast<size_t> (idx)].enableBtn.triggerClick();
         else if (cmd == "fxon" && idx >= 0 && idx < 6 && norm >= 0.5f)
             fxOnBtns[static_cast<size_t> (idx)].triggerClick();
-        else if (cmd == "fxval" && idx >= 0 && idx < 12)
+        else if (cmd == "fxval" && idx >= 0 && idx < 14)
         {
-            NordRotaryKnob* fxKnobs[12] = {
+            NordRotaryKnob* fxKnobs[14] = {
                 fxModRateK.get(), fxModDepthK.get(),
                 fxDriveAmtK.get(), fxToneTiltK.get(),
                 fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(),
                 fxDelayFdbkK.get(), fxDelayMixK.get(),
                 fxRevDecayK.get(), fxRevMixK.get(),
-                fxCompAmtK.get()
+                fxCompAmtK.get(),
+                fxDelayLoPassK.get(), fxRevHighCutK.get()
             };
             if (fxKnobs[idx] != nullptr)
             {
@@ -3536,8 +3603,12 @@ private:
         fxEqLowK->setValue (fxParams.eqLow / 24.0f + 0.5f, false);
         fxEqMidK->setValue (fxParams.eqMid / 24.0f + 0.5f, false);
         fxEqHighK->setValue (fxParams.eqHigh / 24.0f + 0.5f, false);
-        fxDelayFdbkK->setValue (fxParams.delayFdbk / 0.85f, false); fxDelayMixK->setValue (fxParams.delayMix, false);
-        fxRevDecayK->setValue (fxParams.reverbDecay, false);        fxRevMixK->setValue (fxParams.reverbMix, false);
+        fxDelayFdbkK->setValue (fxParams.delayFdbk / 0.85f, false);
+        fxDelayLoPassK->setValue (fxParams.delayLoPass, false);
+        fxDelayMixK->setValue (fxParams.delayMix, false);
+        fxRevDecayK->setValue (fxParams.reverbDecay, false);
+        fxRevHighCutK->setValue (fxParams.reverbHighCut, false);
+        fxRevMixK->setValue (fxParams.reverbMix, false);
         fxCompAmtK->setValue (fxParams.compAmt, false);
     }
 
@@ -3551,20 +3622,22 @@ private:
         fxParams.compOn   = fxOnBtns[5].getToggleState();
 
         // Keep Nord FX knobs active for BOTH Built-In DSP AND Smartly Mapped External Plugins!
-        fxModRateK->setActive  (fxParams.modOn);
-        fxModDepthK->setActive (fxParams.modOn);
-        fxDriveAmtK->setActive (fxParams.driveOn);
-        fxToneTiltK->setActive (true);
-        fxEqLowK->setActive    (fxParams.eqOn);
-        fxEqMidK->setActive    (fxParams.eqOn);
-        fxEqHighK->setActive   (fxParams.eqOn);
-        fxDelayFdbkK->setActive(fxParams.delayOn);
-        fxDelayMixK->setActive (fxParams.delayOn);
-        fxRevDecayK->setActive (fxParams.reverbOn);
-        fxRevMixK->setActive   (fxParams.reverbOn);
-        fxCompAmtK->setActive  (fxParams.compOn);
+        fxModRateK->setActive     (fxParams.modOn);
+        fxModDepthK->setActive    (fxParams.modOn);
+        fxDriveAmtK->setActive    (fxParams.driveOn);
+        fxToneTiltK->setActive    (true);
+        fxEqLowK->setActive       (fxParams.eqOn);
+        fxEqMidK->setActive       (fxParams.eqOn);
+        fxEqHighK->setActive      (fxParams.eqOn);
+        fxDelayFdbkK->setActive   (fxParams.delayOn);
+        fxDelayLoPassK->setActive (fxParams.delayOn);
+        fxDelayMixK->setActive    (fxParams.delayOn);
+        fxRevDecayK->setActive    (fxParams.reverbOn);
+        fxRevHighCutK->setActive  (fxParams.reverbOn);
+        fxRevMixK->setActive      (fxParams.reverbOn);
+        fxCompAmtK->setActive     (fxParams.compOn);
 
-        // Smartly mirror Nord FX knobs to any loaded VST3/AU plugin parameters!
+        // Smartly mirror Nord FX knobs to any loaded VST3/AU plugin parameters (H-Delay LoPass, Valhalla HighCut!)
         if (fxParams.modExternal)
         {
             smartDriveExternalFxParam (0, { "rate", "speed", "freq" }, fxParams.modRate);
@@ -3578,11 +3651,13 @@ private:
         if (fxParams.delayExternal)
         {
             smartDriveExternalFxParam (3, { "feedback", "fdbk", "regen", "repeat" }, fxParams.delayFdbk / 0.85f);
+            smartDriveExternalFxParam (3, { "lopass", "lo pass", "low pass", "lpf", "high cut", "tone", "filter" }, fxParams.delayLoPass);
             smartDriveExternalFxParam (3, { "dry/wet", "mix", "wet", "level" }, fxParams.delayMix);
         }
         if (fxParams.reverbExternal)
         {
             smartDriveExternalFxParam (4, { "decay", "time", "size", "length" }, fxParams.reverbDecay);
+            smartDriveExternalFxParam (4, { "highcut", "high cut", "hi cut", "hicut", "damp", "low pass", "tone" }, fxParams.reverbHighCut);
             smartDriveExternalFxParam (4, { "mix", "dry/wet", "wet", "level" }, fxParams.reverbMix);
         }
         if (fxParams.compExternal)
@@ -3834,7 +3909,8 @@ private:
         }
         for (auto* k : { fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
                          fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
-                         fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get() })
+                         fxDelayLoPassK.get(), fxDelayMixK.get(), fxRevDecayK.get(),
+                         fxRevHighCutK.get(), fxRevMixK.get(), fxCompAmtK.get() })
             if (k) k->setVisible (vis);
     }
 
@@ -3913,6 +3989,10 @@ private:
         ensureStageMaster8BandEq();
         routeAllMidiToKeysRack();
         edit->clickTrackEnabled = clickBtn.getToggleState();
+        {
+            const float cDb = static_cast<float> (clickVolSlider.getValue());
+            edit->clickTrackGain = (cDb <= -39.5f) ? 0.0f : juce::Decibels::decibelsToGain (cDb);
+        }
         edit->getTransport().ensureContextAllocated();
         edit->getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
         layoutStemStrips();
@@ -3974,7 +4054,8 @@ private:
         m.addItem (202, "Ableton MIDI Map Mode   (Cmd+M)", true, StageMidiMapper::instance().isMidiMapMode());
 
         m.addSeparator();
-        m.addSectionHeader ("TEMPO, TRANSPOSE & ROUTING");
+        m.addSectionHeader ("TEMPO, CLICK, TRANSPOSE & ROUTING");
+        m.addItem (300, "Click Track   (K)   [Also inside Tracks Drawer]", true, clickBtn.getToggleState());
         m.addItem (301, "Tap Tempo   (T)");
         m.addItem (302, "Transpose Up  (+1 semitone)   [Now: " + juce::String (globalTransposeSt > 0 ? "+" : "") + juce::String (globalTransposeSt) + " st]");
         m.addItem (303, "Transpose Down  (-1 semitone)");
@@ -4002,6 +4083,10 @@ private:
             else if (r == 202)
             {
                 safeThis->ctrlInfoBtn.setToggleState (! safeThis->ctrlInfoBtn.getToggleState(), juce::sendNotificationSync);
+            }
+            else if (r == 300)
+            {
+                safeThis->clickBtn.setToggleState (! safeThis->clickBtn.getToggleState(), juce::sendNotificationSync);
             }
             else if (r == 301)
             {
@@ -4657,7 +4742,11 @@ private:
             if (edit != nullptr && edit->tempoSequence.getNumTempos() > 0)
                 edit->tempoSequence.getTempo (0)->setBpm (std::round (bpm * 2.0) * 0.5);
         }
-        lastTapSec = now; repaint();
+        lastTapSec = now;
+        tapFlashMs = juce::Time::getMillisecondCounterHiRes();
+        tapTempoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.18f));
+        tapTempoBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kForestBg);
+        repaint();
     }
 
     void setGlobalTranspose (int st)
@@ -4846,8 +4935,8 @@ private:
         TabLogicTheme::fillConsoleCard (g, b, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (9.4f, true));
-        g.drawText ("BACKING TRACKS & SECTIONS",
-                    tracksPanelBounds.getX() + 10, tracksPanelBounds.getY() + 9, 220, 16, juce::Justification::centredLeft);
+        g.drawText ("TRACKS & CLICK",
+                    tracksPanelBounds.getX() + 10, tracksPanelBounds.getY() + 9, 130, 16, juce::Justification::centredLeft);
 
         sectionPadRects.clear();
         if (! markers.empty() && ! sectionPadsBounds.isEmpty())
@@ -5123,13 +5212,20 @@ private:
             }
         }
 
-        // Smoothly repaint any active Bitwig modulation halos on knobs
+        // Smoothly repaint any active Bitwig modulation halos on knobs + crisp TAP button flash decay
+        if (tapFlashMs > 0.0 && (juce::Time::getMillisecondCounterHiRes() - tapFlashMs) >= 160.0)
+        {
+            tapFlashMs = -1.0;
+            tapTempoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            tapTempoBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        }
         auto tickKnob = [] (std::unique_ptr<NordRotaryKnob>& k) { if (k != nullptr && k->isModHaloActive()) k->repaint(); };
         for (auto& mk : macroKnobs) tickKnob (mk);
         tickKnob (droneFilterKnob); tickKnob (droneVolKnob);
         tickKnob (fxModRateK); tickKnob (fxModDepthK); tickKnob (fxDriveAmtK); tickKnob (fxToneTiltK);
         tickKnob (fxEqLowK); tickKnob (fxEqMidK); tickKnob (fxEqHighK);
-        tickKnob (fxDelayFdbkK); tickKnob (fxDelayMixK); tickKnob (fxRevDecayK); tickKnob (fxRevMixK); tickKnob (fxCompAmtK);
+        tickKnob (fxDelayFdbkK); tickKnob (fxDelayLoPassK); tickKnob (fxDelayMixK);
+        tickKnob (fxRevDecayK); tickKnob (fxRevHighCutK); tickKnob (fxRevMixK); tickKnob (fxCompAmtK);
 
         // 1.5. Nord-Style "Learn Split" listener (right-click a layer row -> play Lowest then Highest key on Roland!)
         if (learnSplitLayerIdx >= 0 && learnSplitLayerIdx < 4)
@@ -5241,6 +5337,8 @@ private:
     std::unique_ptr<juce::DocumentWindow> hwControllerWindow;
     juce::Component::SafePointer<LiveHardwareControllerMapView> hwControllerView;
     TabLogicRightClickButton clickBtn { "Click" };
+    ProsodyVolumeSlider clickVolSlider;
+    juce::Label clickVolLabel;
     juce::TextButton stageMoreBtn    { "More v" };
     juce::TextButton clickIemBtn     { "FOH 1-2" };
     juce::TextButton loadTracksBtn   { "+ Load Tracks" };
@@ -5341,10 +5439,11 @@ private:
     std::array<te::ExternalPlugin*, 6> externalFxPlugins { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
     std::unique_ptr<NordRotaryKnob> fxModRateK, fxModDepthK, fxDriveAmtK, fxToneTiltK;
     std::unique_ptr<NordRotaryKnob> fxEqLowK, fxEqMidK, fxEqHighK;
-    std::unique_ptr<NordRotaryKnob> fxDelayFdbkK, fxDelayMixK, fxRevDecayK, fxRevMixK, fxCompAmtK;
+    std::unique_ptr<NordRotaryKnob> fxDelayFdbkK, fxDelayLoPassK, fxDelayMixK, fxRevDecayK, fxRevHighCutK, fxRevMixK, fxCompAmtK;
 
     int globalTransposeSt = 0;
     double lastTapSec = 0.0;
+    double tapFlashMs = -1.0;
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LivePerformanceComponent)

@@ -1026,17 +1026,19 @@ struct NordFxParams
     float eqMid  = 0.0f; // -12..+12 dB
     float eqHigh = 0.0f; // -12..+12 dB
 
-    // 4. Tempo-Synced Ping-Pong Delay
-    bool  delayOn   = false;
-    int   delayDiv  = 1;     // 0=1/4, 1=1/8D, 2=1/8, 3=1/4T
-    float delayFdbk = 0.38f; // 0..0.85
-    float delayMix  = 0.24f; // 0..1
+    // 4. Tempo-Synced Ping-Pong Delay (with H-Delay style LoPass filter!)
+    bool  delayOn     = false;
+    int   delayDiv    = 1;     // 0=1/4, 1=1/8D, 2=1/8, 3=1/4T
+    float delayFdbk   = 0.38f; // 0..0.85
+    float delayLoPass = 0.68f; // 0..1 -> 500 Hz .. 18 kHz (Waves H-Delay LoPass)
+    float delayMix    = 0.24f; // 0..1
 
-    // 5. Stage Reverb (Room / Stage / Hall / Cathedral / Shimmer)
-    bool  reverbOn    = true;
-    int   reverbType  = 2;     // 0=Room, 1=Stage, 2=Hall, 3=Cathedral, 4=Shimmer
-    float reverbDecay = 0.62f; // 0..1
-    float reverbMix   = 0.28f; // 0..1
+    // 5. Stage Reverb (Room / Stage / Hall / Cathedral / Shimmer + Valhalla HighCut!)
+    bool  reverbOn      = true;
+    int   reverbType    = 2;     // 0=Room, 1=Stage, 2=Hall, 3=Cathedral, 4=Shimmer
+    float reverbDecay   = 0.62f; // 0..1
+    float reverbHighCut = 0.65f; // 0..1 -> 700 Hz .. 18 kHz (Valhalla HighCut)
+    float reverbMix     = 0.28f; // 0..1
 
     // 6. Stage Bus Compressor
     bool  compOn  = true;
@@ -1180,10 +1182,17 @@ public:
         const double modHz = 0.25 + p.modRate * (p.modType == 3 ? 6.5 : 4.5);
         const double modInc = modHz / sr;
 
-        // Reverb feedback scaling per Nord reverb type
+        // Reverb feedback scaling per Nord reverb type + Valhalla-style HighCut filter
         const float revBase = (p.reverbType == 0) ? 0.62f : (p.reverbType == 1 ? 0.74f : (p.reverbType == 2 ? 0.82f : 0.89f));
         const float revFb   = juce::jlimit (0.35f, 0.94f, revBase + (p.reverbDecay - 0.5f) * 0.22f);
-        const float revDamp = (p.reverbType == 0) ? 0.35f : (p.reverbType == 4 ? 0.14f : 0.26f);
+        const float revCutNorm = juce::jlimit (0.0f, 1.0f, p.reverbHighCut);
+        const float revDamp = juce::jlimit (0.08f, 0.72f, (1.0f - revCutNorm) * 0.58f + ((p.reverbType == 4) ? 0.08f : 0.16f));
+        const double revCutHz = 700.0 * std::pow (18000.0 / 700.0, static_cast<double> (revCutNorm));
+        const float revCutAlpha = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * revCutHz / sr));
+
+        // Waves H-Delay style LoPass filter alpha (500 Hz .. 18 kHz)
+        const double dlyLpHz = 500.0 * std::pow (18000.0 / 500.0, static_cast<double> (juce::jlimit (0.0f, 1.0f, p.delayLoPass)));
+        const float dlyLpAlpha = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * dlyLpHz / sr));
 
         // Tone filter alpha (dark warmth -> bright air)
         const double toneCut = 1200.0 + std::pow (static_cast<double> (juce::jlimit (0.05f, 1.0f, p.toneTilt)), 2.2) * 16500.0;
@@ -1299,16 +1308,16 @@ public:
                 const float dr = delayBufR[static_cast<size_t> (rIdxR)];
                 const float fb = (p.delayOn && ! p.delayExternal) ? juce::jlimit (0.0f, 0.84f, p.delayFdbk) : 0.0f;
 
-                delayLpL += 0.28f * (dl - delayLpL);
-                delayLpR += 0.28f * (dr - delayLpR);
+                delayLpL += dlyLpAlpha * (dl - delayLpL);
+                delayLpR += dlyLpAlpha * (dr - delayLpR);
                 delayBufL[static_cast<size_t> (delayWrite)] = ((p.delayOn && ! p.delayExternal) ? l : 0.0f) + delayLpR * fb;
                 delayBufR[static_cast<size_t> (delayWrite)] = ((p.delayOn && ! p.delayExternal) ? r : 0.0f) + delayLpL * fb;
                 delayWrite = (delayWrite + 1) % sz;
 
                 if (p.delayOn && ! p.delayExternal && p.delayMix > 0.005f)
                 {
-                    l += dl * p.delayMix;
-                    r += dr * p.delayMix;
+                    l += delayLpL * p.delayMix;
+                    r += delayLpR * p.delayMix;
                 }
             }
 
@@ -1369,8 +1378,10 @@ public:
                     iR = (iR + 1) % static_cast<int> (bR.size());
                 }
 
-                lastRevL = outL * 0.30f;
-                lastRevR = outR * 0.30f;
+                revCutLpL += revCutAlpha * (outL * 0.30f - revCutLpL);
+                revCutLpR += revCutAlpha * (outR * 0.30f - revCutLpR);
+                lastRevL = revCutLpL;
+                lastRevR = revCutLpR;
                 l = l * (1.0f - p.reverbMix * 0.35f) + lastRevL * p.reverbMix * 1.15f;
                 r = r * (1.0f - p.reverbMix * 0.35f) + lastRevR * p.reverbMix * 1.15f;
             }
@@ -1427,6 +1438,7 @@ private:
     int shimmerWrite = 0;
     double shimmerRead = 0.0;
     float lastRevL = 0.0f, lastRevR = 0.0f;
+    float revCutLpL = 0.0f, revCutLpR = 0.0f;
     float compEnv = 0.0f;
 };
 
