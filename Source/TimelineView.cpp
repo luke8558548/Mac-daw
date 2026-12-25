@@ -7,6 +7,7 @@
 #include "TrackFreezeEngine.h"
 #include "TrackVersions.h"
 #include "AudioStemMidiEngine.h"
+#include "MelodyneAraIntegration.h"
 #include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
 
@@ -199,20 +200,44 @@ void TimelineView::toggleFlexView()
 
 void TimelineView::openMelodyneOnSelectedTrack()
 {
-    if (onOpenAudioPitchEditor)
+    // Pro Tools-style: if an audio clip is selected (or exists on the track), launch Melodyne ARA in its full native window!
+    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (selectedClip))
     {
-        onOpenAudioPitchEditor (selectedTrackIdx, 2); // Dock Melodyne cleanly inside the Audio Editor!
-        return;
+        juce::String msg;
+        if (ProsodyMelodyne::openMelodyneOnClip (edit, *wc, &msg, true))
+        {
+            if (onMixChanged) onMixChanged();
+            if (onStatusMessage && msg.isNotEmpty()) onStatusMessage (msg);
+            repaint();
+            return;
+        }
     }
+
     auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (tracks.isEmpty()) return;
     auto* t = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
+    for (auto* c : t->getClips())
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+        {
+            juce::String msg;
+            if (ProsodyMelodyne::openMelodyneOnClip (edit, *wc, &msg, true))
+            {
+                if (onMixChanged) onMixChanged();
+                if (onStatusMessage && msg.isNotEmpty()) onStatusMessage (msg);
+                repaint();
+                return;
+            }
+            break;
+        }
+    }
+
     juce::String err;
     if (auto* mel = TabLogicPluginSlots::openOrInsertMelodyne (edit, *t, true, &err))
     {
         if (onMixChanged) onMixChanged();
         if (onStatusMessage)
-            onStatusMessage ("Opened " + mel->getName() + " (Slot 1 Pitch Editor) on " + t->getName());
+            onStatusMessage ("Opened " + mel->getName() + " (Slot 1 VST3) on " + t->getName());
     }
     else if (onStatusMessage)
     {
@@ -2092,7 +2117,20 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
         m.addSubMenu ("Flex Time & Rhythm (Signalsmith)", flx);
         m.addItem (730, "Edit Timing in Flex Time (Audio Editor)");
         m.addItem (74, "Edit Pitch in Flex Pitch (Blobs & Key Snap)");
-        m.addItem (75, "Edit Pitch in Melodyne (Docked in Editor)");
+
+        // Pro Tools-style Melodyne (ARA) submenu: full native VST3 window with instant clip sync!
+        juce::PopupMenu melSub;
+        const bool araOn = ProsodyMelodyne::isClipUsingMelodyneAra (*wcCur);
+        melSub.addItem (75,  araOn ? "Open Melodyne Window (ARA Active)" : "Edit in Melodyne (ARA Window)");
+        if (araOn)
+        {
+            melSub.addItem (751, "Extract MIDI from Melodyne (ARA)");
+            melSub.addItem (752, "Commit Melodyne to Audio (Render in Place)");
+            melSub.addItem (753, "Remove Melodyne from Clip");
+        }
+        melSub.addSeparator();
+        melSub.addItem (754, "Open Melodyne as Track Insert (Slot 1 VST3)");
+        m.addSubMenu (araOn ? "Melodyne  [ARA]" : "Melodyne", melSub);
 
         // Audio-to-MIDI & 4-Stem Splitter (Logic 11.2 / Studio One 7!)
         juce::PopupMenu aiAudio;
@@ -2316,9 +2354,61 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 if (safeThis->onOpenAudioPitchEditor) safeThis->onOpenAudioPitchEditor (trackIdx, 1);
                 break;
             case 75:
-                safeThis->setSelectedTrackIndex (trackIdx);
-                if (safeThis->onOpenAudioPitchEditor) safeThis->onOpenAudioPitchEditor (trackIdx, 2);
-                else                                  safeThis->openMelodyneOnSelectedTrack();
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    ProsodyMelodyne::openMelodyneOnClip (safeThis->edit, *wc, &msg, true);
+                    if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                }
+                else
+                    safeThis->openMelodyneOnSelectedTrack();
+                break;
+            case 751:
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    ProsodyMelodyne::extractMidiFromMelodyneClip (*wc, &msg);
+                    if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                }
+                break;
+            case 752:
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    if (ProsodyMelodyne::commitMelodyneClipToAudio (safeThis->edit, *wc, &msg))
+                        safeThis->waveformPeaksCache.clear();
+                    if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                }
+                break;
+            case 753:
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    ProsodyMelodyne::removeMelodyneFromClip (*wc, &msg);
+                    if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                    if (safeThis->onMixChanged) safeThis->onMixChanged();
+                    safeThis->repaint();
+                }
+                break;
+            case 754:
+                if (auto* tr = dynamic_cast<te::AudioTrack*> (safeThis->selectedClip->getTrack()))
+                {
+                    juce::String err;
+                    if (auto* mel = TabLogicPluginSlots::openOrInsertMelodyne (safeThis->edit, *tr, true, &err))
+                    {
+                        if (safeThis->onMixChanged) safeThis->onMixChanged();
+                        if (safeThis->onStatusMessage)
+                            safeThis->onStatusMessage ("Opened " + mel->getName() + " (Slot 1 VST3) on " + tr->getName());
+                    }
+                    else if (safeThis->onStatusMessage && err.isNotEmpty())
+                        safeThis->onStatusMessage (err);
+                }
                 break;
             case 76:
             case 77:
@@ -3440,6 +3530,18 @@ void TimelineView::paint (juce::Graphics& g)
                         g.setFont (TabLogicTheme::lcdFont (7.8f));
                         g.drawText (fTxt, fb.toNearestInt(), juce::Justification::centred);
                     }
+                }
+
+                // Pro Tools–style "ARA" badge on Melodyne-enabled audio clips!
+                if (ProsodyMelodyne::isClipUsingMelodyneAra (*wc) && body.getWidth() > 48.0f)
+                {
+                    const float araX = TabLogicFlexWarp::isFlexEnabled (*wc) ? (r.getRight() - 102.0f) : (r.getRight() - 44.0f);
+                    juce::Rectangle<float> ab (araX, r.getBottom() - 15.0f, 40.0f, 13.0f);
+                    g.setColour (juce::Colour (0xffb86228).withAlpha (0.92f));
+                    g.fillRoundedRectangle (ab, 3.0f);
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.setFont (TabLogicTheme::lcdFont (7.8f));
+                    g.drawText ("ARA", ab.toNearestInt(), juce::Justification::centred);
                 }
 
                 // Pro Tools–style Clip Gain badge when non-zero!

@@ -26,6 +26,7 @@
 #include "ProsodyModulatorPlugin.h"
 #include "LiveKeysEngine.h"
 #include "StageTracksAndEqEngine.h"
+#include "MelodyneAraIntegration.h"
 #include "MainComponent.h"
 
 #include <cmath>
@@ -1193,6 +1194,11 @@ namespace TabLogicSelfTest
        #if JUCE_MAC
         juce::Process::setDockIconVisible (false);
        #endif
+        juce::SystemStats::setApplicationCrashHandler ([] (void*)
+        {
+            std::cerr << "\n=== CRASH BACKTRACE ===\n" << juce::SystemStats::getStackBacktrace() << std::endl;
+            std::_Exit (139);
+        });
 
         std::cout << "TabLogicDAW Automated Verification Suite" << std::endl;
         std::cout << "========================================" << std::endl;
@@ -1815,6 +1821,64 @@ namespace TabLogicSelfTest
                                      "detent=" + juce::String (detentOk ? 1 : 0)
                                      + ", eq8=" + juce::String (eqOk ? 1 : 0)
                                      + ", sections=" + juce::String (static_cast<int> (detected.size())));
+                        }
+
+                        // 4Q. Pro Tools-Style Melodyne ARA2 Integration (Real Melodyne.vst3 Binding & Clean Removal)
+                        {
+                            // Load existing known_plugins.xml into eng2 so Melodyne is visible
+                            const auto kpFile = ProsodyMelodyne::getKnownPluginsFile();
+                            if (kpFile.existsAsFile())
+                                if (auto xml = juce::XmlDocument::parse (kpFile))
+                                    eng2.getPluginManager().knownPluginList.recreateFromXml (*xml);
+
+                            juce::PluginDescription melAraDesc;
+                            const bool araIndexed = ProsodyMelodyne::ensureMelodyneAraIndexed (eng2, melAraDesc);
+
+                            auto melEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("mel_ara.tracktionedit"));
+                            auto* mTr = TrackSendsState::getMusicalTracks (*melEdit).getFirst();
+                            auto mClip = te::insertWaveClip (*mTr, "Lead Vox ARA", fpWav,
+                                { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} },
+                                te::DeleteExistingClips::no);
+
+                            bool araBound = false;
+                            int araRegions = 0;
+                            int winW = 0, winH = 0;
+                            bool araRemoved = false;
+                            juce::String melMsg;
+                            if (mClip != nullptr && araIndexed)
+                            {
+                                araBound = ProsodyMelodyne::openMelodyneOnClip (*melEdit, *mClip, &melMsg, true)
+                                           && ProsodyMelodyne::isClipUsingMelodyneAra (*mClip);
+                               #if TRACKTION_ENABLE_ARA
+                                if (auto proxy = mClip->getARAProxy(); proxy != nullptr && proxy->isValid())
+                                {
+                                    araRegions = proxy->getNumPlaybackRegions();
+                                    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                                        mm->runDispatchLoopUntil (150);
+                                    if (auto* p = proxy->getPlugin())
+                                        if (auto* w = p->windowState->pluginWindow.get())
+                                        {
+                                            winW = w->getWidth();
+                                            winH = w->getHeight();
+                                        }
+                                }
+                               #endif
+                                araRemoved = ProsodyMelodyne::removeMelodyneFromClip (*mClip, nullptr)
+                                             && ! ProsodyMelodyne::isClipUsingMelodyneAra (*mClip);
+                                if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                                    mm->runDispatchLoopUntil (60);
+                            }
+                            mClip = nullptr;
+                            melEdit.reset();
+
+                            r.check (araIndexed && araBound && araRegions >= 1 && araRemoved && winW >= 700 && winH >= 400,
+                                     "Pro Tools-Style Melodyne ARA2 (Auto-Index, Instant Clip Sync, Native Window & Clean Removal)",
+                                     "indexed=" + juce::String (araIndexed ? 1 : 0)
+                                     + ", bound=" + juce::String (araBound ? 1 : 0)
+                                     + ", regions=" + juce::String (araRegions)
+                                     + ", win=" + juce::String (winW) + "x" + juce::String (winH)
+                                     + ", removed=" + juce::String (araRemoved ? 1 : 0)
+                                     + " [" + melAraDesc.pluginFormatName + " " + melAraDesc.version + "]");
                         }
                     }
                 }

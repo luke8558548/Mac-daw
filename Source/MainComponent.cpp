@@ -9,6 +9,7 @@
 #include "TrackFreezeEngine.h"
 #include "TrackVersions.h"
 #include "ProsodyModulatorPlugin.h"
+#include "MelodyneAraIntegration.h"
 
 #include <array>
 #include <cmath>
@@ -455,13 +456,17 @@ void MainComponent::buildWorkspaceViews()
     timelineView->onOpenAudioPitchEditor = [this] (int idx, int audioMode)
     {
         selectTrack (idx);
+        if (audioMode == 2)
+        {
+            if (timelineView != nullptr) timelineView->openMelodyneOnSelectedTrack();
+            return;
+        }
         setBottomPane (BottomPane::AudioEditor);
         if (audioEditorView != nullptr)
         {
             audioEditorView->setSongKey (currentMusicalKey);
             const auto mode = (audioMode == 0) ? AudioEditorView::EditorMode::FlexTime
-                            : (audioMode == 1) ? AudioEditorView::EditorMode::FlexPitch
-                                               : AudioEditorView::EditorMode::MelodyneDock;
+                                               : AudioEditorView::EditorMode::FlexPitch;
             audioEditorView->setEditorMode (mode);
         }
     };
@@ -1969,7 +1974,7 @@ void MainComponent::openCommandPalette()
         { "Toggle Flex Rhythm & Warp View",         "Audio",     [this] { if (timelineView) timelineView->toggleFlexView(); } },
         { "Open Flex Time Editor (Warp & Quantize)","Audio",     [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::FlexTime); } },
         { "Open Flex Pitch Editor (Blobs & Key Snap)","Pitch",   [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::FlexPitch); } },
-        { "Open Docked Melodyne Pitch Editor",      "Pitch",     [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::MelodyneDock); } },
+        { "Open Melodyne Pitch Editor (ARA Window)","Pitch",     [this] { if (timelineView) timelineView->openMelodyneOnSelectedTrack(); } },
         { "Rack: Worship Lead Vocal (Melodyne+UAD)", "Rack",     [this] { menuItemSelected (kTrackRackBase + 0, 2); } },
         { "Rack: Worship Electric (John Mayer+BigSky)","Rack",   [this] { menuItemSelected (kTrackRackBase + 3, 2); } },
         { "Rack: Keyscape Grand Studio",            "Rack",      [this] { menuItemSelected (kTrackRackBase + 7, 2); } },

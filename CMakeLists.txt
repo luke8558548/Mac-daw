@@ -15,6 +15,12 @@ endif()
 option(JUCE_ENABLE_MODULE_SOURCE_GROUPS "Enable Module Source Groups" ON)
 
 add_subdirectory(tracktion_engine/modules/juce ./cmake_build_juce)
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ARA_SDK/ARA_API/ARAInterface.h")
+    juce_set_ara_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/ARA_SDK")
+    set(PROSODY_HAS_ARA_SDK TRUE)
+else()
+    set(PROSODY_HAS_ARA_SDK FALSE)
+endif()
 add_subdirectory(tracktion_engine/modules ./cmake_build_tracktion)
 
 juce_add_gui_app(TabLogicDAW
@@ -82,11 +88,17 @@ target_compile_definitions(TabLogicDAW PRIVATE
     JUCE_STRICT_REFCOUNTEDPOINTER=1
     JUCE_PLUGINHOST_AU=1
     JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_ARA=$<BOOL:${PROSODY_HAS_ARA_SDK}>
+    TRACKTION_ENABLE_ARA=$<BOOL:${PROSODY_HAS_ARA_SDK}>
     JUCE_PLUGINHOST_LADSPA=0
     JUCE_PLUGINHOST_LV2=0
     TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1
     TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
 )
+
+if (PROSODY_HAS_ARA_SDK)
+    target_include_directories(TabLogicDAW PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ARA_SDK")
+endif()
 
 if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
     target_compile_options(TabLogicDAW PRIVATE -fno-aligned-allocation)

@@ -40,22 +40,25 @@ public:
     explicit TabLogicPluginWindow (te::Plugin& plug)
         : DocumentWindow (plug.getName(),
                           juce::Colour (0xff151917),
-                          juce::DocumentWindow::closeButton,
+                          juce::DocumentWindow::closeButton | juce::DocumentWindow::maximiseButton,
                           true),
           plugin (plug)
     {
         setUsingNativeTitleBar (true);
         setAlwaysOnTop (true);
         getConstrainer()->setMinimumOnscreenAmounts (0x10000, 60, 40, 60);
-        setResizeLimits (200, 120, 4000, 4000);
+        setResizeLimits (240, 140, 4000, 4000);
 
         recreateEditor();
 
-        const int targetW = juce::jmax (340, getWidth());
-        const int targetH = juce::jmax (220, getHeight());
+        const bool isMelodyne = plug.getName().containsIgnoreCase ("Melodyne");
+        const int targetW = juce::jmax (isMelodyne ? 1040 : 340, getWidth());
+        const int targetH = juce::jmax (isMelodyne ? 640  : 220, getHeight());
         const auto stored = plugin.windowState->lastWindowBounds;
         if (stored.has_value() && ! stored->isEmpty())
-            setBoundsConstrained ({ stored->getX(), stored->getY(), targetW, targetH });
+            setBoundsConstrained ({ stored->getX(), stored->getY(),
+                                    juce::jmax (targetW, stored->getWidth()),
+                                    juce::jmax (targetH, stored->getHeight()) });
         else
             centreWithSize (targetW, targetH);
 

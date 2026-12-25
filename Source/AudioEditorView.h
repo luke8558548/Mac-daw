@@ -7,6 +7,7 @@
 #include "PluginSlotMenu.h"
 #include "FlexWarpEngine.h"
 #include "FlexPitchEngine.h"
+#include "MelodyneAraIntegration.h"
 #include "AudioStemMidiEngine.h"
 
 #include <algorithm>
@@ -35,7 +36,7 @@ class AudioEditorView : public juce::Component,
                         private juce::Timer
 {
 public:
-    enum class EditorMode { Waveform = 0, FlexTime = 1, FlexPitch = 2, MelodyneDock = 3 };
+    enum class EditorMode { Waveform = 0, FlexTime = 1, FlexPitch = 2 };
 
     explicit AudioEditorView (te::Edit& editToUse)
         : edit (editToUse)
@@ -61,10 +62,17 @@ public:
             b.onClick = [this, m] { setEditorMode (m); };
             addAndMakeVisible (b);
         };
-        setupModeBtn (modeWaveBtn,     EditorMode::Waveform,     "Audio Mode: Move region, trim edges, fade handles, gain & clip tools");
-        setupModeBtn (modeFlexTimeBtn, EditorMode::FlexTime,     "Flex Time (Signalsmith): Pin & drag transients on the beat grid or 1-click Quantize");
-        setupModeBtn (modeFlexPitchBtn,EditorMode::FlexPitch,    "Flex Pitch: Logic-style pitch blobs on piano grid, drag notes & Key Snap");
-        setupModeBtn (modeMelodyneBtn, EditorMode::MelodyneDock, "Melodyne Dock: Auto-inserts Melodyne in Slot 1 right inside this Editor");
+        setupModeBtn (modeWaveBtn,      EditorMode::Waveform,  "Audio Mode: Move region, trim edges, fade handles, gain & clip tools");
+        setupModeBtn (modeFlexTimeBtn,  EditorMode::FlexTime,  "Flex Time (Signalsmith): Pin & drag transients on the beat grid or 1-click Quantize");
+        setupModeBtn (modeFlexPitchBtn, EditorMode::FlexPitch, "Flex Pitch: Logic-style pitch blobs on piano grid, drag notes & Key Snap");
+
+        // Pro Tools–style Melodyne launcher: opens Melodyne in its full-size native VST3 window with ARA2 instant clip sync!
+        melodyneBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff78401e));
+        melodyneBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+        melodyneBtn.setTooltip ("Open Melodyne in full-size native window with Pro Tools-style ARA2 clip sync (Right-click for Commit / Extract MIDI / Remove)");
+        melodyneBtn.onClick      = [this] { openMelodyneForActiveClip(); };
+        melodyneBtn.onRightClick = [this] { openMelodyneOptionsMenu(); };
+        addAndMakeVisible (melodyneBtn);
 
         clipBadgeLabel.setFont (TabLogicTheme::uiFont (11.0f, true));
         clipBadgeLabel.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
@@ -368,21 +376,6 @@ public:
             }
         };
 
-        // --- MELODYNE DOCK CONTROLS ---
-        styleInspBtn (melodynePopOutBtn, "Open Melodyne in a separate floating window (for dual screens)", juce::Colour (0xff8c4820));
-        melodynePopOutBtn.onClick = [this]
-        {
-            detachEmbeddedMelodyne();
-            if (onOpenMelodyne) onOpenMelodyne();
-        };
-
-        styleInspBtn (autoTuneQuickBtn, "Insert or open Antares Auto-Tune Pro on this track", juce::Colour (0xff3c2e63));
-        autoTuneQuickBtn.onClick = [this] { openAutoTuneOnCurrentTrack(); };
-
-        melodyneViewport.setScrollBarsShown (true, true);
-        melodyneViewport.setScrollBarThickness (8);
-        addChildComponent (melodyneViewport);
-
         setSongKey ("G major");
         updateModeVisibility();
         startTimerHz (24);
@@ -391,7 +384,6 @@ public:
     ~AudioEditorView() override
     {
         stopTimer();
-        detachEmbeddedMelodyne();
     }
 
     void setSongKey (const juce::String& keyStr)
@@ -407,12 +399,7 @@ public:
 
     void setEditorMode (EditorMode mode)
     {
-        if (editorMode != mode)
-        {
-            if (editorMode == EditorMode::MelodyneDock && mode != EditorMode::MelodyneDock)
-                detachEmbeddedMelodyne();
-            editorMode = mode;
-        }
+        editorMode = mode;
         if (editorMode == EditorMode::FlexTime)
         {
             if (auto* wc = getActiveWaveClip())
@@ -425,8 +412,6 @@ public:
         }
         else if (editorMode == EditorMode::FlexPitch)
             analyzeFlexPitchIfNeeded (false);
-        else if (editorMode == EditorMode::MelodyneDock)
-            ensureMelodyneDocked();
         updateModeVisibility();
         resized();
         repaint();
@@ -477,8 +462,6 @@ public:
 
     void setTrackIndex (int idx)
     {
-        if (trackIdx != juce::jmax (0, idx))
-            detachEmbeddedMelodyne();
         trackIdx = juce::jmax (0, idx);
         refreshFromTrack();
     }
@@ -513,6 +496,7 @@ public:
 
             if (editorMode == EditorMode::FlexPitch)
                 analyzeFlexPitchIfNeeded (false);
+            ProsodyMelodyne::notifyClipSelectionToMelodyne (wc);
         }
         else
         {
@@ -526,16 +510,23 @@ public:
             pitchAnalyzedClip = nullptr;
             transientClipRef  = nullptr;
         }
-        if (editorMode == EditorMode::MelodyneDock)
-            ensureMelodyneDocked();
+        updateMelodyneButtonStyle();
         repaint();
     }
 
-    void detachEmbeddedMelodyne()
+    void openMelodyneForActiveClip()
     {
-        melodyneViewport.setViewedComponent (nullptr, false);
-        embeddedMelodyneEditor.reset();
-        dockedMelodynePlugin = nullptr;
+        if (auto* wc = getActiveWaveClip())
+        {
+            juce::String msg;
+            ProsodyMelodyne::openMelodyneOnClip (edit, *wc, &msg, true);
+            updateMelodyneButtonStyle();
+            if (onStatusMessage && msg.isNotEmpty()) onStatusMessage (msg);
+            if (onTimelineChanged) onTimelineChanged();
+            repaint();
+            return;
+        }
+        if (onOpenMelodyne) onOpenMelodyne();
     }
 
     static bool normalizeWaveClip (te::WaveAudioClip& wc, float targetDb = -1.0f, juce::String* outMsg = nullptr)
@@ -614,11 +605,11 @@ public:
         inspToggleBtn.setBounds (top.removeFromLeft (26));
         top.removeFromLeft (8);
 
-        // Clean 4-tab Logic Pro Audio Track Editor switcher!
+        // Clean 3-tab Logic Pro Audio Track Editor + Pro Tools-style Melodyne launcher!
         modeWaveBtn.setBounds      (top.removeFromLeft (66)); top.removeFromLeft (2);
         modeFlexTimeBtn.setBounds  (top.removeFromLeft (82)); top.removeFromLeft (2);
-        modeFlexPitchBtn.setBounds (top.removeFromLeft (82)); top.removeFromLeft (2);
-        modeMelodyneBtn.setBounds  (top.removeFromLeft (80)); top.removeFromLeft (12);
+        modeFlexPitchBtn.setBounds (top.removeFromLeft (82)); top.removeFromLeft (10);
+        melodyneBtn.setBounds      (top.removeFromLeft (108)); top.removeFromLeft (12);
 
         // Right utilities (Zoom + Catch + Edit Tools)
         zoomSlider.setBounds   (top.removeFromRight (96));
@@ -699,18 +690,11 @@ public:
                 applyPitchBtn.setBounds (pRow.removeFromLeft (pw)); pRow.removeFromLeft (4);
                 resetPitchBtn.setBounds (pRow);
             }
-            else // MelodyneDock
-            {
-                melodynePopOutBtn.setBounds (in.removeFromTop (26));
-                in.removeFromTop (6);
-                autoTuneQuickBtn.setBounds (in.removeFromTop (26));
-            }
         }
 
         canvasBounds = b;
         rulerBounds  = canvasBounds.withHeight (kRulerH);
         editorBounds = canvasBounds.withTrimmedTop (kRulerH);
-        melodyneViewport.setBounds (canvasBounds.reduced (6));
     }
 
     void paint (juce::Graphics& g) override
@@ -741,50 +725,23 @@ public:
             g.drawHorizontalLine (in.getY(), static_cast<float> (inspectorBounds.getX() + 10), static_cast<float> (inspectorBounds.getRight() - 10));
             in.removeFromTop (6);
 
-            const char* ctxTitle = (editorMode == EditorMode::FlexTime)     ? "FLEX TIME (SIGNALSMITH)"
-                                 : (editorMode == EditorMode::FlexPitch)    ? "FLEX PITCH (BLOBS)"
-                                 : (editorMode == EditorMode::MelodyneDock) ? "MELODYNE (SLOT 1)"
-                                                                            : "QUICK EDIT";
+            const char* ctxTitle = (editorMode == EditorMode::FlexTime)  ? "FLEX TIME (SIGNALSMITH)"
+                                 : (editorMode == EditorMode::FlexPitch) ? "FLEX PITCH (BLOBS)"
+                                                                         : "QUICK EDIT";
             g.setColour (TabLogicTheme::kAmberTape);
             g.setFont (TabLogicTheme::uiFont (9.4f, true));
             g.drawText (ctxTitle, in.removeFromTop (16), juce::Justification::centredLeft);
 
-            // Crisp, readable 2-line workflow tip at the bottom of Inspector!
+            // Crisp, readable 3-line workflow tip at the bottom of Inspector!
             const char* tipText = (editorMode == EditorMode::FlexTime)
                                       ? "Click wave to pin Warp Marker.\nDrag left/right to tighten timing.\nDouble-click marker to remove."
                                 : (editorMode == EditorMode::FlexPitch)
                                       ? "Drag blobs up/down for pitch.\nOption+Drag for fine cents.\nDouble-click blob to center 0c."
-                                : (editorMode == EditorMode::MelodyneDock)
-                                      ? "Melodyne is docked in Slot 1\n(pre-EQ & pre-compressor).\nUse Pop Out for dual screens."
-                                      : "Drag region header to MOVE.\nDrag left/right edges to TRIM.\nPinch or Opt+Scroll to zoom.";
+                                      : "Drag region header to MOVE.\nDrag left/right edges to TRIM.\nClick Melodyne for ARA window.";
             auto tipR = inspectorBounds.reduced (10, 8).removeFromBottom (44);
             g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.68f));
             g.setFont (TabLogicTheme::uiFont (9.0f, false));
             g.drawFittedText (tipText, tipR, juce::Justification::bottomLeft, 3);
-        }
-
-        // Melodyne Dock Canvas
-        if (editorMode == EditorMode::MelodyneDock)
-        {
-            if (embeddedMelodyneEditor == nullptr)
-            {
-                auto cb = canvasBounds.reduced (8).toFloat();
-                TabLogicTheme::fillConsoleCard (g, cb, 8.0f);
-                g.setColour (TabLogicTheme::kAmberTape);
-                g.setFont (TabLogicTheme::uiFont (13.0f, true));
-                g.drawText ("Melodyne In-Place Editor (Slot 1)",
-                            canvasBounds.reduced (24).withHeight (26).withY (canvasBounds.getCentreY() - 26),
-                            juce::Justification::centred);
-                g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.82f));
-                g.setFont (TabLogicTheme::uiFont (11.2f, false));
-                g.drawText (melodyneStatusText.isNotEmpty()
-                                ? melodyneStatusText
-                                : "Select an Audio Track to dock Celemony Melodyne here, or switch to Flex Pitch / Flex Time.",
-                            canvasBounds.reduced (32).withY (canvasBounds.getCentreY() + 2).withHeight (44),
-                            juce::Justification::centred, true);
-                TabLogicTheme::drawConsoleCardFrame (g, cb, 8.0f);
-            }
-            return;
         }
 
         // Real Logic Pro Bar/Beat Ruler + Grid Background
@@ -825,11 +782,6 @@ public:
 
     void mouseMove (const juce::MouseEvent& e) override
     {
-        if (editorMode == EditorMode::MelodyneDock)
-        {
-            setMouseCursor (juce::MouseCursor::NormalCursor);
-            return;
-        }
         auto* wc = getActiveWaveClip();
         if (wc == nullptr || ! editorBounds.contains (e.getPosition()))
         {
@@ -866,9 +818,6 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (editorMode == EditorMode::MelodyneDock)
-            return;
-
         const float leftX = (editorMode == EditorMode::FlexPitch)
                                 ? static_cast<float> (canvasBounds.getX() + kPitchKeyColW)
                                 : static_cast<float> (canvasBounds.getX());
@@ -1159,8 +1108,6 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
-        if (editorMode == EditorMode::MelodyneDock)
-            return;
         const float leftX = (editorMode == EditorMode::FlexPitch)
                                 ? static_cast<float> (canvasBounds.getX() + kPitchKeyColW)
                                 : static_cast<float> (canvasBounds.getX());
@@ -1183,7 +1130,7 @@ public:
 
     void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override
     {
-        if (editorMode == EditorMode::MelodyneDock || scaleFactor <= 0.01f)
+        if (scaleFactor <= 0.01f)
             return;
         const float leftX = (editorMode == EditorMode::FlexPitch)
                                 ? static_cast<float> (canvasBounds.getX() + kPitchKeyColW)
@@ -1241,7 +1188,7 @@ private:
 
     void timerCallback() override
     {
-        if (! isVisible() || editorMode == EditorMode::MelodyneDock)
+        if (! isVisible())
             return;
 
         if (edit.getTransport().isPlaying())
@@ -1257,6 +1204,16 @@ private:
         }
     }
 
+    void updateMelodyneButtonStyle()
+    {
+        const auto* wc = getActiveWaveClip();
+        const bool araOn = (wc != nullptr && ProsodyMelodyne::isClipUsingMelodyneAra (*wc));
+        melodyneBtn.setButtonText (araOn ? "Melodyne ARA" : "Melodyne");
+        melodyneBtn.setColour (juce::TextButton::buttonColourId,
+                               araOn ? juce::Colour (0xffb86228) : juce::Colour (0xff6b391a));
+        melodyneBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+    }
+
     void updateModeVisibility()
     {
         auto styleSeg = [] (juce::TextButton& b, bool active, juce::Colour onCol)
@@ -1268,14 +1225,13 @@ private:
         styleSeg (modeWaveBtn,      editorMode == EditorMode::Waveform,   TabLogicTheme::kMenuActive);
         styleSeg (modeFlexTimeBtn,  editorMode == EditorMode::FlexTime,   juce::Colour (0xff1f6960));
         styleSeg (modeFlexPitchBtn, editorMode == EditorMode::FlexPitch,  juce::Colour (0xff275d73));
-        styleSeg (modeMelodyneBtn,  editorMode == EditorMode::MelodyneDock, juce::Colour (0xff8c4820));
         styleSeg (catchBtn,         catchPlayhead,                        TabLogicTheme::kAmberTape.darker (0.28f));
+        updateMelodyneButtonStyle();
 
         const bool insp = showLocalInspector;
         const bool isWave = (editorMode == EditorMode::Waveform);
         const bool isFT   = (editorMode == EditorMode::FlexTime);
         const bool isFP   = (editorMode == EditorMode::FlexPitch);
-        const bool isMel  = (editorMode == EditorMode::MelodyneDock);
 
         for (auto* c : std::initializer_list<juce::Component*> { &regionPosLabel, &gainLabel, &gainValLabel, &gainSlider,
                                                                  &nudgeLeftBtn, &nudgeRightBtn, &quickFadeBtn })
@@ -1293,13 +1249,9 @@ private:
                                                                  &keySnapBtn, &applyPitchBtn, &resetPitchBtn })
             c->setVisible (insp && isFP);
 
-        melodynePopOutBtn.setVisible (insp && isMel);
-        autoTuneQuickBtn.setVisible  (insp && isMel);
-        melodyneViewport.setVisible  (isMel && embeddedMelodyneEditor != nullptr);
-
-        zoomSlider.setVisible (! isMel);
-        zoomLabel.setVisible  (! isMel);
-        catchBtn.setVisible   (! isMel);
+        zoomSlider.setVisible (true);
+        zoomLabel.setVisible  (true);
+        catchBtn.setVisible   (true);
     }
 
     int findWarpMarkerAt (juce::Point<float> pos) const
@@ -1674,7 +1626,7 @@ private:
         m.addSectionHeader ("PITCH & TIME");
         m.addItem (20, "Open Flex Time (Warp Markers & Quantize)");
         m.addItem (21, "Open Flex Pitch (Logic Pitch Blobs)");
-        m.addItem (22, "Dock Melodyne in Editor (Slot 1)");
+        m.addItem (22, "Edit in Melodyne (ARA Full Window)");
         m.addItem (23, "Load / Open Antares Auto-Tune Pro");
 
         juce::Component::SafePointer<AudioEditorView> safeThis (this);
@@ -1685,7 +1637,7 @@ private:
             if (id == 4)  { safeThis->showTransients = ! safeThis->showTransients; safeThis->repaint(); return; }
             if (id == 20) { safeThis->setEditorMode (EditorMode::FlexTime); return; }
             if (id == 21) { safeThis->setEditorMode (EditorMode::FlexPitch); return; }
-            if (id == 22) { safeThis->setEditorMode (EditorMode::MelodyneDock); return; }
+            if (id == 22) { safeThis->openMelodyneForActiveClip(); return; }
             if (id == 23) { safeThis->openAutoTuneOnCurrentTrack(); return; }
             if (wc == nullptr) return;
 
@@ -1744,48 +1696,64 @@ private:
             onStatusMessage ("Auto-Tune not in plugin scan cache yet - run Plugins -> Scan AU + VST3.");
     }
 
-    void ensureMelodyneDocked()
+    void openMelodyneOptionsMenu()
     {
-        auto tracks = TrackSendsState::getMusicalTracks (edit);
-        if (tracks.isEmpty()) { melodyneStatusText = "No track selected."; return; }
-        auto* t = tracks[juce::jlimit (0, tracks.size() - 1, trackIdx)];
+        auto* wc = getActiveWaveClip();
+        const bool araOn = (wc != nullptr && ProsodyMelodyne::isClipUsingMelodyneAra (*wc));
 
-        juce::String err;
-        auto* mel = TabLogicPluginSlots::openOrInsertMelodyne (edit, *t, false, &err);
-        if (mel == nullptr)
+        juce::PopupMenu m;
+        m.addSectionHeader ("PRO TOOLS-STYLE MELODYNE (ARA)");
+        m.addItem (1, araOn ? "Open Melodyne Window (ARA Active)" : "Edit in Melodyne (ARA Full Window)", wc != nullptr);
+        if (araOn)
         {
-            detachEmbeddedMelodyne();
-            melodyneStatusText = err.isNotEmpty()
-                ? err
-                : "Melodyne not scanned yet — run Plugins -> Scan AU + VST3, or use Flex Pitch right now!";
-            melodyneViewport.setVisible (false);
-            return;
+            m.addItem (2, "Extract MIDI from Melodyne (ARA)");
+            m.addItem (3, "Commit Melodyne to Audio (Render in Place)");
+            m.addItem (4, "Remove Melodyne from Clip");
         }
+        m.addSeparator();
+        m.addSectionHeader ("CLASSIC TRACK INSERT");
+        m.addItem (5, "Open Melodyne as Track Insert (Slot 1 VST3)");
+        m.addItem (6, "Open Antares Auto-Tune Pro");
 
-        if (dockedMelodynePlugin.get() == mel && embeddedMelodyneEditor != nullptr)
+        juce::Component::SafePointer<AudioEditorView> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&melodyneBtn), [safeThis] (int id)
         {
-            melodyneViewport.setVisible (true);
-            return;
-        }
-
-        detachEmbeddedMelodyne();
-        dockedMelodynePlugin = mel;
-
-        if (auto* inst = mel->getAudioPluginInstance())
-        {
-            if (auto* ed = inst->createEditorAndMakeActive())
+            if (safeThis == nullptr || id <= 0) return;
+            auto* c = safeThis->getActiveWaveClip();
+            juce::String msg;
+            if (id == 1)
             {
-                embeddedMelodyneEditor.reset (ed);
-                melodyneViewport.setViewedComponent (embeddedMelodyneEditor.get(), false);
-                melodyneViewport.setVisible (true);
-                melodyneStatusText = "Melodyne docked in Slot 1 on " + t->getName();
-                if (onTimelineChanged) onTimelineChanged();
-                if (onStatusMessage) onStatusMessage ("Docked " + mel->getName() + " inside Audio Editor (Slot 1 on " + t->getName() + ")");
+                safeThis->openMelodyneForActiveClip();
                 return;
             }
-        }
-        melodyneStatusText = "Melodyne loaded in Slot 1 on " + t->getName() + " — click 'Pop Out' to open its window.";
-        melodyneViewport.setVisible (false);
+            if (id == 2 && c != nullptr)
+                ProsodyMelodyne::extractMidiFromMelodyneClip (*c, &msg);
+            else if (id == 3 && c != nullptr)
+            {
+                if (ProsodyMelodyne::commitMelodyneClipToAudio (safeThis->edit, *c, &msg))
+                    safeThis->rebuildWaveformCache();
+            }
+            else if (id == 4 && c != nullptr)
+            {
+                ProsodyMelodyne::removeMelodyneFromClip (*c, &msg);
+                safeThis->rebuildWaveformCache();
+            }
+            else if (id == 5)
+            {
+                if (safeThis->onOpenMelodyne) safeThis->onOpenMelodyne();
+                return;
+            }
+            else if (id == 6)
+            {
+                safeThis->openAutoTuneOnCurrentTrack();
+                return;
+            }
+
+            safeThis->updateMelodyneButtonStyle();
+            if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+            if (safeThis->onTimelineChanged) safeThis->onTimelineChanged();
+            safeThis->repaint();
+        });
     }
 
     void rebuildTransientsIfNeeded (te::WaveAudioClip* wc)
@@ -1917,18 +1885,12 @@ private:
     std::vector<ProsodyFlexPitch::PitchBlob> pitchBlobs;
     std::vector<juce::Rectangle<float>> blobHitRects;
 
-    // Docked Melodyne state
-    te::ExternalPlugin::Ptr dockedMelodynePlugin;
-    std::unique_ptr<juce::AudioProcessorEditor> embeddedMelodyneEditor;
-    juce::Viewport melodyneViewport;
-    juce::String melodyneStatusText;
-
     // Top Bar Controls
     juce::TextButton inspToggleBtn    { "i" };
     juce::TextButton modeWaveBtn      { "Audio" };
     juce::TextButton modeFlexTimeBtn  { "Flex Time" };
     juce::TextButton modeFlexPitchBtn { "Flex Pitch" };
-    juce::TextButton modeMelodyneBtn  { "Melodyne" };
+    TabLogicRightClickButton melodyneBtn { "Melodyne" };
     juce::Label      clipBadgeLabel;
     juce::TextButton toolsMenuBtn     { "Edit Tools" };
     juce::TextButton catchBtn         { "Catch" };
@@ -1960,9 +1922,6 @@ private:
     juce::TextButton keySnapBtn    { "Key: G major" };
     juce::TextButton applyPitchBtn { "Apply" };
     juce::TextButton resetPitchBtn { "Reset" };
-
-    juce::TextButton melodynePopOutBtn { "Pop Out Window" };
-    juce::TextButton autoTuneQuickBtn  { "Auto-Tune Pro" };
 
     // Layout & Hit Rects
     juce::Rectangle<int>   inspectorBounds, canvasBounds, rulerBounds, editorBounds;

@@ -5,8 +5,9 @@ AndroidRemote/.gradle/
 AndroidRemote/app/build/
 AndroidRemote/local.properties
 
-# Cloned dependency (fetched by build.sh and CI)
+# Cloned dependencies (fetched by build.sh and CI)
 tracktion_engine/
+third_party/ARA_SDK/
 
 # macOS & IDE files
 .DS_Store
