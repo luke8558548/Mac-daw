@@ -4946,7 +4946,9 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
             const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - volX) / volW);
             if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
             {
-                vp->setVolumeDb (-60.0f + norm * 66.0f);
+                const float db = static_cast<float> (TabLogicFaderDetent::applyUnityDetent (
+                    -60.0 + static_cast<double> (norm) * 66.0, e.mods.isShiftDown()));
+                vp->setVolumeDb (db);
                 if (getAutoWriteModeForTrack (*tracks[draggedTrackIdx]) > 0 && edit.getTransport().isPlaying() && vp->volParam != nullptr)
                     vp->volParam->getCurve().addPoint (edit.getTransport().getPosition(), vp->volParam->getCurrentValue(), 0.0f, nullptr);
             }

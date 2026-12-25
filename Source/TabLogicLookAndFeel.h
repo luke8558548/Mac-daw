@@ -577,6 +577,34 @@ public:
     }
 };
 
+/**
+ * Tactile Console Volume Fader with a Magnetic 0 dB Unity Detent (just like an SSL / Logic / A&H fader notch!):
+ *  - Gently snaps ("gets stiffer") within +/-0.75 dB of 0.0 dB so landing cleanly on 0.0 dB is effortless.
+ *  - Hold Shift while dragging for smooth detent-free fine 0.1 dB micro-adjustments.
+ */
+namespace TabLogicFaderDetent
+{
+    inline double applyUnityDetent (double rawDb, bool fineShiftHeld = false) noexcept
+    {
+        if (! fineShiftHeld && std::abs (rawDb) <= 0.75)
+            return 0.0;
+        return rawDb;
+    }
+}
+
+struct ProsodyVolumeSlider : public juce::Slider
+{
+    using juce::Slider::Slider;
+
+    double snapValue (double attemptedValue, DragMode dragMode) override
+    {
+        if (dragMode != notDragging)
+            attemptedValue = TabLogicFaderDetent::applyUnityDetent (
+                attemptedValue, juce::ModifierKeys::getCurrentModifiers().isShiftDown());
+        return juce::Slider::snapValue (attemptedValue, dragMode);
+    }
+};
+
 struct TabLogicRightClickButton : public juce::TextButton
 {
     using juce::TextButton::TextButton;

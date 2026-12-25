@@ -12,6 +12,7 @@
 #include "LiveControllerVisualWindow.h"
 #include "LiveBluetoothRemote.h"
 #include "LiveKeysEngine.h"
+#include "StageTracksAndEqEngine.h"
 #include "MixerView.h"
 #include "ArrangementMarkers.h"
 #include "TrackSends.h"
@@ -641,6 +642,7 @@ public:
         ProsodyAudioHardware::initialiseMultiChannelAudio (engine, 18);
         engine.getPluginManager().createBuiltInType<LiveKeysLayerFilterPlugin>();
         engine.getPluginManager().createBuiltInType<LiveKeysNordFxPlugin>();
+        engine.getPluginManager().createBuiltInType<Stage8BandEqPlugin>();
         loadSharedScannedPlugins();
         engine.getDeviceManager().deviceManager.addAudioCallback (&droneEngine);
         engine.getDeviceManager().deviceManager.addMidiInputDeviceCallback ({}, this);
@@ -675,10 +677,11 @@ public:
         tracksToggleBtn.onClick = [this] { showTracksSection = tracksToggleBtn.getToggleState(); resized(); repaint(); };
         addAndMakeVisible (tracksToggleBtn);
 
+        liveMixerBtn.setButtonText ("Mix & EQ");
         liveMixerBtn.setClickingTogglesState (true);
         liveMixerBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         liveMixerBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.22f));
-        liveMixerBtn.setTooltip ("Open Deep Live Mixer (all Backing Stems, Keys Layers & FX Bus)");
+        liveMixerBtn.setTooltip ("Deep Dive: Full Backing Tracks & Keys Mixer + 8-Band Parametric EQ");
         liveMixerBtn.onClick = [this] { toggleDeepLiveMixer (liveMixerBtn.getToggleState()); };
         addAndMakeVisible (liveMixerBtn);
 
@@ -695,7 +698,7 @@ public:
         };
         addAndMakeVisible (performModeBtn);
 
-        // Controller Profile Dropdown (Nektar / Novation Launch Control XL 3 / Prosody Remote BT / Roland JUNO-DS88)
+        // Secondary header tools live cleanly inside "More v" (kept as hidden state holders for shortcuts & hub)
         controllerBox.addItem ("Ctrl: Nektar Keys",        1);
         controllerBox.addItem ("Ctrl: Launch Control XL 3",2);
         controllerBox.addItem ("Ctrl: Prosody Remote BT",  3);
@@ -703,37 +706,83 @@ public:
         controllerBox.setSelectedId (2, juce::dontSendNotification);
         controllerBox.setTooltip ("Switch hardware / Bluetooth tablet controller profile");
         controllerBox.onChange = [this] { applySelectedControllerProfile (true); };
-        addAndMakeVisible (controllerBox);
+        addChildComponent (controllerBox);
 
         hwViewBtn.setClickingTogglesState (true);
         hwViewBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         hwViewBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
         hwViewBtn.setTooltip ("Click to open or close Interactive Hardware Controller Replica (XL 3, JUNO-DS88, Nektar, nanoKONTROL2, KeyLab)");
         hwViewBtn.onClick = [this] { openHardwareControllerWindow(); };
-        addAndMakeVisible (hwViewBtn);
+        addChildComponent (hwViewBtn);
 
-        // True Ableton-style Direct On-Stage MIDI Map Mode toggle (Cmd+M)!
         ctrlInfoBtn.setButtonText ("MIDI Map");
         ctrlInfoBtn.setClickingTogglesState (true);
         ctrlInfoBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff342a5c));
         ctrlInfoBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff6e48d9));
         ctrlInfoBtn.setTooltip ("Toggle Direct On-Stage Ableton MIDI Map Mode (Cmd+M): click ANY control -> move knob/fader!");
-        ctrlInfoBtn.onClick = [this] { setInlineMidiMapMode (ctrlInfoBtn.getToggleState()); };
-        addAndMakeVisible (ctrlInfoBtn);
+        ctrlInfoBtn.onClick = [this]
+        {
+            setInlineMidiMapMode (ctrlInfoBtn.getToggleState());
+            updateStageMoreButtonState();
+        };
+        addChildComponent (ctrlInfoBtn);
 
         clickBtn.setClickingTogglesState (true);
         clickBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         clickBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kForestAccent);
+        clickBtn.setTooltip ("Toggle Click Track ON/OFF (Right-click for Multi-Output FOH / IEM 3-4 Router)");
         clickBtn.onClick = [this] { if (edit) edit->clickTrackEnabled = clickBtn.getToggleState(); };
+        clickBtn.onRightClick = [this] { openMultiOutputRouterMenu(); };
         addAndMakeVisible (clickBtn);
+
+        stageMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        stageMoreBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+        stageMoreBtn.setTooltip ("Controllers, Hardware Rig View, MIDI Map (Cmd+M), Tap Tempo, Transpose, Output Routing, Audio Setup & MIDI Panic");
+        stageMoreBtn.onClick = [this]
+        {
+            if (StageMidiMapper::instance().isMidiMapMode())
+                ctrlInfoBtn.setToggleState (false, juce::sendNotificationSync);
+            else
+                openStageMoreMenu();
+        };
+        addAndMakeVisible (stageMoreBtn);
 
         clickIemBtn.setClickingTogglesState (false);
         clickIemBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         clickIemBtn.setTooltip ("Multi-Output Stage Router: Click/Guide -> IEM 3-4, Backing Stems -> Out 5-6, Keys + Drone -> FOH 1-2");
         clickIemBtn.onClick = [this] { openMultiOutputRouterMenu(); };
-        addAndMakeVisible (clickIemBtn);
+        addChildComponent (clickIemBtn);
 
-        // Loop Section now lives inside the collapsible Backing Tracks Drawer (not cluttering top header!)
+        // Backing Tracks Drawer Controls (simple on the surface, deep-dive capable!)
+        loadTracksBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff23523d));
+        loadTracksBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+        loadTracksBtn.setTooltip ("Load multi-track backing files (WAV / AIFF / MP3 / M4A) and auto-detect song sections");
+        loadTracksBtn.onClick = [this] { loadBackingTrackFiles(); };
+        addChildComponent (loadTracksBtn);
+
+        autoSectionsBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        autoSectionsBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff5cd4f2));
+        autoSectionsBtn.setTooltip ("Analyze loaded backing track stems and auto-recognize Intro / Verse / Chorus / Bridge / Outro sections");
+        autoSectionsBtn.onClick = [this] { autoDetectBackingSections(); };
+        addChildComponent (autoSectionsBtn);
+
+        fadeTracksBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        fadeTracksBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        fadeTracksBtn.setTooltip ("Smoothly Fade Out / Fade In all backing tracks without affecting Live Keys or Drone (Right-click to choose fade length)");
+        fadeTracksBtn.onClick = [this] { triggerBackingTracksFadeToggle(); };
+        fadeTracksBtn.onRightClick = [this] { openTracksFadeOptionsMenu(); };
+        addChildComponent (fadeTracksBtn);
+
+        tracksMixEqBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        tracksMixEqBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+        tracksMixEqBtn.setTooltip ("Open Deep-Dive Mixer & 8-Band Parametric EQ for tracks and stage output");
+        tracksMixEqBtn.onClick = [this]
+        {
+            liveMixerBtn.setToggleState (true, juce::sendNotificationSync);
+        };
+        addChildComponent (tracksMixEqBtn);
+
+        // Loop Section lives inside the collapsible Backing Tracks Drawer
         loopSectionBtn.setClickingTogglesState (true);
         loopSectionBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         loopSectionBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.2f));
@@ -741,19 +790,22 @@ public:
         addChildComponent (loopSectionBtn);
 
         tapTempoBtn.onClick = [this] { handleTapTempo(); };
-        addAndMakeVisible (tapTempoBtn);
+        addChildComponent (tapTempoBtn);
 
         trDownBtn.onClick = [this] { setGlobalTranspose (globalTransposeSt - 1); };
         trUpBtn.onClick   = [this] { setGlobalTranspose (globalTransposeSt + 1); };
-        addAndMakeVisible (trDownBtn);
-        addAndMakeVisible (trUpBtn);
+        addChildComponent (trDownBtn);
+        addChildComponent (trUpBtn);
 
         panicBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kRecordRed.darker (0.35f));
         panicBtn.onClick = [this] { sendAllNotesOff(); };
-        addAndMakeVisible (panicBtn);
+        addChildComponent (panicBtn);
 
         audioSetupBtn.onClick = [this] { openAudioMidiSettings(); };
-        addAndMakeVisible (audioSetupBtn);
+        addChildComponent (audioSetupBtn);
+
+        stageEqView = std::make_unique<Stage8BandEqView>();
+        addChildComponent (*stageEqView);
 
         // MainStage Setlist Songs + Per-Song Patches/Presets
         newSongBtn.onClick        = [this] { createNewBlankSong(); };
@@ -1104,6 +1156,8 @@ public:
         engine.getDeviceManager().deviceManager.removeMidiInputDeviceCallback ({}, this);
         engine.getDeviceManager().deviceManager.removeAudioCallback (&droneEngine);
         for (auto& L : keysLayers) L.meter.setMeasurer (nullptr);
+        if (stageEqView != nullptr) stageEqView->setEqPlugin (nullptr);
+        stageEqView.reset();
         liveMixerView.reset();
         stemStrips.clear();
         edit.reset();
@@ -1210,45 +1264,28 @@ public:
         auto area = getLocalBounds();
         auto hdr = area.removeFromTop (64).reduced (10, 10);
 
-        hubBtn.setBounds (hdr.removeFromLeft (38));
-        hdr.removeFromLeft (4);
-        playBtn.setBounds (hdr.removeFromLeft (56));
-        hdr.removeFromLeft (4);
-        stopBtn.setBounds (hdr.removeFromLeft (46));
+        // Clean, spacious Stage Top Menu Bar: 9 clearly readable controls + wide centered OLED LCD!
+        hubBtn.setBounds (hdr.removeFromLeft (48));
+        hdr.removeFromLeft (6);
+        playBtn.setBounds (hdr.removeFromLeft (62));
         hdr.removeFromLeft (5);
-        prevSongBtn.setBounds (hdr.removeFromLeft (26));
-        hdr.removeFromLeft (2);
-        nextSongBtn.setBounds (hdr.removeFromLeft (26));
-        hdr.removeFromLeft (6);
-        tracksToggleBtn.setBounds (hdr.removeFromLeft (52));
-        hdr.removeFromLeft (4);
-        liveMixerBtn.setBounds (hdr.removeFromLeft (46));
-        hdr.removeFromLeft (4);
-        performModeBtn.setBounds (hdr.removeFromLeft (56));
-        hdr.removeFromLeft (6);
+        stopBtn.setBounds (hdr.removeFromLeft (56));
+        hdr.removeFromLeft (8);
+        prevSongBtn.setBounds (hdr.removeFromLeft (28));
+        hdr.removeFromLeft (3);
+        nextSongBtn.setBounds (hdr.removeFromLeft (28));
+        hdr.removeFromLeft (12);
 
-        // Controller Profile Switcher + Visual Hardware Replica Window + Ableton MIDI Map toggle
-        controllerBox.setBounds (hdr.removeFromLeft (138));
-        hdr.removeFromLeft (4);
-        hwViewBtn.setBounds (hdr.removeFromLeft (60));
-        hdr.removeFromLeft (4);
-        ctrlInfoBtn.setBounds (hdr.removeFromLeft (60));
-        hdr.removeFromLeft (6);
-
-        audioSetupBtn.setBounds (hdr.removeFromRight (56));
-        hdr.removeFromRight (4);
-        panicBtn.setBounds (hdr.removeFromRight (46));
-        hdr.removeFromRight (4);
-        trUpBtn.setBounds (hdr.removeFromRight (24));
-        hdr.removeFromRight (2);
-        trDownBtn.setBounds (hdr.removeFromRight (24));
-        hdr.removeFromRight (4);
-        tapTempoBtn.setBounds (hdr.removeFromRight (34));
-        hdr.removeFromRight (4);
-        clickIemBtn.setBounds (hdr.removeFromRight (54));
-        hdr.removeFromRight (3);
-        clickBtn.setBounds (hdr.removeFromRight (44));
-        hdr.removeFromRight (8);
+        stageMoreBtn.setBounds (hdr.removeFromRight (76));
+        hdr.removeFromRight (6);
+        performModeBtn.setBounds (hdr.removeFromRight (76));
+        hdr.removeFromRight (6);
+        clickBtn.setBounds (hdr.removeFromRight (60));
+        hdr.removeFromRight (6);
+        liveMixerBtn.setBounds (hdr.removeFromRight (84));
+        hdr.removeFromRight (6);
+        tracksToggleBtn.setBounds (hdr.removeFromRight (68));
+        hdr.removeFromRight (12);
 
         stageLcdBounds = hdr;
 
@@ -1337,6 +1374,12 @@ public:
         {
             setStageDeckVisible (false);
             if (liveMixerView != nullptr) liveMixerView->setVisible (false);
+            if (stageEqView != nullptr)   stageEqView->setVisible (false);
+            loadTracksBtn.setVisible (false);
+            autoSectionsBtn.setVisible (false);
+            fadeTracksBtn.setVisible (false);
+            tracksMixEqBtn.setVisible (false);
+            loopSectionBtn.setVisible (false);
             performAreaBounds = ws;
             auto pa = performAreaBounds.reduced (16, 14);
             pa.removeFromTop (108); // Giant OLED banner painted in paintPerformStageView
@@ -1386,34 +1429,63 @@ public:
             return;
         }
 
-        // Deep Live Mixer Drawer Mode (dives into full backing stems + keys layers + buses + stereo out!)
+        // Deep-Dive Mix & 8-Band EQ Drawer Mode (full Backing Stems, Keys Layers, Buses & 8-Band Parametric EQ!)
         setStageDeckVisible (! showDeepMixer);
         if (showDeepMixer)
         {
             deepMixerBounds = ws;
+            loadTracksBtn.setVisible (false);
+            autoSectionsBtn.setVisible (false);
+            fadeTracksBtn.setVisible (false);
+            tracksMixEqBtn.setVisible (false);
+            loopSectionBtn.setVisible (false);
+
+            auto dm = deepMixerBounds.reduced (6);
+            if (stageEqView != nullptr)
+            {
+                const int eqH = juce::jlimit (170, 232, dm.getHeight() * 32 / 100);
+                stageEqView->setVisible (true);
+                stageEqView->setBounds (dm.removeFromTop (eqH));
+                dm.removeFromTop (6);
+            }
             if (liveMixerView != nullptr)
             {
                 liveMixerView->setVisible (true);
-                liveMixerView->setBounds (deepMixerBounds.reduced (6));
+                liveMixerView->setBounds (dm);
             }
             return;
         }
-        else if (liveMixerView != nullptr)
+        else
         {
-            liveMixerView->setVisible (false);
+            if (liveMixerView != nullptr) liveMixerView->setVisible (false);
+            if (stageEqView != nullptr)   stageEqView->setVisible (false);
         }
 
-        // Optional Backing Tracks & Section Pads Drawer (collapsed by default — opens cleanly when clicked!)
-        loopSectionBtn.setVisible (showTracksSection && ! showDeepMixer);
+        // Optional Backing Tracks & Section Pads Drawer (simple on the surface, full load/auto-section/fade/EQ ready!)
+        const bool showTrackHdr = showTracksSection && ! showDeepMixer;
+        loadTracksBtn.setVisible (showTrackHdr);
+        autoSectionsBtn.setVisible (showTrackHdr);
+        fadeTracksBtn.setVisible (showTrackHdr);
+        tracksMixEqBtn.setVisible (showTrackHdr);
+        loopSectionBtn.setVisible (showTrackHdr);
         if (showTracksSection)
         {
-            tracksPanelBounds = ws.removeFromTop (132);
+            tracksPanelBounds = ws.removeFromTop (148);
             ws.removeFromTop (8);
             auto tp = tracksPanelBounds.reduced (10, 7);
-            auto hdrBar = tp.removeFromTop (18);
-            loopSectionBtn.setBounds (hdrBar.removeFromRight (84));
-            tp.removeFromTop (3);
-            sectionPadsBounds = tp.removeFromTop (42);
+            auto hdrBar = tp.removeFromTop (22);
+            tracksMixEqBtn.setBounds  (hdrBar.removeFromRight (74));
+            hdrBar.removeFromRight (5);
+            loopSectionBtn.setBounds  (hdrBar.removeFromRight (74));
+            hdrBar.removeFromRight (5);
+            fadeTracksBtn.setBounds   (hdrBar.removeFromRight (104));
+            hdrBar.removeFromRight (5);
+            autoSectionsBtn.setBounds (hdrBar.removeFromRight (96));
+            hdrBar.removeFromRight (5);
+            loadTracksBtn.setBounds   (hdrBar.removeFromRight (98));
+
+            tp.removeFromTop (4);
+            sectionPadsBounds = tp.removeFromTop (44);
             tp.removeFromTop (5);
             stemsBounds = tp;
             for (auto* s : stemStrips) s->setVisible (true);
@@ -1781,7 +1853,7 @@ private:
         int exprMode = 0; // 0=Off, 1=Vol(CC11), 2=Filter(CC74), 3=Layer+Drone
         double lastModMs = 0.0;
         juce::TextButton enableBtn, soloBtn, pluginBtn, octBtn, exprBtn;
-        juce::Slider volSlider;
+        ProsodyVolumeSlider volSlider;
         LevelMeterBar meter { false };
     };
 
@@ -1791,7 +1863,7 @@ private:
         juce::String name;
         juce::Colour accent;
         juce::TextButton muteBtn { "M" };
-        juce::Slider fader;
+        ProsodyVolumeSlider fader;
         LevelMeterBar meter { false };
 
         StemStrip (te::AudioTrack& t, int idx)
@@ -3771,7 +3843,12 @@ private:
         keysBusTrack = nullptr;
         queuedSectionIdx = -1;
         activeSectionIdx = 0;
+        trackFadeActive = false;
+        tracksFadedOut = false;
+        trackFadeSavedDb.clear();
+        updateFadeTracksButtonLabel();
 
+        if (stageEqView != nullptr) stageEqView->setEqPlugin (nullptr);
         liveMixerView.reset();
         if (edit != nullptr) edit->getTransport().stop (false, false);
         edit.reset();
@@ -3824,12 +3901,346 @@ private:
         }
 
         ensureLiveKeysBusAndStack();
+        ensureStageMaster8BandEq();
         routeAllMidiToKeysRack();
         edit->clickTrackEnabled = clickBtn.getToggleState();
         edit->getTransport().ensureContextAllocated();
         edit->getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
         layoutStemStrips();
         repaint();
+    }
+
+    void ensureStageMaster8BandEq()
+    {
+        if (edit == nullptr) return;
+        auto& masterPlugs = edit->getMasterPluginList();
+        auto* eq = masterPlugs.findFirstPluginOfType<Stage8BandEqPlugin>();
+        if (eq == nullptr)
+        {
+            if (auto created = edit->getPluginCache().createNewPlugin (Stage8BandEqPlugin::xmlTypeName, {}))
+            {
+                masterPlugs.insertPlugin (*created, 0, nullptr);
+                eq = dynamic_cast<Stage8BandEqPlugin*> (created.get());
+            }
+        }
+        if (stageEqView != nullptr)
+            stageEqView->setEqPlugin (eq);
+    }
+
+    void updateStageMoreButtonState()
+    {
+        const bool mapOn = StageMidiMapper::instance().isMidiMapMode();
+        if (mapOn)
+        {
+            stageMoreBtn.setButtonText ("Exit Map");
+            stageMoreBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff6e48d9));
+            stageMoreBtn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+        }
+        else
+        {
+            const juce::String trTag = (globalTransposeSt != 0)
+                                           ? ("More (" + juce::String (globalTransposeSt > 0 ? "+" : "") + juce::String (globalTransposeSt) + ")")
+                                           : "More v";
+            stageMoreBtn.setButtonText (trTag);
+            stageMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            stageMoreBtn.setColour (juce::TextButton::textColourOffId, globalTransposeSt != 0 ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText);
+        }
+    }
+
+    void openStageMoreMenu()
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("CONTROLLERS & MIDI");
+
+        juce::PopupMenu ctrlSub;
+        const int curCtrl = controllerBox.getSelectedId();
+        ctrlSub.addItem (101, "Nektar MIDI Keyboard",    true, curCtrl == 1);
+        ctrlSub.addItem (102, "Novation Launch Control XL 3", true, curCtrl == 2);
+        ctrlSub.addItem (103, "Prosody Remote (Bluetooth Tablet)", true, curCtrl == 3);
+        ctrlSub.addItem (104, "Roland JUNO-DS88",        true, curCtrl == 4);
+        m.addSubMenu ("Controller Profile", ctrlSub);
+
+        const bool hwOpen = (hwControllerWindow != nullptr && hwControllerWindow->isVisible());
+        m.addItem (201, "Hardware Rig View (Visual Replica)", true, hwOpen);
+        m.addItem (202, "Ableton MIDI Map Mode   (Cmd+M)", true, StageMidiMapper::instance().isMidiMapMode());
+
+        m.addSeparator();
+        m.addSectionHeader ("TEMPO, TRANSPOSE & ROUTING");
+        m.addItem (301, "Tap Tempo   (T)");
+        m.addItem (302, "Transpose Up  (+1 semitone)   [Now: " + juce::String (globalTransposeSt > 0 ? "+" : "") + juce::String (globalTransposeSt) + " st]");
+        m.addItem (303, "Transpose Down  (-1 semitone)");
+        if (globalTransposeSt != 0)
+            m.addItem (304, "Reset Transpose to 0");
+        m.addItem (305, "Multi-Output Stage Router (FOH / IEM 3-4 / Stems 5-6)...");
+
+        m.addSeparator();
+        m.addSectionHeader ("AUDIO & LIVE SAFETY");
+        m.addItem (401, "Audio / MIDI Hardware Setup...");
+        m.addItem (402, "MIDI Panic (All Notes Off + Stop Drone)");
+
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&stageMoreBtn), [safeThis] (int r)
+        {
+            if (safeThis == nullptr || r == 0) return;
+            if (r >= 101 && r <= 104)
+            {
+                safeThis->controllerBox.setSelectedId (r - 100, juce::sendNotificationSync);
+            }
+            else if (r == 201)
+            {
+                safeThis->openHardwareControllerWindow();
+            }
+            else if (r == 202)
+            {
+                safeThis->ctrlInfoBtn.setToggleState (! safeThis->ctrlInfoBtn.getToggleState(), juce::sendNotificationSync);
+            }
+            else if (r == 301)
+            {
+                safeThis->handleTapTempo();
+            }
+            else if (r == 302)
+            {
+                safeThis->setGlobalTranspose (safeThis->globalTransposeSt + 1);
+                safeThis->updateStageMoreButtonState();
+            }
+            else if (r == 303)
+            {
+                safeThis->setGlobalTranspose (safeThis->globalTransposeSt - 1);
+                safeThis->updateStageMoreButtonState();
+            }
+            else if (r == 304)
+            {
+                safeThis->setGlobalTranspose (0);
+                safeThis->updateStageMoreButtonState();
+            }
+            else if (r == 305)
+            {
+                safeThis->openMultiOutputRouterMenu();
+            }
+            else if (r == 401)
+            {
+                safeThis->openAudioMidiSettings();
+            }
+            else if (r == 402)
+            {
+                safeThis->sendAllNotesOff();
+            }
+        });
+    }
+
+    void updateFadeTracksButtonLabel()
+    {
+        const juce::String secStr = juce::String (trackFadeDurationSec, trackFadeDurationSec == std::floor (trackFadeDurationSec) ? 0 : 1) + "s";
+        if (trackFadeActive)
+        {
+            fadeTracksBtn.setButtonText (trackFadeToSilence ? "Fading Out..." : "Fading In...");
+            fadeTracksBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.28f));
+            fadeTracksBtn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+        }
+        else if (tracksFadedOut)
+        {
+            fadeTracksBtn.setButtonText ("Fade In (" + secStr + ")");
+            fadeTracksBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+            fadeTracksBtn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+        }
+        else
+        {
+            fadeTracksBtn.setButtonText ("Fade Out (" + secStr + ")");
+            fadeTracksBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            fadeTracksBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
+        }
+    }
+
+    void triggerBackingTracksFadeToggle()
+    {
+        if (stemStrips.isEmpty()) return;
+        const bool goOut = ! tracksFadedOut;
+        startBackingTracksFade (goOut);
+    }
+
+    void startBackingTracksFade (bool fadeOut)
+    {
+        if (stemStrips.isEmpty()) return;
+        if (fadeOut && ! trackFadeActive && ! tracksFadedOut)
+        {
+            trackFadeSavedDb.clear();
+            for (auto* s : stemStrips)
+                trackFadeSavedDb.push_back (static_cast<float> (s->fader.getValue()));
+        }
+        else if (static_cast<int> (trackFadeSavedDb.size()) != stemStrips.size())
+        {
+            trackFadeSavedDb.assign (static_cast<size_t> (stemStrips.size()), 0.0f);
+        }
+
+        trackFadeStartDb.clear();
+        for (auto* s : stemStrips)
+            trackFadeStartDb.push_back (static_cast<float> (s->fader.getValue()));
+
+        trackFadeToSilence = fadeOut;
+        trackFadeActive = true;
+        trackFadeStartMs = juce::Time::getMillisecondCounterHiRes();
+        updateFadeTracksButtonLabel();
+    }
+
+    void openTracksFadeOptionsMenu()
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("BACKING TRACK FADE TIME");
+        static const double kTimes[5] = { 1.0, 2.0, 3.0, 5.0, 8.0 };
+        for (int i = 0; i < 5; ++i)
+            m.addItem (10 + i, juce::String (kTimes[i], 0) + " seconds", true, std::abs (trackFadeDurationSec - kTimes[i]) < 0.05);
+        m.addSeparator();
+        m.addItem (21, "Fade Out Backing Tracks Now");
+        m.addItem (22, "Fade In Backing Tracks Now");
+        m.addItem (23, "Reset All Backing Stems to 0.0 dB");
+
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fadeTracksBtn), [safeThis] (int r)
+        {
+            if (safeThis == nullptr || r == 0) return;
+            if (r >= 10 && r < 15)
+            {
+                static const double kT[5] = { 1.0, 2.0, 3.0, 5.0, 8.0 };
+                safeThis->trackFadeDurationSec = kT[r - 10];
+                safeThis->updateFadeTracksButtonLabel();
+            }
+            else if (r == 21) safeThis->startBackingTracksFade (true);
+            else if (r == 22) safeThis->startBackingTracksFade (false);
+            else if (r == 23)
+            {
+                safeThis->trackFadeActive = false;
+                safeThis->tracksFadedOut = false;
+                for (auto* s : safeThis->stemStrips)
+                    s->fader.setValue (0.0, juce::sendNotificationSync);
+                safeThis->updateFadeTracksButtonLabel();
+            }
+        });
+    }
+
+    void rebuildBackingStemStrips()
+    {
+        if (edit == nullptr) return;
+        stemStrips.clear();
+        auto songTracks = TrackSendsState::getMusicalTracks (*edit);
+        for (int i = 0; i < songTracks.size(); ++i)
+        {
+            if (songTracks[i]->state.getProperty ("isLiveKeysLayer", false)
+                || songTracks[i]->state.getProperty ("isLiveKeysBus", false))
+                continue;
+            auto* strip = new StemStrip (*songTracks[i], i);
+            stemStrips.add (strip);
+            addAndMakeVisible (strip);
+            strip->setVisible (showTracksSection && ! showDeepMixer && ! showPerformMode);
+        }
+        if (liveMixerView != nullptr)
+            liveMixerView->rebuildStrips();
+        layoutStemStrips();
+        repaint();
+    }
+
+    void loadBackingTrackFiles()
+    {
+        if (edit == nullptr) return;
+        tracksChooser = std::make_unique<juce::FileChooser> (
+            "Load Backing Track Files (Select One Stereo Track or Multiple Stems)",
+            juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+            "*.wav;*.aif;*.aiff;*.mp3;*.m4a;*.flac");
+
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        tracksChooser->launchAsync (juce::FileBrowserComponent::openMode
+                                        | juce::FileBrowserComponent::canSelectFiles
+                                        | juce::FileBrowserComponent::canSelectMultipleItems,
+                                    [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr || safeThis->edit == nullptr) return;
+            const auto files = fc.getResults();
+            if (files.isEmpty()) return;
+
+            auto& ed = *safeThis->edit;
+            ed.getTransport().stop (false, false);
+
+            // Remove old placeholder/demo musical tracks (keep Live Keys layers & Live Keys FX Bus untouched!)
+            std::vector<te::AudioTrack*> toDelete;
+            for (auto* tr : TrackSendsState::getMusicalTracks (ed))
+            {
+                if (! tr->state.getProperty ("isLiveKeysLayer", false)
+                    && ! tr->state.getProperty ("isLiveKeysBus", false))
+                    toDelete.push_back (tr);
+            }
+            for (auto* tr : toDelete)
+                ed.deleteTrack (tr);
+
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+
+            for (const auto& f : files)
+            {
+                if (! f.existsAsFile()) continue;
+                auto reader = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (f));
+                const double lenSec = (reader != nullptr && reader->sampleRate > 0.0)
+                                          ? (static_cast<double> (reader->lengthInSamples) / reader->sampleRate)
+                                          : 180.0;
+
+                te::TrackInsertPoint tip (nullptr, nullptr);
+                if (auto tr = ed.insertNewAudioTrack (tip, nullptr))
+                {
+                    tr->setName (f.getFileNameWithoutExtension());
+                    te::insertWaveClip (*tr, f.getFileNameWithoutExtension(), f,
+                                        { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (lenSec) }, {} },
+                                        te::DeleteExistingClips::no);
+                }
+            }
+
+            // Automatically recognize song sections from the loaded audio files!
+            const auto detected = StageSectionDetector::detectSectionsFromFiles (files, safeThis->getCurrentBpm());
+            if (! detected.empty())
+            {
+                ArrangementMarkers::saveToEdit (ed, detected);
+                safeThis->markers = detected;
+                safeThis->activeSectionIdx = 0;
+                safeThis->queuedSectionIdx = -1;
+            }
+
+            safeThis->trackFadeActive = false;
+            safeThis->tracksFadedOut = false;
+            safeThis->trackFadeSavedDb.clear();
+            safeThis->updateFadeTracksButtonLabel();
+
+            if (! safeThis->showTracksSection)
+                safeThis->tracksToggleBtn.setToggleState (true, juce::sendNotificationSync);
+
+            safeThis->applyClickOutputRouting();
+            safeThis->rebuildBackingStemStrips();
+            ed.getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
+        });
+    }
+
+    void autoDetectBackingSections()
+    {
+        if (edit == nullptr) return;
+        juce::Array<juce::File> files;
+        for (auto* tr : TrackSendsState::getMusicalTracks (*edit))
+        {
+            if (tr->state.getProperty ("isLiveKeysLayer", false) || tr->state.getProperty ("isLiveKeysBus", false))
+                continue;
+            for (auto* c : tr->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    const auto f = wc->getCurrentSourceFile();
+                    if (f.existsAsFile()) files.addIfNotAlreadyThere (f);
+                }
+        }
+        if (files.isEmpty()) return;
+
+        const auto detected = StageSectionDetector::detectSectionsFromFiles (files, getCurrentBpm());
+        if (! detected.empty())
+        {
+            ArrangementMarkers::saveToEdit (*edit, detected);
+            markers = detected;
+            activeSectionIdx = 0;
+            queuedSectionIdx = -1;
+            repaint();
+        }
     }
 
     void ensureLiveKeysBusAndStack()
@@ -4426,8 +4837,8 @@ private:
         TabLogicTheme::fillConsoleCard (g, b, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (9.4f, true));
-        g.drawText ("LIVE SECTION PADS & BACKING TRACK STEMS",
-                    tracksPanelBounds.getX() + 10, tracksPanelBounds.getY() + 5, 340, 14, juce::Justification::centredLeft);
+        g.drawText ("BACKING TRACKS & SECTIONS",
+                    tracksPanelBounds.getX() + 10, tracksPanelBounds.getY() + 9, 220, 16, juce::Justification::centredLeft);
 
         sectionPadRects.clear();
         if (! markers.empty() && ! sectionPadsBounds.isEmpty())
@@ -4743,6 +5154,35 @@ private:
             }
         }
 
+        // 1.75. Smooth S-curve Backing Track Fade Out / Fade In (Live Keys & Drone stay untouched!)
+        if (trackFadeActive && ! stemStrips.isEmpty())
+        {
+            const double elapsedSec = (juce::Time::getMillisecondCounterHiRes() - trackFadeStartMs) * 0.001;
+            const double dur = juce::jmax (0.15, trackFadeDurationSec);
+            const double t = juce::jlimit (0.0, 1.0, elapsedSec / dur);
+            // Cosine S-curve for buttery musical fades
+            const double ease = 0.5 - 0.5 * std::cos (t * juce::MathConstants<double>::pi);
+
+            for (int i = 0; i < stemStrips.size(); ++i)
+            {
+                const float fromDb = (i < static_cast<int> (trackFadeStartDb.size())) ? trackFadeStartDb[static_cast<size_t> (i)] : 0.0f;
+                const float toDb   = trackFadeToSilence ? -60.0f
+                                                        : ((i < static_cast<int> (trackFadeSavedDb.size())) ? trackFadeSavedDb[static_cast<size_t> (i)] : 0.0f);
+                const float curDb  = fromDb + static_cast<float> (ease) * (toDb - fromDb);
+                stemStrips[i]->fader.setValue (static_cast<double> (curDb), juce::dontSendNotification);
+                if (stemStrips[i]->track != nullptr)
+                    if (auto* vp = stemStrips[i]->track->getVolumePlugin())
+                        vp->setVolumeDb (curDb);
+            }
+
+            if (t >= 1.0)
+            {
+                trackFadeActive = false;
+                tracksFadedOut = trackFadeToSilence;
+                updateFadeTracksButtonLabel();
+            }
+        }
+
         // 2. Quantized Bar-1 Section Jump & Active Section Tracking
         if (edit != nullptr)
         {
@@ -4791,8 +5231,13 @@ private:
     juce::TextButton ctrlInfoBtn     { "MIDI Map" };
     std::unique_ptr<juce::DocumentWindow> hwControllerWindow;
     juce::Component::SafePointer<LiveHardwareControllerMapView> hwControllerView;
-    juce::TextButton clickBtn        { "CLICK" };
+    TabLogicRightClickButton clickBtn { "Click" };
+    juce::TextButton stageMoreBtn    { "More v" };
     juce::TextButton clickIemBtn     { "FOH 1-2" };
+    juce::TextButton loadTracksBtn   { "+ Load Tracks" };
+    juce::TextButton autoSectionsBtn { "Auto-Sections" };
+    TabLogicRightClickButton fadeTracksBtn { "Fade Out (3s)" };
+    juce::TextButton tracksMixEqBtn  { "Mix & EQ" };
     juce::TextButton loopSectionBtn  { "Loop Sec" };
     juce::TextButton tapTempoBtn     { "TAP" };
     juce::TextButton trDownBtn       { "-st" };
@@ -4805,8 +5250,17 @@ private:
     bool showPerformMode = false;
     bool clickToIem34 = false;
     int  stemsOutPair = 0; // 0=FOH 1-2, 1=Out 3-4, 2=Out 5-6
+    bool trackFadeActive = false;
+    bool trackFadeToSilence = true;
+    bool tracksFadedOut = false;
+    double trackFadeDurationSec = 3.0;
+    double trackFadeStartMs = 0.0;
+    std::vector<float> trackFadeSavedDb;
+    std::vector<float> trackFadeStartDb;
+    std::unique_ptr<juce::FileChooser> tracksChooser;
     std::unique_ptr<juce::XmlElement> pendingRestoredPluginsXml;
     juce::Rectangle<int> deepMixerBounds, performAreaBounds;
+    std::unique_ptr<Stage8BandEqView> stageEqView;
     std::unique_ptr<MixerView> liveMixerView;
     std::unique_ptr<juce::DocumentWindow> midiMapWindow;
     std::unique_ptr<InlineMidiMapOverlay> midiMapOverlay;

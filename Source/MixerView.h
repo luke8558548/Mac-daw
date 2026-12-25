@@ -77,7 +77,7 @@ private:
 
         TabLogicPanWheel panWheel;
         TabLogicBusKnobBank busKnobBank;
-        juce::Slider fader;
+        ProsodyVolumeSlider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;
         juce::TextButton muteBtn { "M" };
@@ -125,7 +125,7 @@ private:
         juce::TextButton addAuxBtn { "+ Aux Bus" };
         TabLogicRightClickButton masterAssistBtn { "Master Assist" };
         std::array<TabLogicPluginSlots::SlotButton, 2> masterFxSlots;
-        juce::Slider fader;
+        ProsodyVolumeSlider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;
         std::function<void ()> onAuxAdded;

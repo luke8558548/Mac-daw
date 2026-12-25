@@ -96,7 +96,7 @@ private:
     juce::Label trackStripTitle;
     TabLogicPanWheel trackPanWheel;
     TabLogicBusKnobBank busKnobBank;
-    juce::Slider trackFader;
+    ProsodyVolumeSlider trackFader;
     LevelMeterBar trackMeter { true };
     juce::Label trackDbLabel;
     juce::TextButton muteBtn { "M" };
@@ -111,7 +111,7 @@ private:
     juce::TextButton rightStripBackBtn { "St Out" };
     std::array<TabLogicPluginSlots::SlotButton, 3> masterFxSlots;
     TabLogicPanWheel auxPanWheel;
-    juce::Slider masterFader;
+    ProsodyVolumeSlider masterFader;
     LevelMeterBar masterMeter { true };
     juce::Label masterDbLabel;
     juce::TextButton auxMuteBtn { "M" };

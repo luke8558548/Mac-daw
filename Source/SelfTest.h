@@ -25,6 +25,7 @@
 #include "LiveStageRigSerializer.h"
 #include "ProsodyModulatorPlugin.h"
 #include "LiveKeysEngine.h"
+#include "StageTracksAndEqEngine.h"
 #include "MainComponent.h"
 
 #include <cmath>
@@ -1752,6 +1753,68 @@ namespace TabLogicSelfTest
                                      "Multi-Track Marquee Lasso Selection/Delete & Take Folder Flatten/Bounce Down",
                                      "sel=" + juce::String (selCnt) + ", del=" + juce::String (multiDelOk ? 1 : 0)
                                      + ", bounce=" + juce::String (bounceOk ? 1 : 0));
+                        }
+
+                        // 4P. Magnetic 0 dB Unity Detent + Stage 8-Band Parametric EQ + Auto Song Section Recognition
+                        {
+                            const bool detentOk = (TabLogicFaderDetent::applyUnityDetent (0.45, false) == 0.0
+                                                   && TabLogicFaderDetent::applyUnityDetent (-0.55, false) == 0.0
+                                                   && std::abs (TabLogicFaderDetent::applyUnityDetent (0.45, true) - 0.45) < 0.001
+                                                   && std::abs (TabLogicFaderDetent::applyUnityDetent (2.0, false) - 2.0) < 0.001);
+
+                            eng2.getPluginManager().createBuiltInType<Stage8BandEqPlugin>();
+                            auto eqEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("stage_eq.tracktionedit"));
+                            bool eqOk = false;
+                            if (auto created = eqEdit->getPluginCache().createNewPlugin (Stage8BandEqPlugin::xmlTypeName, {}))
+                            {
+                                if (auto* eq = dynamic_cast<Stage8BandEqPlugin*> (created.get()))
+                                {
+                                    eqEdit->getMasterPluginList().insertPlugin (*created, 0, nullptr);
+                                    auto b3 = eq->getBand (3);
+                                    b3.freqHz = 1000.0f; b3.gainDb = 6.0f; b3.q = 1.2f; b3.enabled = true;
+                                    eq->setBand (3, b3);
+                                    auto b0 = eq->getBand (0);
+                                    b0.freqHz = 90.0f; b0.enabled = true;
+                                    eq->setBand (0, b0);
+                                    const double peakDb = eq->getMagnitudeDbAt (1000.0);
+                                    const double subDb  = eq->getMagnitudeDbAt (25.0);
+                                    eqOk = (Stage8BandEqPlugin::kNumBands == 8 && peakDb > 5.0 && subDb < -8.0);
+                                }
+                            }
+
+                            // Generate a 16-bar (32s @ 120 BPM) dynamic backing WAV (Intro quiet -> Verse mid -> Chorus loud -> Outro quiet)
+                            auto songWav = tmpDir.getChildFile ("backing_full_mix.wav");
+                            {
+                                const double eqSr = 22050.0;
+                                const int totalSamples = static_cast<int> (eqSr * 32.0);
+                                juce::AudioBuffer<float> buf (1, totalSamples);
+                                for (int i = 0; i < totalSamples; ++i)
+                                {
+                                    const double sec = static_cast<double> (i) / eqSr;
+                                    float amp = 0.12f; // Intro (0..8s)
+                                    if (sec >= 8.0 && sec < 16.0)       amp = 0.42f; // Verse
+                                    else if (sec >= 16.0 && sec < 24.0) amp = 0.90f; // Chorus
+                                    else if (sec >= 24.0)               amp = 0.15f; // Outro
+                                    buf.setSample (0, i, amp * std::sin (2.0f * juce::MathConstants<float>::pi * 220.0f * static_cast<float> (sec)));
+                                }
+                                juce::WavAudioFormat fmt;
+                                std::unique_ptr<juce::OutputStream> os (songWav.createOutputStream());
+                                if (os != nullptr)
+                                {
+                                    auto w = fmt.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (eqSr).withNumChannels (1).withBitsPerSample (16));
+                                    if (w != nullptr) w->writeFromAudioSampleBuffer (buf, 0, totalSamples);
+                                }
+                            }
+                            juce::Array<juce::File> songFiles;
+                            songFiles.add (songWav);
+                            const auto detected = StageSectionDetector::detectSectionsFromFiles (songFiles, 120.0);
+                            const bool secOk = (detected.size() >= 3 && detected.front().name == "Intro");
+
+                            r.check (detentOk && eqOk && secOk,
+                                     "Magnetic 0 dB Unity Detent, Stage 8-Band Parametric EQ & Auto Song Section Recognition",
+                                     "detent=" + juce::String (detentOk ? 1 : 0)
+                                     + ", eq8=" + juce::String (eqOk ? 1 : 0)
+                                     + ", sections=" + juce::String (static_cast<int> (detected.size())));
                         }
                     }
                 }
