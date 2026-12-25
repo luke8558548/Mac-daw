@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "ArrangementMarkers.h"
 #include "AudioHardwareProfiles.h"
+#include "ProsodyPluginRacks.h"
 #include "SessionSync.h"
 #include "SampleProject.h"
 #include "EqWindow.h"
@@ -74,6 +75,7 @@ namespace
         kTrackSavePreset,
         kTrackLoadPreset,
         kTrackClearPlugins,
+        kTrackRackBase = 360,
         // View
         kViewToggleInspector = 400,
         kViewToggleEditor,
@@ -228,7 +230,7 @@ MainComponent::MainComponent()
 
     // Flagship Vector Control Bar toggles (segmented Logic Pro tray!)
     inspToggleBtn.onClick  = [this] { toggleInspector(); };
-    editToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::PianoRoll); };
+    editToggleBtn.onClick  = [this] { toggleSmartEditor(); };
     smartToggleBtn.onClick = [this] { toggleBottomPane (BottomPane::SmartControls); };
     mixToggleBtn.onClick   = [this] { toggleBottomPane (BottomPane::Mixer); };
     playToggleBtn.onClick  = [this] { toggleBottomPane (BottomPane::Play); };
@@ -450,6 +452,17 @@ void MainComponent::buildWorkspaceViews()
         const bool isAud = (idx >= 0 && idx < trs.size() && TabLogicPluginSlots::isAudioTrack (*trs[idx]));
         setBottomPane (isAud ? BottomPane::AudioEditor : BottomPane::PianoRoll);
     };
+    timelineView->onOpenAudioPitchEditor = [this] (int idx, int audioMode)
+    {
+        selectTrack (idx);
+        setBottomPane (BottomPane::AudioEditor);
+        if (audioEditorView != nullptr)
+        {
+            audioEditorView->setSongKey (currentMusicalKey);
+            audioEditorView->setEditorMode (audioMode == 1 ? AudioEditorView::EditorMode::FlexPitch
+                                                           : AudioEditorView::EditorMode::MelodyneDock);
+        }
+    };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
     timelineView->onImportAudioAtPosition = [this] (int ti, double startSec)
     {
@@ -523,8 +536,24 @@ void MainComponent::buildWorkspaceViews()
         syncStatusLabel.setText (msg, juce::dontSendNotification);
     };
 
+    audioEditorView->setSongKey (currentMusicalKey);
     audioEditorView->onReverseClip     = [this] (te::Clip& c) { timelineView->reverseClip (c); inspectorView->refreshFromEdit(); };
-    audioEditorView->onOpenMelodyne    = [this] { timelineView->openMelodyneOnSelectedTrack(); };
+    audioEditorView->onOpenMelodyne    = [this]
+    {
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (! trs.isEmpty())
+        {
+            auto* t = trs[juce::jlimit (0, trs.size() - 1, selectedTrackIdx)];
+            juce::String err;
+            if (auto* mel = TabLogicPluginSlots::openOrInsertMelodyne (*edit, *t, true, &err))
+            {
+                inspectorView->refreshFromEdit();
+                syncStatusLabel.setText ("Popped out " + mel->getName() + " on " + t->getName(), juce::dontSendNotification);
+            }
+            else if (err.isNotEmpty())
+                syncStatusLabel.setText (err, juce::dontSendNotification);
+        }
+    };
     audioEditorView->onTimelineChanged = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
     audioEditorView->onStatusMessage   = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
@@ -1080,6 +1109,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackPackTakes,     "Pack Overlapping Clips into Take Folder");
         m.addSeparator();
         m.addSectionHeader ("CHANNEL STRIP & PLUGINS");
+        ProsodyPluginRacks::addRacksSubMenu (m, kTrackRackBase, true);
         m.addItem (kTrackOpenEq,        "Open Channel EQ...");
         m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
         m.addItem (kTrackSavePreset,    "Save Channel Strip Preset As...");
@@ -1144,7 +1174,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     {
         m.addSectionHeader ("WINDOWS & PANES");
         m.addItem (kViewToggleInspector,     "Show Inspector   I",                 true, showInspector);
-        m.addItem (kViewToggleEditor,        "Show Editor   E",                    true, activeBottomPane == BottomPane::PianoRoll);
+        m.addItem (kViewToggleEditor,        "Show Editor   E",                    true, activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor);
         m.addItem (kViewToggleSmartControls, "Show Smart Controls   B",            true, activeBottomPane == BottomPane::SmartControls);
         m.addItem (kViewToggleMixer,         "Show Mixer Console   X",             true, activeBottomPane == BottomPane::Mixer);
         m.addItem (kViewOpenMixerWindow,     "Open Separate Mixer Window (Dual Screen)   Cmd+2");
@@ -1236,6 +1266,17 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         const size_t idx = static_cast<size_t> (id - kFileRecentBase);
         if (idx < cachedRecentSessions.size())
             openSessionPackage (cachedRecentSessions[idx]);
+        return;
+    }
+
+    if (id >= kTrackRackBase && id < kTrackRackBase + 32)
+    {
+        juce::String msg;
+        ProsodyPluginRacks::applyRack (*edit, curTrack, id - kTrackRackBase, &msg);
+        if (inspectorView) inspectorView->refreshFromEdit();
+        if (activeBottomPane == BottomPane::Mixer && mixerView) mixerView->rebuildStrips();
+        if (timelineView) timelineView->repaint();
+        if (msg.isNotEmpty()) syncStatusLabel.setText (msg, juce::dontSendNotification);
         return;
     }
 
@@ -1422,7 +1463,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTrackClearPlugins:  pluginHostView->clearTrackExternalPlugins(); break;
 
         case kViewToggleInspector:     toggleInspector(); break;
-        case kViewToggleEditor:        toggleBottomPane (BottomPane::PianoRoll); break;
+        case kViewToggleEditor:        toggleSmartEditor(); break;
         case kViewToggleSmartControls: toggleBottomPane (BottomPane::SmartControls); break;
         case kViewToggleMixer:         toggleBottomPane (BottomPane::Mixer); break;
         case kViewOpenMixerWindow:     openDetachedMixerWindow(); break;
@@ -1924,6 +1965,12 @@ void MainComponent::openCommandPalette()
         { "Apply MIDI Chord Strum",                 "Editor",    [this] { if (pianoRollView) pianoRollView->applyStrumSelection (true, 0.045); } },
         { "Humanize MIDI Velocities",               "Editor",    [this] { if (pianoRollView) pianoRollView->applyHumanizeVelocity(); } },
         { "Toggle Flex Rhythm & Warp View",         "Audio",     [this] { if (timelineView) timelineView->toggleFlexView(); } },
+        { "Open Flex Pitch Editor (Blobs & Key Snap)","Pitch",   [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::FlexPitch); } },
+        { "Open Docked Melodyne Pitch Editor",      "Pitch",     [this] { setBottomPane (BottomPane::AudioEditor); if (audioEditorView) audioEditorView->setEditorMode (AudioEditorView::EditorMode::MelodyneDock); } },
+        { "Rack: Worship Lead Vocal (Melodyne+UAD)", "Rack",     [this] { menuItemSelected (kTrackRackBase + 0, 2); } },
+        { "Rack: Worship Electric (John Mayer+BigSky)","Rack",   [this] { menuItemSelected (kTrackRackBase + 3, 2); } },
+        { "Rack: Keyscape Grand Studio",            "Rack",      [this] { menuItemSelected (kTrackRackBase + 7, 2); } },
+        { "Rack: Mastering SSL Glue + Ozone 12",    "Rack",      [this] { menuItemSelected (kTrackRackBase + 12, 2); } },
         { "Send Song to Prosody Stage (Live App)",  "Stage",     [this] { menuItemSelected (kFileSendToLive, 0); } },
         { "Save & Sync (.lukedaw Package)",         "File",      [this] { onSaveAndSync(); } },
         { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
@@ -2260,7 +2307,12 @@ void MainComponent::selectTrack (int trackIdx)
     routeMidiInputsToSelectedTrack();
     syncMusicalTypingWindow();
 
-    if (activeBottomPane != BottomPane::None)
+    if (activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor)
+    {
+        const bool isAud = TabLogicPluginSlots::isAudioTrack (*tracks[selectedTrackIdx]);
+        setBottomPane (isAud ? BottomPane::AudioEditor : BottomPane::PianoRoll);
+    }
+    else if (activeBottomPane != BottomPane::None)
         setBottomPane (activeBottomPane);
 }
 
@@ -2345,7 +2397,7 @@ void MainComponent::setBottomPane (BottomPane pane)
     switch (pane)
     {
         case BottomPane::PianoRoll:     dockTitleLabel.setText ("MIDI EDITOR  //  " + trackName, juce::dontSendNotification); break;
-        case BottomPane::AudioEditor:   dockTitleLabel.setText ("AUDIO WAVEFORM EDITOR  //  " + trackName, juce::dontSendNotification); break;
+        case BottomPane::AudioEditor:   dockTitleLabel.setText ("AUDIO EDITOR (WAVEFORM / FLEX PITCH / MELODYNE)  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::SmartControls: dockTitleLabel.setText ("SMART CONTROLS  //  " + trackName + "  (Press B to toggle)", juce::dontSendNotification); break;
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
         case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;
@@ -2364,6 +2416,19 @@ void MainComponent::setBottomPane (BottomPane pane)
 void MainComponent::toggleBottomPane (BottomPane pane)
 {
     setBottomPane (activeBottomPane == pane ? BottomPane::None : pane);
+}
+
+void MainComponent::toggleSmartEditor()
+{
+    if (activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor)
+    {
+        setBottomPane (BottomPane::None);
+        return;
+    }
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    const bool isAud = (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size()
+                        && TabLogicPluginSlots::isAudioTrack (*tracks[selectedTrackIdx]));
+    setBottomPane (isAud ? BottomPane::AudioEditor : BottomPane::PianoRoll);
 }
 
 void MainComponent::toggleCycle()
@@ -2541,7 +2606,7 @@ bool MainComponent::captureRecentMidiNotes()
 void MainComponent::updateToolbarStates()
 {
     inspToggleBtn.setToggleState  (showInspector, juce::dontSendNotification);
-    editToggleBtn.setToggleState  (activeBottomPane == BottomPane::PianoRoll, juce::dontSendNotification);
+    editToggleBtn.setToggleState  (activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor, juce::dontSendNotification);
     smartToggleBtn.setToggleState (activeBottomPane == BottomPane::SmartControls, juce::dontSendNotification);
     mixToggleBtn.setToggleState   (activeBottomPane == BottomPane::Mixer, juce::dontSendNotification);
     playToggleBtn.setToggleState  (activeBottomPane == BottomPane::Play, juce::dontSendNotification);
@@ -2906,6 +2971,10 @@ void MainComponent::showKeySignatureMenu()
         {
             if (safeThis == nullptr || id < 1 || id > 12) return;
             safeThis->currentMusicalKey = kKeys[id - 1];
+            if (safeThis->audioEditorView != nullptr)
+                safeThis->audioEditorView->setSongKey (safeThis->currentMusicalKey);
+            if (safeThis->aiAssistantView != nullptr)
+                safeThis->aiAssistantView->setSongKey (safeThis->currentMusicalKey);
             safeThis->repaint (safeThis->lcdBounds);
         });
 }
@@ -3168,7 +3237,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'k' && key.getModifiers().isShiftDown()) { toggleCountIn(); return true; }
     if (c == 'k') { toggleClick(); return true; }
     if (c == 'i') { toggleInspector(); return true; }
-    if (c == 'e' || c == 'p') { toggleBottomPane (BottomPane::PianoRoll); return true; }
+    if (c == 'e') { toggleSmartEditor(); return true; }
+    if (c == 'p') { toggleBottomPane (BottomPane::PianoRoll); return true; }
     if (c == 'x') { toggleBottomPane (BottomPane::Mixer); return true; }
     if (c == 'l') { return timelineView->toggleSelectedClipLoop(); }
     if (c == 't')

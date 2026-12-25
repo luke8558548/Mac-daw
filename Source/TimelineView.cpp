@@ -199,6 +199,11 @@ void TimelineView::toggleFlexView()
 
 void TimelineView::openMelodyneOnSelectedTrack()
 {
+    if (onOpenAudioPitchEditor)
+    {
+        onOpenAudioPitchEditor (selectedTrackIdx, 2); // Dock Melodyne cleanly inside the Audio Editor!
+        return;
+    }
     auto tracks = TrackSendsState::getMusicalTracks (edit);
     if (tracks.isEmpty()) return;
     auto* t = tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
@@ -1933,7 +1938,8 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                          true, std::abs (curPitch - static_cast<float> (kPitchChoices[pi])) < 0.2f);
         flx.addSubMenu ("Transpose Audio Pitch", pit);
         m.addSubMenu ("Flex Time & Rhythm (Signalsmith)", flx);
-        m.addItem (75, "Edit Pitch in Melodyne (Slot 1)");
+        m.addItem (74, "Edit Pitch in Flex Pitch (Blobs & Key Snap)");
+        m.addItem (75, "Edit Pitch in Melodyne (Docked in Editor)");
 
         // Audio-to-MIDI & 4-Stem Splitter (Logic 11.2 / Studio One 7!)
         juce::PopupMenu aiAudio;
@@ -2138,9 +2144,14 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
             case 72:
                 if (wc != nullptr) { wc->unpackTakes (true); if (safeThis->onMixChanged) safeThis->onMixChanged(); safeThis->repaint(); }
                 break;
+            case 74:
+                safeThis->setSelectedTrackIndex (trackIdx);
+                if (safeThis->onOpenAudioPitchEditor) safeThis->onOpenAudioPitchEditor (trackIdx, 1);
+                break;
             case 75:
                 safeThis->setSelectedTrackIndex (trackIdx);
-                safeThis->openMelodyneOnSelectedTrack();
+                if (safeThis->onOpenAudioPitchEditor) safeThis->onOpenAudioPitchEditor (trackIdx, 2);
+                else                                  safeThis->openMelodyneOnSelectedTrack();
                 break;
             case 76:
             case 77:

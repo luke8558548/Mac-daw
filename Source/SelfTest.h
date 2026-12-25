@@ -19,6 +19,7 @@
 #include "TrackVersions.h"
 #include "AudioStemMidiEngine.h"
 #include "AudioEditorView.h"
+#include "ProsodyPluginRacks.h"
 #include "MasteringSuiteView.h"
 #include "LiveMidiFeedback.h"
 #include "LiveStageRigSerializer.h"
@@ -1648,6 +1649,55 @@ namespace TabLogicSelfTest
                                  "midi=" + juce::String (midiCreateOk ? 1 : 0)
                                  + ", layer=" + juce::String (layerOk ? 1 : 0)
                                  + ", takeFolder=" + juce::String (tfOk ? 1 : 0));
+                    }
+
+                    // 4M. Logic-Style Flex Pitch Blobs (YIN < 3c Accuracy + Non-Destructive Render/Reset) & My Studio Racks
+                    {
+                        const double sr = 44100.0;
+                        const int Ns = 44100; // 1.0s: 0.45s A4 (440 Hz) + 0.10s gap + 0.45s C5 slightly sharp (+22 cents)
+                        juce::AudioBuffer<float> vox (1, Ns);
+                        vox.clear();
+                        const double f1 = 440.0; // MIDI 69.00
+                        const double f2 = 523.25113 * std::pow (2.0, 22.0 / 1200.0); // MIDI 72.22
+                        for (int i = 0; i < 19845; ++i)
+                            vox.setSample (0, i, 0.45f * static_cast<float> (std::sin (2.0 * juce::MathConstants<double>::pi * f1 * static_cast<double> (i) / sr)));
+                        for (int i = 24255; i < Ns; ++i)
+                            vox.setSample (0, i, 0.45f * static_cast<float> (std::sin (2.0 * juce::MathConstants<double>::pi * f2 * static_cast<double> (i) / sr)));
+
+                        auto blobs = ProsodyFlexPitch::analyzeBuffer (vox, sr);
+                        const bool blobsOk = (blobs.size() == 2
+                                              && std::abs (blobs[0].detectedMidi - 69.0f) < 0.04f
+                                              && std::abs (blobs[1].detectedMidi - 72.22f) < 0.05f);
+
+                        // Write WAV, render Flex Pitch correction, and confirm Reset restores original!
+                        auto fpWav = tmpDir.getChildFile ("flexpitch_test.wav");
+                        {
+                            juce::WavAudioFormat fmt;
+                            std::unique_ptr<juce::OutputStream> os (fpWav.createOutputStream());
+                            if (os != nullptr)
+                            {
+                                auto w = fmt.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (16));
+                                if (w != nullptr) w->writeFromAudioSampleBuffer (vox, 0, Ns);
+                            }
+                        }
+                        auto fpEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("fp.tracktionedit"));
+                        auto* fpTr = TrackSendsState::getMusicalTracks (*fpEdit).getFirst();
+                        auto fpClip = te::insertWaveClip (*fpTr, "VoxPitch", fpWav,
+                            { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                        juce::String fpMsg;
+                        const bool renderOk = (fpClip != nullptr
+                                               && ProsodyFlexPitch::applyPitchCorrectionToClip (*fpClip, blobs, 100.0f, &fpMsg)
+                                               && fpClip->getOriginalFile() != fpWav
+                                               && ProsodyFlexPitch::resetPitchCorrectionOnClip (*fpClip, nullptr)
+                                               && fpClip->getOriginalFile() == fpWav);
+                        const bool racksOk = (ProsodyPluginRacks::getRacks().size() >= 14);
+
+                        r.check (blobsOk && renderOk && racksOk,
+                                 "Flex Pitch (YIN Pitch Blobs + Non-Destructive Render/Reset) & My Studio Racks",
+                                 "blobs=" + juce::String (static_cast<int> (blobs.size()))
+                                 + (blobs.size() >= 2 ? (" (" + juce::String (blobs[0].detectedMidi, 2) + ", " + juce::String (blobs[1].detectedMidi, 2) + ")") : "")
+                                 + ", render=" + juce::String (renderOk ? 1 : 0)
+                                 + ", racks=" + juce::String (static_cast<int> (ProsodyPluginRacks::getRacks().size())));
                     }
                 }
                 edit2.reset();

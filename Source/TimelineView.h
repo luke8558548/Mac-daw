@@ -93,6 +93,7 @@ public:
     std::function<void (int trackIdx)> onTrackSelected;
     std::function<void (te::Clip*)>    onClipSelected;
     std::function<void (int trackIdx)> onOpenClipInEditor;
+    std::function<void (int trackIdx, int audioMode)> onOpenAudioPitchEditor; // 1=FlexPitch, 2=MelodyneDock
     std::function<void ()>             onAddTrack;
     std::function<void ()>             onMixChanged;
     std::function<void (int trackIdx, double startSec)> onImportAudioAtPosition;

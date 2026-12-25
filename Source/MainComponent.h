@@ -62,6 +62,7 @@ public:
     void toggleInspector();
     void setBottomPane (BottomPane pane);
     void toggleBottomPane (BottomPane pane);
+    void toggleSmartEditor();
     void toggleCycle();
     void toggleClick();
     void toggleCountIn();

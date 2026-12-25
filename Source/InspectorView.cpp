@@ -2,6 +2,7 @@
 #include "TabLogicLookAndFeel.h"
 #include "ProQ4CurveReader.h"
 #include "AudioTakesAndFades.h"
+#include "ProsodyPluginRacks.h"
 
 #include <cmath>
 
@@ -49,9 +50,10 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addAndMakeVisible (headerTitle);
 
-    // Logic Pro Channel Strip "Setting" preset menu
+    // Logic Pro Channel Strip "Setting" preset & 1-Click Studio Racks menu
+    settingBtn.setButtonText ("Racks");
     settingBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-    settingBtn.setTooltip ("Channel Strip Settings & Presets");
+    settingBtn.setTooltip ("1-Click Studio Racks (Melodyne, Neural DSP, UADx, SSL, Keyscape) & Channel Strip Presets");
     settingBtn.onClick = [this] { openSettingPresetMenu(); };
     addAndMakeVisible (settingBtn);
 
@@ -572,7 +574,9 @@ void InspectorView::openSettingPresetMenu()
     const auto savedPresets = TabLogicChannelStripPresets::listSavedPresets();
 
     juce::PopupMenu m;
-    m.addSectionHeader ("CHANNEL STRIP SETTING  (" + t->getName() + ")");
+    m.addSectionHeader ("CHANNEL STRIP & MY STUDIO RACKS  (" + t->getName() + ")");
+    ProsodyPluginRacks::addRacksSubMenu (m, 3000, true);
+    m.addSeparator();
     m.addItem (100, "Save Channel Strip Preset As...");
     m.addItem (101, "Open / Load Preset File (.tlcst)...");
     m.addSeparator();
@@ -716,6 +720,14 @@ void InspectorView::openSettingPresetMenu()
                 if (pe.file.deleteFile() && safeThis->onStatusMessage)
                     safeThis->onStatusMessage ("Deleted channel strip preset '" + pe.name + "'");
             }
+        }
+        else if (id >= 3000 && id < 3200)
+        {
+            juce::String msg;
+            ProsodyPluginRacks::applyRack (safeThis->edit, tr, id - 3000, &msg);
+            safeThis->refreshFromEdit();
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
         }
         else
         {
