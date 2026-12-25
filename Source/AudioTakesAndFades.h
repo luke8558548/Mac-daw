@@ -564,8 +564,9 @@ namespace TabLogicAudioRecording
     }
 
     /**
-     * Quick-Swipe Comping on a Take Folder: assigns a time span (relative to clip start) to takeIdx
-     * inside an active Comp take, creating a Comp automatically if needed!
+     * Logic Pro Quick-Swipe Comping on a Take Folder:
+     *  - Preserves the previously active whole Take outside [relStartSec, relEndSec] when starting a new Comp!
+     *  - Assigns EVERY comp section inside [relStartSec, relEndSec] to takeIdx and consolidates adjacent identical takes!
      */
     inline bool quickSwipeCompSection (te::WaveAudioClip& clip, int takeIdx, double relStartSec, double relEndSec)
     {
@@ -573,27 +574,97 @@ namespace TabLogicAudioRecording
         if (takeIdx < 0 || takeIdx >= totalBaseTakes || relEndSec <= relStartSec + 0.02)
             return false;
 
-        auto& cm = clip.getCompManager();
-        if (! cm.isCurrentTakeComp())
-        {
-            const int existingComps = cm.getNumComps();
-            if (existingComps > 0)
-                cm.setActiveTakeIndex (totalBaseTakes); // first comp
-            else
-                cm.addNewComp();
-        }
-
         const double clipLen = juce::jmax (0.1, clip.getPosition().getLength().inSeconds());
         const double s = juce::jlimit (0.0, clipLen, relStartSec);
         const double e = juce::jlimit (s + 0.02, clipLen, relEndSec);
-        const double mid = 0.5 * (s + e);
 
-        // Split boundaries cleanly so the swiped phrase switches to takeIdx!
+        auto& cm = clip.getCompManager();
+        if (! cm.isCurrentTakeComp())
+        {
+            const int prevWholeTake = juce::jlimit (0, totalBaseTakes - 1, clip.getCurrentTake());
+            const int existingComps = cm.getNumComps();
+            if (existingComps > 0)
+            {
+                cm.setActiveTakeIndex (totalBaseTakes); // reuse Comp A
+            }
+            else
+            {
+                cm.addNewComp();
+                // Seed the brand-new Comp with the previously active Take across the full clip so
+                // swiping a phrase only swaps [s, e] and keeps the rest of the performance intact (just like Logic Pro)!
+                cm.changeSectionIndexAtTime (clipLen * 0.5, prevWholeTake);
+            }
+        }
+
+        // Split cleanly at swipe start & end boundaries
         if (s > 0.02) cm.splitSectionAtTime (s);
         if (e < clipLen - 0.02) cm.splitSectionAtTime (e);
-        cm.changeSectionIndexAtTime (mid, takeIdx);
+
+        // Assign EVERY section whose midpoint lies inside [s, e] to takeIdx!
+        auto compTree = cm.getActiveTakeTree();
+        if (compTree.isValid())
+        {
+            for (int si = 0; si < compTree.getNumChildren(); ++si)
+            {
+                auto sec = compTree.getChild (si);
+                const auto rng = cm.getSectionTimes (sec);
+                const double mid = 0.5 * (rng.getStart() + rng.getEnd());
+                if (mid >= s - 0.001 && mid <= e + 0.001)
+                    sec.setProperty (te::IDs::takeIndex, takeIdx, nullptr);
+            }
+
+            // Consolidate adjacent sections that now share the same takeIndex so edit boundaries stay crisp!
+            for (int si = compTree.getNumChildren() - 2; si >= 0; --si)
+            {
+                auto cur  = compTree.getChild (si);
+                auto next = compTree.getChild (si + 1);
+                if (static_cast<int> (cur.getProperty (te::IDs::takeIndex, -1))
+                    == static_cast<int> (next.getProperty (te::IDs::takeIndex, -2)))
+                {
+                    cur.setProperty (te::IDs::endTime, next.getProperty (te::IDs::endTime), nullptr);
+                    compTree.removeChild (si + 1, nullptr);
+                }
+            }
+        }
+
         cm.triggerCompRender();
         return true;
+    }
+
+    /** Logic Pro Splice Boundary Slide: smoothly moves the edit boundary after sectionIdx to newRelSec! */
+    inline bool slideCompBoundary (te::WaveAudioClip& clip, int sectionIdx, double newRelSec)
+    {
+        auto& cm = clip.getCompManager();
+        if (! cm.isCurrentTakeComp()) return false;
+        auto compTree = cm.getActiveTakeTree();
+        if (! compTree.isValid() || sectionIdx < 0 || sectionIdx >= compTree.getNumChildren() - 1)
+            return false;
+
+        auto sec = compTree.getChild (sectionIdx);
+        const auto curRng  = cm.getSectionTimes (sec);
+        const auto nextRng = cm.getSectionTimes (compTree.getChild (sectionIdx + 1));
+        const double minT = curRng.getStart() + 0.04;
+        const double maxT = nextRng.getEnd() - 0.04;
+        if (maxT <= minT) return false;
+
+        const double clamped = juce::jlimit (minT, maxT, newRelSec);
+        cm.moveSectionEndTime (sec, clamped);
+        cm.triggerCompRender();
+        return true;
+    }
+
+    /** Creates a brand-new Logic Pro Comp seeded with the currently active Take (or Comp). */
+    inline void createNewCompFromActive (te::WaveAudioClip& clip)
+    {
+        const int totalBase = clip.getNumTakes (false);
+        if (totalBase < 1) return;
+        const int prev = juce::jlimit (0, totalBase - 1, clip.getCurrentTake());
+        const double clipLen = juce::jmax (0.1, clip.getPosition().getLength().inSeconds());
+        auto& cm = clip.getCompManager();
+        cm.addNewComp();
+        cm.changeSectionIndexAtTime (clipLen * 0.5, prev);
+        cm.triggerCompRender();
+        setTakeFolderExpanded (clip, true);
     }
 }
 

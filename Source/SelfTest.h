@@ -1901,6 +1901,44 @@ namespace TabLogicSelfTest
                                      + ", worship=" + juce::String (worshipOk ? 1 : 0)
                                      + ", stream=" + juce::String (streamOk ? 1 : 0));
                         }
+
+                        // 4S. Logic Pro Quick-Swipe Comping (Preserves Background Take + Multi-Phrase Swipe + Splice Slide)
+                        {
+                            auto compEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("logic_comp.tracktionedit"));
+                            auto* cTr = TrackSendsState::getMusicalTracks (*compEdit).getFirst();
+                            te::insertWaveClip (*cTr, "Vox T1", fpWav, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                            te::insertWaveClip (*cTr, "Vox T2", fpWav, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                            auto* ctf = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*cTr);
+                            bool compPreservedOk = false;
+                            bool slideOk = false;
+                            int nSecs = 0;
+                            double movedEnd = 0.0;
+                            if (ctf != nullptr)
+                            {
+                                ctf->setCurrentTake (1); // Take 2 active before swipe
+                                TabLogicAudioRecording::quickSwipeCompSection (*ctf, 0, 0.25, 0.65);
+                                auto& cm = ctf->getCompManager();
+                                auto ct = cm.getActiveTakeTree();
+                                nSecs = ct.getNumChildren();
+                                if (nSecs == 3)
+                                {
+                                    const int t0Idx = static_cast<int> (ct.getChild (0).getProperty (te::IDs::takeIndex, -1));
+                                    const int t1Idx = static_cast<int> (ct.getChild (1).getProperty (te::IDs::takeIndex, -1));
+                                    const int t2Idx = static_cast<int> (ct.getChild (2).getProperty (te::IDs::takeIndex, -1));
+                                    compPreservedOk = (t0Idx == 1 && t1Idx == 0 && t2Idx == 1);
+                                }
+                                if (TabLogicAudioRecording::slideCompBoundary (*ctf, 0, 0.35))
+                                {
+                                    movedEnd = cm.getSectionTimes (cm.getActiveTakeTree().getChild (0)).getEnd();
+                                    slideOk = (std::abs (movedEnd - 0.35) < 0.02);
+                                }
+                            }
+                            r.check (compPreservedOk && slideOk,
+                                     "Logic Pro Take Folder Quick-Swipe Comping (Background Preservation + Splice Slide)",
+                                     "secs=" + juce::String (nSecs)
+                                     + ", preserved=" + juce::String (compPreservedOk ? 1 : 0)
+                                     + ", movedEnd=" + juce::String (movedEnd, 2) + "s");
+                        }
                     }
                 }
                 edit2.reset();

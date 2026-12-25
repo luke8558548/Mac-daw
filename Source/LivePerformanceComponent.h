@@ -620,7 +620,8 @@ private:
  */
 class LivePerformanceComponent : public juce::Component,
                                  private juce::MidiInputCallback,
-                                 private juce::Timer
+                                 private juce::Timer,
+                                 private juce::KeyListener
 {
 public:
     struct SongPatch
@@ -1191,6 +1192,12 @@ public:
         midiMapOverlay = std::make_unique<InlineMidiMapOverlay> (*this);
         addChildComponent (*midiMapOverlay);
 
+        // Keep arrow keys & transport shortcuts working even after clicking Stage buttons/sliders
+        for (int ci = 0; ci < getNumChildComponents(); ++ci)
+            if (auto* child = getChildComponent (ci))
+                if (dynamic_cast<juce::TextEditor*> (child) == nullptr)
+                    child->setWantsKeyboardFocus (false);
+
         setWantsKeyboardFocus (true);
         setSize (1420, 880);
         startTimerHz (24);
@@ -1198,6 +1205,8 @@ public:
 
     ~LivePerformanceComponent() override
     {
+        if (boundKeyWindow != nullptr)
+            boundKeyWindow->removeKeyListener (this);
         stopTimer();
         saveAutoRigState();
         StageMidiMapper::instance().setMidiMapMode (false);
@@ -1808,8 +1817,39 @@ public:
             setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
+    void parentHierarchyChanged() override
+    {
+        auto* top = getTopLevelComponent();
+        if (top == this) top = nullptr;
+        if (boundKeyWindow != top)
+        {
+            if (boundKeyWindow != nullptr)
+                boundKeyWindow->removeKeyListener (this);
+            boundKeyWindow = top;
+            if (boundKeyWindow != nullptr)
+                boundKeyWindow->addKeyListener (this);
+        }
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (setlistBounds.contains (e.getPosition()))
+        {
+            const int maxScroll = getSetlistScrollMax();
+            if (maxScroll > 0)
+            {
+                const int step = juce::roundToInt (-w.deltaY * 140.0f);
+                setlistScrollOffset = juce::jlimit (0, maxScroll, setlistScrollOffset + step);
+                repaint (setlistBounds);
+            }
+            return;
+        }
+        juce::Component::mouseWheelMove (e, w);
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
+        grabKeyboardFocus();
         if (! showDeepMixer && kbResizeBarBounds.expanded (0, 3).contains (e.getPosition()))
         {
             draggingKbResize = true;
@@ -1878,6 +1918,22 @@ public:
 
     bool keyPressed (const juce::KeyPress& key) override
     {
+        return handleStageKeyPress (key);
+    }
+
+    bool keyPressed (const juce::KeyPress& key, juce::Component*) override
+    {
+        return handleStageKeyPress (key);
+    }
+
+    bool handleStageKeyPress (const juce::KeyPress& key)
+    {
+        // Never hijack keys while typing in a text editor or while the Welcome Hub overlay is open
+        if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+        if (welcomeOverlay != nullptr && welcomeOverlay->isVisible())
+            return false;
+
         if (key.getModifiers().isCommandDown() && (key.getTextCharacter() == 'm' || key.getTextCharacter() == 'M'))
         {
             ctrlInfoBtn.setToggleState (! ctrlInfoBtn.getToggleState(), juce::sendNotificationSync);
@@ -1889,8 +1945,26 @@ public:
             return true;
         }
         if (key == juce::KeyPress::spaceKey) { togglePlay(); return true; }
-        if (key == juce::KeyPress::rightKey) { loadSongByIndex (currentSongIdx + 1); return true; }
-        if (key == juce::KeyPress::leftKey)  { loadSongByIndex (currentSongIdx - 1); return true; }
+
+        // MainStage-style Up/Down arrowing through Setlist Songs & Patches!
+        //   Down / Up        : step through Patches inside current Song, seamlessly advancing into Next/Prev Song
+        //   Cmd+Down / Right : jump directly to Next Song
+        //   Cmd+Up   / Left  : jump directly to Previous Song
+        if (key.getKeyCode() == juce::KeyPress::downKey)
+        {
+            if (key.getModifiers().isCommandDown()) loadSongByIndex (currentSongIdx + 1);
+            else                                    stepSetlistUpDown (+1);
+            return true;
+        }
+        if (key.getKeyCode() == juce::KeyPress::upKey)
+        {
+            if (key.getModifiers().isCommandDown()) loadSongByIndex (currentSongIdx - 1);
+            else                                    stepSetlistUpDown (-1);
+            return true;
+        }
+        if (key.getKeyCode() == juce::KeyPress::rightKey) { loadSongByIndex (currentSongIdx + 1); return true; }
+        if (key.getKeyCode() == juce::KeyPress::leftKey)  { loadSongByIndex (currentSongIdx - 1); return true; }
+
         if (key.getTextCharacter() == 'a' || key.getTextCharacter() == 'A') { recallSceneMode (0); return true; }
         if (key.getTextCharacter() == 'b' || key.getTextCharacter() == 'B') { recallSceneMode (1); return true; }
         if (key.getTextCharacter() == 'd' || key.getTextCharacter() == 'D') { recallSceneMode (2); return true; }
@@ -1898,6 +1972,71 @@ public:
         if (key.getTextCharacter() == 'k' || key.getTextCharacter() == 'K') { clickBtn.triggerClick(); return true; }
         if (key.getTextCharacter() == 'l' || key.getTextCharacter() == 'L') { loopSectionBtn.triggerClick(); return true; }
         return false;
+    }
+
+    /** Public helper (also callable from automated self-tests): steps down (+1) or up (-1) across all Setlist Songs & Patches. */
+    void stepSetlistUpDown (int delta)
+    {
+        if (setlist.empty() || delta == 0) return;
+        const int numSongs = static_cast<int> (setlist.size());
+        if (currentSongIdx < 0 || currentSongIdx >= numSongs)
+        {
+            loadSongByIndex (0);
+            return;
+        }
+
+        auto& curSong = setlist[static_cast<size_t> (currentSongIdx)];
+        const int numPatches = static_cast<int> (curSong.patches.size());
+        const int curPatch = (numPatches > 0) ? juce::jlimit (0, numPatches - 1, curSong.activePatchIdx) : -1;
+
+        if (delta > 0)
+        {
+            if (numPatches > 0 && curPatch + 1 < numPatches)
+            {
+                selectSongPatch (curPatch + 1);
+            }
+            else if (currentSongIdx + 1 < numSongs)
+            {
+                // Persist current patch edits before advancing to the next song's first patch
+                if (curPatch >= 0)
+                {
+                    storeCurrentScene();
+                    auto& prev = curSong.patches[static_cast<size_t> (curPatch)];
+                    prev.sceneA = scenes[0]; prev.sceneB = scenes[1]; prev.sceneMode = activeSceneMode; prev.droneKey = droneEngine.getKeyIndex();
+                }
+                setlist[static_cast<size_t> (currentSongIdx + 1)].activePatchIdx = 0;
+                loadSongByIndex (currentSongIdx + 1);
+            }
+        }
+        else
+        {
+            if (numPatches > 0 && curPatch > 0)
+            {
+                selectSongPatch (curPatch - 1);
+            }
+            else if (currentSongIdx > 0)
+            {
+                if (curPatch >= 0)
+                {
+                    storeCurrentScene();
+                    auto& prev = curSong.patches[static_cast<size_t> (curPatch)];
+                    prev.sceneA = scenes[0]; prev.sceneB = scenes[1]; prev.sceneMode = activeSceneMode; prev.droneKey = droneEngine.getKeyIndex();
+                }
+                auto& prevSong = setlist[static_cast<size_t> (currentSongIdx - 1)];
+                prevSong.activePatchIdx = juce::jmax (0, static_cast<int> (prevSong.patches.size()) - 1);
+                loadSongByIndex (currentSongIdx - 1);
+            }
+        }
+        ensureActiveSetlistRowVisible();
+        pushHardwareMidiFeedback();
+        repaint();
+    }
+
+    int getCurrentSongIndex() const noexcept { return currentSongIdx; }
+    int getCurrentPatchIndex() const noexcept
+    {
+        if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return -1;
+        return setlist[static_cast<size_t> (currentSongIdx)].activePatchIdx;
     }
 
 private:
@@ -3805,6 +3944,8 @@ private:
         droneEngine.setKeyIndex (next.droneKey);
         updateDroneKeyStyles();
         recallSceneMode (next.sceneMode);
+        ensureActiveSetlistRowVisible();
+        pushHardwareMidiFeedback();
         repaint();
     }
 
@@ -3988,6 +4129,15 @@ private:
         ensureLiveKeysBusAndStack();
         ensureStageMaster8BandEq();
         routeAllMidiToKeysRack();
+        if (! song.patches.empty())
+        {
+            const int pIdx = juce::jlimit (0, static_cast<int> (song.patches.size()) - 1, song.activePatchIdx);
+            setlist[static_cast<size_t> (idx)].activePatchIdx = pIdx;
+            const auto& activeP = song.patches[static_cast<size_t> (pIdx)];
+            scenes[0] = activeP.sceneA;
+            scenes[1] = activeP.sceneB;
+            recallSceneMode (activeP.sceneMode);
+        }
         edit->clickTrackEnabled = clickBtn.getToggleState();
         {
             const float cDb = static_cast<float> (clickVolSlider.getValue());
@@ -3996,6 +4146,8 @@ private:
         edit->getTransport().ensureContextAllocated();
         edit->getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
         layoutStemStrips();
+        ensureActiveSetlistRowVisible();
+        pushHardwareMidiFeedback();
         repaint();
     }
 
@@ -4845,44 +4997,128 @@ private:
         }
     }
 
+    int getSetlistTotalContentHeight() const
+    {
+        int h = 0;
+        for (int si = 0; si < static_cast<int> (setlist.size()); ++si)
+        {
+            h += 31;
+            if (si == currentSongIdx)
+                h += static_cast<int> (setlist[static_cast<size_t> (si)].patches.size()) * 25 + 3;
+        }
+        return h;
+    }
+
+    int getSetlistScrollMax() const
+    {
+        const int listTop = setlistBounds.getY() + 26;
+        const int listBottom = setlistBounds.getBottom() - (showPerformMode ? 12 : 56);
+        const int listH = juce::jmax (28, listBottom - listTop);
+        return juce::jmax (0, getSetlistTotalContentHeight() - listH);
+    }
+
+    void ensureActiveSetlistRowVisible()
+    {
+        const int listTop = setlistBounds.getY() + 26;
+        const int listBottom = setlistBounds.getBottom() - (showPerformMode ? 12 : 56);
+        const int listH = juce::jmax (28, listBottom - listTop);
+        const int maxScroll = juce::jmax (0, getSetlistTotalContentHeight() - listH);
+
+        int y = 0;
+        int activeTop = 0, activeBottom = 28;
+        for (int si = 0; si < static_cast<int> (setlist.size()); ++si)
+        {
+            const int songY = y;
+            y += 31;
+            if (si == currentSongIdx)
+            {
+                const auto& s = setlist[static_cast<size_t> (si)];
+                activeTop = songY;
+                activeBottom = songY + 28;
+                for (int pi = 0; pi < static_cast<int> (s.patches.size()); ++pi)
+                {
+                    if (pi == s.activePatchIdx)
+                    {
+                        activeTop = (pi == 0) ? songY : y;
+                        activeBottom = y + 22;
+                    }
+                    y += 25;
+                }
+                y += 3;
+            }
+        }
+
+        if (activeTop < setlistScrollOffset)
+            setlistScrollOffset = activeTop;
+        else if (activeBottom > setlistScrollOffset + listH)
+            setlistScrollOffset = activeBottom - listH;
+
+        setlistScrollOffset = juce::jlimit (0, maxScroll, setlistScrollOffset);
+    }
+
     // =========================================================================
     // PANEL PAINTING
     // =========================================================================
     void paintSetlistAndDroneSidebar (juce::Graphics& g)
     {
-        // ONE Unified MainStage Song + Patch Setlist Tree (zero doubling up!)
+        // ONE Unified MainStage Song + Patch Setlist Tree (scrollable + arrow-key navigable!)
         auto sb = setlistBounds.toFloat();
         TabLogicTheme::fillConsoleCard (g, sb, 8.0f);
         g.setColour (TabLogicTheme::kAmberTape);
         g.setFont (TabLogicTheme::uiFont (9.8f, true));
-        g.drawText ("SETLIST  (SONGS & PATCHES)", setlistBounds.getX() + 10, setlistBounds.getY() + 6, 196, 14, juce::Justification::centredLeft);
+        g.drawText ("SETLIST  (SONGS & PATCHES)", setlistBounds.getX() + 10, setlistBounds.getY() + 6, 166, 14, juce::Justification::centredLeft);
+
+        // Subtle Up/Down arrow navigation badge in the top-right of the Setlist header
+        auto arrowBadge = juce::Rectangle<float> (static_cast<float> (setlistBounds.getRight() - 40),
+                                                  static_cast<float> (setlistBounds.getY() + 6), 31.0f, 14.0f);
+        g.setColour (TabLogicTheme::kPanelDark.brighter (0.06f));
+        g.fillRoundedRectangle (arrowBadge, 3.5f);
+        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.drawRoundedRectangle (arrowBadge, 3.5f, 0.7f);
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.85f));
+        g.setFont (TabLogicTheme::lcdFont (7.2f));
+        g.drawText ("UP/DN", arrowBadge, juce::Justification::centred);
+
+        const int listTop    = setlistBounds.getY() + 26;
+        const int listBottom = setlistBounds.getBottom() - (showPerformMode ? 12 : 56);
+        const int listH      = juce::jmax (28, listBottom - listTop);
+        const int totalH     = getSetlistTotalContentHeight();
+        const int maxScroll  = juce::jmax (0, totalH - listH);
+        setlistScrollOffset  = juce::jlimit (0, maxScroll, setlistScrollOffset);
+
+        const juce::Rectangle<int> listClip (setlistBounds.getX() + 4, listTop, setlistBounds.getWidth() - 8, listH);
+        const int rightPad = (maxScroll > 0) ? 14 : 8;
 
         setlistTreeRows.clear();
-        int y = setlistBounds.getY() + 26;
-        const int maxY = setlistBounds.getBottom() - (showPerformMode ? 12 : 56);
+        g.saveState();
+        g.reduceClipRegion (listClip);
+
+        int y = listTop - setlistScrollOffset;
         for (int si = 0; si < static_cast<int> (setlist.size()); ++si)
         {
-            if (y + 28 > maxY) break;
             const auto& s = setlist[static_cast<size_t> (si)];
             const bool isCurSong = (si == currentSongIdx);
 
-            juce::Rectangle<int> songRow (setlistBounds.getX() + 8, y, setlistBounds.getWidth() - 16, 28);
-            setlistTreeRows.push_back ({ true, si, -1, songRow });
+            juce::Rectangle<int> songRow (setlistBounds.getX() + 8, y, setlistBounds.getWidth() - (8 + rightPad), 28);
+            if (songRow.getBottom() > listTop && songRow.getY() < listBottom)
+            {
+                setlistTreeRows.push_back ({ true, si, -1, songRow.getIntersection (listClip) });
 
-            g.setColour (isCurSong ? TabLogicTheme::kHeaderBg.brighter (0.14f) : TabLogicTheme::kPanelDark);
-            g.fillRoundedRectangle (songRow.toFloat(), 5.0f);
-            g.setColour (isCurSong ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge);
-            g.drawRoundedRectangle (songRow.toFloat(), 5.0f, isCurSong ? 1.3f : 0.8f);
+                g.setColour (isCurSong ? TabLogicTheme::kHeaderBg.brighter (0.14f) : TabLogicTheme::kPanelDark);
+                g.fillRoundedRectangle (songRow.toFloat(), 5.0f);
+                g.setColour (isCurSong ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge);
+                g.drawRoundedRectangle (songRow.toFloat(), 5.0f, isCurSong ? 1.3f : 0.8f);
 
-            g.setColour (isCurSong ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
-            g.setFont (TabLogicTheme::uiFont (9.8f, true));
-            const juce::String caret = isCurSong ? "v " : "> ";
-            g.drawText (caret + juce::String (si + 1) + ". " + s.title,
-                        songRow.reduced (6, 1).withHeight (14), juce::Justification::centredLeft, true);
-            g.setColour (TabLogicTheme::kMutedCream);
-            g.setFont (TabLogicTheme::lcdFont (7.8f));
-            g.drawText (juce::String (s.bpm, 0) + " BPM | " + s.key,
-                        songRow.reduced (14, 1).withTrimmedTop (14), juce::Justification::centredLeft, true);
+                g.setColour (isCurSong ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
+                g.setFont (TabLogicTheme::uiFont (9.8f, true));
+                const juce::String caret = isCurSong ? "v " : "> ";
+                g.drawText (caret + juce::String (si + 1) + ". " + s.title,
+                            songRow.reduced (6, 1).withHeight (14), juce::Justification::centredLeft, true);
+                g.setColour (TabLogicTheme::kMutedCream);
+                g.setFont (TabLogicTheme::lcdFont (7.8f));
+                g.drawText (juce::String (s.bpm, 0) + " BPM | " + s.key,
+                            songRow.reduced (14, 1).withTrimmedTop (14), juce::Justification::centredLeft, true);
+            }
             y += 31;
 
             // Show indented Patches/Presets directly underneath the active Song (MainStage style!)
@@ -4890,24 +5126,47 @@ private:
             {
                 for (int pi = 0; pi < static_cast<int> (s.patches.size()); ++pi)
                 {
-                    if (y + 22 > maxY) break;
                     const bool isCurPatch = (pi == s.activePatchIdx);
-                    juce::Rectangle<int> patchRow (setlistBounds.getX() + 18, y, setlistBounds.getWidth() - 26, 22);
-                    setlistTreeRows.push_back ({ false, si, pi, patchRow });
+                    juce::Rectangle<int> patchRow (setlistBounds.getX() + 18, y, setlistBounds.getWidth() - (18 + rightPad), 22);
+                    if (patchRow.getBottom() > listTop && patchRow.getY() < listBottom)
+                    {
+                        setlistTreeRows.push_back ({ false, si, pi, patchRow.getIntersection (listClip) });
 
-                    g.setColour (isCurPatch ? juce::Colour (0xff275d73).darker (0.15f) : TabLogicTheme::kPanelDark.darker (0.10f));
-                    g.fillRoundedRectangle (patchRow.toFloat(), 4.0f);
-                    g.setColour (isCurPatch ? juce::Colour (0xff5cd4f2) : TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
-                    g.drawRoundedRectangle (patchRow.toFloat(), 4.0f, isCurPatch ? 1.2f : 0.7f);
+                        g.setColour (isCurPatch ? juce::Colour (0xff275d73).darker (0.12f) : TabLogicTheme::kPanelDark.darker (0.10f));
+                        g.fillRoundedRectangle (patchRow.toFloat(), 4.0f);
+                        if (isCurPatch)
+                        {
+                            g.setColour (juce::Colour (0xff5cd4f2));
+                            g.fillRoundedRectangle (static_cast<float> (patchRow.getX()),
+                                                    static_cast<float> (patchRow.getY() + 2), 3.2f,
+                                                    static_cast<float> (patchRow.getHeight() - 4), 1.6f);
+                        }
+                        g.setColour (isCurPatch ? juce::Colour (0xff5cd4f2) : TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+                        g.drawRoundedRectangle (patchRow.toFloat(), 4.0f, isCurPatch ? 1.3f : 0.7f);
 
-                    g.setColour (isCurPatch ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream);
-                    g.setFont (TabLogicTheme::uiFont (9.2f, isCurPatch));
-                    g.drawText (s.patches[static_cast<size_t> (pi)].name,
-                                patchRow.reduced (7, 1), juce::Justification::centredLeft, true);
+                        g.setColour (isCurPatch ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream);
+                        g.setFont (TabLogicTheme::uiFont (9.2f, isCurPatch));
+                        g.drawText (s.patches[static_cast<size_t> (pi)].name,
+                                    patchRow.withTrimmedLeft (8).withTrimmedRight (6), juce::Justification::centredLeft, true);
+                    }
                     y += 25;
                 }
                 y += 3;
             }
+        }
+        g.restoreState();
+
+        // Sleek scrollbar thumb when the Setlist overflows
+        if (maxScroll > 0 && totalH > 0)
+        {
+            const float trackX = static_cast<float> (setlistBounds.getRight() - 9);
+            const float thumbH = juce::jmax (18.0f, static_cast<float> (listH) * static_cast<float> (listH) / static_cast<float> (totalH));
+            const float thumbY = static_cast<float> (listTop)
+                                 + (static_cast<float> (setlistScrollOffset) / static_cast<float> (maxScroll)) * (static_cast<float> (listH) - thumbH);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.45f));
+            g.fillRoundedRectangle (trackX, static_cast<float> (listTop), 3.0f, static_cast<float> (listH), 1.5f);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.78f));
+            g.fillRoundedRectangle (trackX, thumbY, 3.0f, thumbH, 1.5f);
         }
         TabLogicTheme::drawConsoleCardFrame (g, sb, 8.0f);
 
@@ -5375,6 +5634,8 @@ private:
 
     struct SetlistTreeRow { bool isSongHeader = false; int songIdx = 0; int patchIdx = -1; juce::Rectangle<int> bounds; };
     std::vector<SetlistTreeRow> setlistTreeRows;
+    int setlistScrollOffset = 0;
+    juce::Component::SafePointer<juce::Component> boundKeyWindow;
 
     // Unified MainStage Setlist (Songs & Patches) + Drone sidebar
     std::vector<SetlistSong> setlist;

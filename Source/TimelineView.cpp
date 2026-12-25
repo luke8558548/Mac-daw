@@ -552,19 +552,25 @@ void TimelineView::showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx)
     const int curTake = wc.getCurrentTake();
     const bool expanded = TabLogicAudioRecording::isTakeFolderExpanded (wc);
 
-    m.addSectionHeader ("TAKE FOLDER (" + juce::String (numBase) + " TAKES)");
-    m.addItem (1, expanded ? "Collapse Take Lanes" : "Expand Take Lanes (Quick-Swipe Comp)");
+    m.addSectionHeader ("LOGIC TAKE FOLDER  (" + juce::String (numBase) + " TAKES)");
+    m.addItem (1, expanded ? "Collapse Take Lanes" : "Show All Takes  (Quick-Swipe Comp)");
     m.addSeparator();
     for (int i = 0; i < numBase; ++i)
         m.addItem (100 + i, "Take " + juce::String (i + 1), true, curTake == i);
 
     const auto& cm = wc.getCompManager();
+    if (cm.getNumComps() > 0)
+        m.addSeparator();
     for (int c = 0; c < cm.getNumComps(); ++c)
-        m.addItem (200 + c, "Comp " + juce::String (c + 1), true, curTake == (numBase + c));
+    {
+        const juce::String compLetter = juce::String::charToString (static_cast<juce::juce_wchar> ('A' + (c % 26)));
+        m.addItem (200 + c, "Comp " + compLetter + "  (Quick-Swipe Mix)", true, curTake == (numBase + c));
+    }
+    m.addItem (4, "New Comp...");
 
     m.addSeparator();
-    m.addItem (2, "Flatten & Bounce Down to Single WAV");
-    m.addItem (3, "Unpack Takes to Layered Tracks (Play Together)");
+    m.addItem (2, "Flatten & Merge  (Bounce Down to Single WAV)");
+    m.addItem (3, "Unpack Takes to New Tracks  (Play Together)");
 
     juce::Component::SafePointer<TimelineView> safeThis (this);
     auto safeClip = te::WaveAudioClip::Ptr (&wc);
@@ -574,6 +580,12 @@ void TimelineView::showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx)
         if (id == 1)
         {
             TabLogicAudioRecording::setTakeFolderExpanded (*safeClip, ! TabLogicAudioRecording::isTakeFolderExpanded (*safeClip));
+        }
+        else if (id == 4)
+        {
+            TabLogicAudioRecording::createNewCompFromActive (*safeClip);
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage ("Created new Comp — drag across any take lane to Quick-Swipe phrases!");
         }
         else if (id == 2)
         {
@@ -1910,26 +1922,26 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, Cl
         {
             outTrackIdx = ti;
 
-            // Check Logic Pro Take Folder controls: Top-Left Disclosure (v/^), Take Picker, and Bounce pill!
+            // Check Logic Pro Take Folder controls: Big Top-Left Disclosure Arrow (28x22), Take Dropdown (96x20), Bounce Pill (66x20)!
             if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
             {
                 if (wc->hasAnyTakes() && wc->getNumTakes (false) > 1)
                 {
-                    juce::Rectangle<float> discR (r.getX() + 1.0f, r.getY() + 1.0f, 18.0f, 15.0f);
+                    juce::Rectangle<float> discR (r.getX(), r.getY(), 28.0f, 22.0f);
                     if (discR.contains (pos))
                     {
                         outZone = ClipHitZone::TakeDisclosure;
                         return clip;
                     }
-                    if (r.getWidth() >= 145.0f)
+                    if (r.getWidth() >= 200.0f)
                     {
-                        juce::Rectangle<float> bounceR (r.getRight() - 52.0f, r.getY() + 1.0f, 50.0f, 14.0f);
+                        juce::Rectangle<float> bounceR (r.getRight() - 68.0f, r.getY(), 66.0f, 22.0f);
                         if (bounceR.contains (pos))
                         {
                             outZone = ClipHitZone::TakeBounceBtn;
                             return clip;
                         }
-                        juce::Rectangle<float> takeBadge (r.getRight() - 114.0f, r.getY() + 1.0f, 58.0f, 14.0f);
+                        juce::Rectangle<float> takeBadge (r.getRight() - 168.0f, r.getY(), 96.0f, 22.0f);
                         if (takeBadge.contains (pos))
                         {
                             outZone = ClipHitZone::TakeBadge;
@@ -1938,7 +1950,7 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, Cl
                     }
                     else
                     {
-                        juce::Rectangle<float> takeBadge (r.getRight() - 68.0f, r.getY() + 1.0f, 65.0f, 14.0f);
+                        juce::Rectangle<float> takeBadge (r.getRight() - 94.0f, r.getY(), 92.0f, 22.0f);
                         if (takeBadge.contains (pos))
                         {
                             outZone = ClipHitZone::TakeBadge;
@@ -3246,13 +3258,18 @@ void TimelineView::paint (juce::Graphics& g)
             g.setGradientFill (glassGrad);
             g.fillRoundedRectangle (r, 5.5f);
 
-            // Vibrant saturated top header bar (Option 3 signature)
-            auto titleStrip = r.withHeight (16.0f);
+            const bool hasTakeDisc = (dynamic_cast<te::WaveAudioClip*> (clip) != nullptr
+                                      && dynamic_cast<te::WaveAudioClip*> (clip)->hasAnyTakes()
+                                      && dynamic_cast<te::WaveAudioClip*> (clip)->getNumTakes (false) > 1);
+            const float hdrH = hasTakeDisc ? 22.0f : 16.0f;
+
+            // Vibrant saturated top header bar (roomier 22px on Take Folders so Disclosure & Take Dropdown are super easy to click!)
+            auto titleStrip = r.withHeight (hdrH);
             {
                 juce::Graphics::ScopedSaveState hdrSs (g);
                 g.reduceClipRegion (titleStrip.toNearestInt());
                 juce::ColourGradient hdrGrad (clipCol.brighter (0.14f), r.getX(), r.getY(),
-                                              clipCol.darker (0.08f),   r.getX(), r.getY() + 16.0f, false);
+                                              clipCol.darker (0.08f),   r.getX(), r.getY() + hdrH, false);
                 g.setGradientFill (hdrGrad);
                 g.fillRoundedRectangle (r, 5.5f);
             }
@@ -3260,16 +3277,13 @@ void TimelineView::paint (juce::Graphics& g)
             g.setColour (juce::Colours::white.withAlpha (isFrozenStem ? 0.42f : 0.26f));
             g.drawHorizontalLine (static_cast<int> (r.getY() + 1.0f), r.getX() + 4.0f, r.getRight() - 4.0f);
             g.setColour (juce::Colours::black.withAlpha (0.28f));
-            g.drawHorizontalLine (static_cast<int> (r.getY() + 16.0f), r.getX() + 1.0f, r.getRight() - 1.0f);
+            g.drawHorizontalLine (static_cast<int> (r.getY() + hdrH), r.getX() + 1.0f, r.getRight() - 1.0f);
 
             const bool brightHdr = (clipCol.getPerceivedBrightness() > 0.54f);
             g.setColour (brightHdr ? TabLogicTheme::kForestBg.darker (0.60f) : TabLogicTheme::kCreamText);
-            g.setFont (TabLogicTheme::uiFont (10.2f, true));
-            const bool hasTakeDisc = (dynamic_cast<te::WaveAudioClip*> (clip) != nullptr
-                                      && dynamic_cast<te::WaveAudioClip*> (clip)->hasAnyTakes()
-                                      && dynamic_cast<te::WaveAudioClip*> (clip)->getNumTakes (false) > 1);
+            g.setFont (TabLogicTheme::uiFont (hasTakeDisc ? 10.6f : 10.2f, true));
             const juce::String clipTitle = clip->getName() + (clip->isLooping() ? " [Loop]" : "");
-            auto titleTextR = titleStrip.toNearestInt().withTrimmedLeft (hasTakeDisc ? 20 : 6).withTrimmedRight (hasTakeDisc ? 116 : 6);
+            auto titleTextR = titleStrip.toNearestInt().withTrimmedLeft (hasTakeDisc ? 30 : 6).withTrimmedRight (hasTakeDisc ? 172 : 6);
             g.drawText (clipTitle, titleTextR, juce::Justification::centredLeft, true);
 
             // Frosted Ice Crystal Badge on Frozen Stem Regions
@@ -3287,7 +3301,7 @@ void TimelineView::paint (juce::Graphics& g)
                 g.drawRoundedRectangle (r.reduced (0.5f), 5.5f, 1.2f);
             }
 
-            // Logic Pro Take Folder Header: Top-Left Disclosure Triangle + Take Picker + 1-Click Bounce Pill!
+            // Logic Pro Take Folder Header: Big Top-Left Disclosure Button + Take Dropdown Pill + 1-Click Bounce Pill!
             bool isTakeFolderClip = false;
             if (auto* wcTk = dynamic_cast<te::WaveAudioClip*> (clip))
             {
@@ -3297,45 +3311,88 @@ void TimelineView::paint (juce::Graphics& g)
                     const int nTakes = wcTk->getNumTakes (false);
                     const int curT = wcTk->getCurrentTake();
                     const bool exp = TabLogicAudioRecording::isTakeFolderExpanded (*wcTk);
+                    auto& cmTop = wcTk->getCompManager();
+                    const bool isCompTop = cmTop.isCurrentTakeComp();
 
-                    // Top-left Logic Pro Disclosure Triangle (click to expand/collapse Take Lanes!)
+                    // Big Top-Left Logic Pro Disclosure Arrow Button (click to unfold/fold all Take Lanes!)
+                    juce::Rectangle<float> discBtnR (r.getX() + 3.0f, r.getY() + 2.0f, 22.0f, 18.0f);
+                    g.setColour (exp ? TabLogicTheme::kAmberTape.withAlpha (0.90f) : TabLogicTheme::kForestBg.withAlpha (0.58f));
+                    g.fillRoundedRectangle (discBtnR, 4.0f);
+                    g.setColour (exp ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText.withAlpha (0.65f));
+                    g.drawRoundedRectangle (discBtnR, 4.0f, 0.9f);
+
                     juce::Path discTri;
-                    const float dcx = r.getX() + 9.5f;
-                    const float dcy = r.getY() + 8.5f;
+                    const float dcx = discBtnR.getCentreX();
+                    const float dcy = discBtnR.getCentreY();
                     if (exp)
-                        discTri.addTriangle (dcx - 4.0f, dcy - 2.5f, dcx + 4.0f, dcy - 2.5f, dcx, dcy + 3.5f);
+                        discTri.addTriangle (dcx - 5.0f, dcy - 2.8f, dcx + 5.0f, dcy - 2.8f, dcx, dcy + 4.2f);
                     else
-                        discTri.addTriangle (dcx - 2.5f, dcy - 4.0f, dcx - 2.5f, dcy + 4.0f, dcx + 3.5f, dcy);
-                    g.setColour (TabLogicTheme::kLcdText);
+                        discTri.addTriangle (dcx - 3.0f, dcy - 4.8f, dcx - 3.0f, dcy + 4.8f, dcx + 4.5f, dcy);
+                    g.setColour (exp ? TabLogicTheme::kForestBg : TabLogicTheme::kLcdText);
                     g.fillPath (discTri);
 
-                    if (r.getWidth() >= 145.0f)
+                    const juce::String compLetter = juce::String::charToString (
+                        static_cast<juce::juce_wchar> ('A' + juce::jmax (0, curT - nTakes) % 26));
+                    const juce::String tkLbl = isCompTop
+                        ? ("Comp " + compLetter + "  v")
+                        : ("Take " + juce::String (curT + 1) + "/" + juce::String (nTakes) + "  v");
+
+                    if (r.getWidth() >= 200.0f)
                     {
-                        // 1-Click "Bounce" (Flatten & Merge Comp/Take down to single WAV!)
-                        juce::Rectangle<float> bR (r.getRight() - 52.0f, r.getY() + 1.5f, 49.0f, 13.0f);
-                        g.setColour (juce::Colour (0xff276e57));
-                        g.fillRoundedRectangle (bR, 3.0f);
+                        // Big 1-Click "Bounce" (Flatten & Merge Comp/Take down to single WAV!)
+                        juce::Rectangle<float> bR (r.getRight() - 67.0f, r.getY() + 2.0f, 64.0f, 18.0f);
+                        g.setColour (juce::Colour (0xff247558));
+                        g.fillRoundedRectangle (bR, 4.0f);
+                        g.setColour (juce::Colour (0xff66e0a8).withAlpha (0.75f));
+                        g.drawRoundedRectangle (bR, 4.0f, 0.9f);
                         g.setColour (TabLogicTheme::kCreamText);
-                        g.setFont (TabLogicTheme::lcdFont (8.0f));
+                        g.setFont (TabLogicTheme::uiFont (9.4f, true));
                         g.drawText ("Bounce", bR.toNearestInt(), juce::Justification::centred);
 
-                        const juce::String tkLbl = (curT >= nTakes ? "Comp v" : ("T" + juce::String (curT + 1) + "/" + juce::String (nTakes) + " v"));
-                        juce::Rectangle<float> tkR (r.getRight() - 113.0f, r.getY() + 1.5f, 57.0f, 13.0f);
-                        g.setColour (TabLogicTheme::kAmberTape.darker (0.28f));
-                        g.fillRoundedRectangle (tkR, 3.0f);
+                        // Big Take Folder Dropdown Menu Pill
+                        juce::Rectangle<float> tkR (r.getRight() - 166.0f, r.getY() + 2.0f, 94.0f, 18.0f);
+                        g.setColour (isCompTop ? juce::Colour (0xff1f6899) : TabLogicTheme::kAmberTape.darker (0.28f));
+                        g.fillRoundedRectangle (tkR, 4.0f);
+                        g.setColour (isCompTop ? juce::Colour (0xff78d4ff).withAlpha (0.85f) : TabLogicTheme::kLcdText.withAlpha (0.75f));
+                        g.drawRoundedRectangle (tkR, 4.0f, 0.9f);
                         g.setColour (TabLogicTheme::kCreamText);
                         g.drawText (tkLbl, tkR.toNearestInt(), juce::Justification::centred);
                     }
-                    else if (r.getWidth() >= 76.0f)
+                    else if (r.getWidth() >= 96.0f)
                     {
-                        const juce::String tkLbl = (curT >= nTakes ? "Comp" : ("T" + juce::String (curT + 1) + "/" + juce::String (nTakes)))
-                                                   + (exp ? " ^" : " v");
-                        juce::Rectangle<float> tkR (r.getRight() - 66.0f, r.getY() + 1.5f, 62.0f, 13.0f);
-                        g.setColour (TabLogicTheme::kAmberTape.darker (0.28f));
-                        g.fillRoundedRectangle (tkR, 3.0f);
+                        juce::Rectangle<float> tkR (r.getRight() - 92.0f, r.getY() + 2.0f, 89.0f, 18.0f);
+                        g.setColour (isCompTop ? juce::Colour (0xff1f6899) : TabLogicTheme::kAmberTape.darker (0.28f));
+                        g.fillRoundedRectangle (tkR, 4.0f);
                         g.setColour (TabLogicTheme::kCreamText);
-                        g.setFont (TabLogicTheme::lcdFont (8.2f));
+                        g.setFont (TabLogicTheme::uiFont (9.2f, true));
                         g.drawText (tkLbl, tkR.toNearestInt(), juce::Justification::centred);
+                    }
+
+                    // Master Comp Lane: draw vertical Logic Pro splice lines & T1/T2/T3 badges across the top clip body!
+                    if (isCompTop)
+                    {
+                        const auto compTree = cmTop.getActiveTakeTree();
+                        auto compBody = r.withTrimmedTop (hdrH);
+                        for (int si = 0; si < compTree.getNumChildren(); ++si)
+                        {
+                            const auto sec = compTree.getChild (si);
+                            const int secTk = static_cast<int> (sec.getProperty (te::IDs::takeIndex, 0));
+                            const auto srng = cmTop.getSectionTimes (sec);
+                            const float sx1 = juce::jmax (compBody.getX(), timeToX (startS + srng.getStart(), gridX, gridW));
+                            const float sx2 = juce::jmin (compBody.getRight(), timeToX (startS + srng.getEnd(), gridX, gridW));
+                            if (sx2 > sx1 + 18.0f)
+                            {
+                                g.setColour (juce::Colour (0xff6ad8ff).withAlpha (0.85f));
+                                g.setFont (TabLogicTheme::lcdFont (8.2f));
+                                g.drawText ("T" + juce::String (secTk + 1), static_cast<int> (sx1 + 4),
+                                            static_cast<int> (compBody.getY() + 1), 22, 12, juce::Justification::centredLeft);
+                            }
+                            if (si > 0 && sx1 > compBody.getX() + 2.0f && sx1 < compBody.getRight() - 2.0f)
+                            {
+                                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.85f));
+                                g.drawLine (sx1, compBody.getY(), sx1, compBody.getBottom(), 1.3f);
+                            }
+                        }
                     }
                 }
             }
@@ -3961,29 +4018,54 @@ void TimelineView::paint (juce::Graphics& g)
             for (int tk = 0; tk < nTakes; ++tk)
             {
                 const float laneY = y + trackHeight + static_cast<float> (tk) * kTakeLaneH;
-                const bool activeTk = (! isComp && curTake == tk);
+                const bool activeWholeTk = (! isComp && curTake == tk);
 
-                // Left take lane header
-                g.setColour (activeTk ? TabLogicTheme::kHeaderBg.brighter (0.10f) : TabLogicTheme::kPanelDark);
+                // Count if this take contributes any slice to the active Logic Quick-Swipe Comp!
+                bool usedInComp = false;
+                if (isComp && activeCompTree.isValid())
+                    for (int si = 0; si < activeCompTree.getNumChildren(); ++si)
+                        if (static_cast<int> (activeCompTree.getChild (si).getProperty (te::IDs::takeIndex, -1)) == tk)
+                            { usedInComp = true; break; }
+
+                const bool anyActive = (activeWholeTk || usedInComp);
+                const juce::Colour logicBlue (0xff2b7eb8);
+                const juce::Colour logicGlow (0xff6ad8ff);
+
+                // Left take lane header (spacious 52px Logic Pro take row!)
+                g.setColour (anyActive ? TabLogicTheme::kHeaderBg.brighter (0.08f) : TabLogicTheme::kPanelDark.darker (0.10f));
                 g.fillRect (0.0f, laneY, kHeaderW - 1.0f, kTakeLaneH - 1.0f);
-                g.setColour (activeTk ? TabLogicTheme::kAmberTape : (isComp ? juce::Colour (0xff36c9b8) : tCol.withAlpha (0.5f)));
-                g.fillRect (14.0f, laneY + 4.0f, 3.0f, kTakeLaneH - 8.0f);
-                g.setColour (activeTk ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream);
-                g.setFont (TabLogicTheme::uiFont (10.0f, activeTk));
-                g.drawText ("Take " + juce::String (tk + 1) + (activeTk ? " (Active)" : (isComp ? " (Comp)" : "")),
-                            24, static_cast<int> (laneY), static_cast<int> (kHeaderW) - 32,
-                            static_cast<int> (kTakeLaneH), juce::Justification::centredLeft);
+                g.setColour (activeWholeTk ? TabLogicTheme::kAmberTape : (usedInComp ? logicGlow : TabLogicTheme::kWalnutEdge.withAlpha (0.45f)));
+                g.fillRect (14.0f, laneY + 6.0f, 3.5f, kTakeLaneH - 12.0f);
 
-                // Right take lane region
-                g.setColour (TabLogicTheme::kForestBg.darker (0.18f));
+                g.setColour (anyActive ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.65f));
+                g.setFont (TabLogicTheme::uiFont (10.8f, anyActive));
+                g.drawText ("Take " + juce::String (tk + 1),
+                            26, static_cast<int> (laneY + 7), 110, 18, juce::Justification::centredLeft);
+
+                // Crisp Logic status badge in take lane header
+                const juce::String statusTxt = activeWholeTk ? "ACTIVE TAKE" : (usedInComp ? "IN COMP" : "INACTIVE");
+                g.setColour (activeWholeTk ? TabLogicTheme::kAmberTape : (usedInComp ? logicGlow : TabLogicTheme::kMutedCream.withAlpha (0.42f)));
+                g.setFont (TabLogicTheme::lcdFont (8.2f));
+                g.drawText (statusTxt, 26, static_cast<int> (laneY + 27), 110, 14, juce::Justification::centredLeft);
+
+                // Right take lane canvas (dark Logic Pro dimmed base!)
+                g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
                 g.fillRect (gridX, laneY, gridW, kTakeLaneH - 1.0f);
 
                 juce::Rectangle<float> tr (cx1, laneY + 3.0f, cw, kTakeLaneH - 6.0f);
-                g.setColour (activeTk ? tCol.withAlpha (0.48f) : tCol.darker (0.52f).withAlpha (0.45f));
-                g.fillRoundedRectangle (tr, 4.0f);
+                // Dimmed inactive base (high contrast against bright selected Comp phrases!)
+                g.setColour (activeWholeTk ? logicBlue.withAlpha (0.65f) : juce::Colour (0xff1a2224).withAlpha (0.85f));
+                g.fillRoundedRectangle (tr, 4.5f);
 
-                // Highlight exact Logic Pro Comp sections contributed by this take!
-                if (isComp && activeCompTree.isValid())
+                // Highlight exact Logic Pro Quick-Swipe Comp sections contributed by this take!
+                std::vector<std::pair<float, float>> activeSpans;
+                if (activeWholeTk)
+                {
+                    activeSpans.push_back ({ tr.getX(), tr.getRight() });
+                    g.setColour (logicGlow);
+                    g.fillRect (tr.getX() + 1.0f, tr.getY(), tr.getWidth() - 2.0f, 2.8f);
+                }
+                else if (isComp && activeCompTree.isValid())
                 {
                     for (int si = 0; si < activeCompTree.getNumChildren(); ++si)
                     {
@@ -3995,16 +4077,20 @@ void TimelineView::paint (juce::Graphics& g)
                             const float sx2 = juce::jmin (tr.getRight(), timeToX (cStart + srng.getEnd(), gridX, gridW));
                             if (sx2 > sx1 + 1.0f)
                             {
-                                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.36f));
+                                activeSpans.push_back ({ sx1, sx2 });
+                                juce::ColourGradient sg (logicBlue.brighter (0.12f).withAlpha (0.82f), sx1, tr.getY(),
+                                                         logicBlue.darker (0.18f).withAlpha (0.78f),  sx1, tr.getBottom(), false);
+                                g.setGradientFill (sg);
                                 g.fillRoundedRectangle (sx1, tr.getY(), sx2 - sx1, tr.getHeight(), 3.0f);
-                                g.setColour (TabLogicTheme::kAmberTape);
-                                g.fillRect (sx1, tr.getY(), sx2 - sx1, 2.2f);
+                                // Signature Logic Pro bright top highlight bar on active Comp phrases!
+                                g.setColour (logicGlow);
+                                g.fillRect (sx1, tr.getY(), sx2 - sx1, 3.0f);
                             }
                         }
                     }
                 }
 
-                // Draw real cached audio waveform inside each take lane!
+                // Draw real cached audio waveform inside each take lane (bright inside active phrases, dimmed outside!)
                 if (tk < takesTree.getNumChildren())
                 {
                     const auto srcStr = takesTree.getChild (tk).getProperty (te::IDs::source).toString();
@@ -4016,23 +4102,46 @@ void TimelineView::paint (juce::Graphics& g)
                         const auto& peaks = getWaveformPeaks (takeFile);
                         if (! peaks.empty())
                         {
-                            const float midY = tr.getCentreY();
-                            const float maxH = tr.getHeight() * 0.42f;
+                            const float midY = tr.getCentreY() + 2.0f;
+                            const float maxH = (tr.getHeight() - 12.0f) * 0.46f;
                             const int nBins = static_cast<int> (peaks.size());
                             const float bw = tr.getWidth() / static_cast<float> (nBins);
-                            g.setColour ((activeTk ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream).withAlpha (activeTk ? 0.82f : 0.55f));
                             for (int b = 0; b < nBins; ++b)
                             {
+                                const float bx = tr.getX() + static_cast<float> (b) * bw;
+                                bool inActiveSpan = false;
+                                for (const auto& sp : activeSpans)
+                                    if (bx >= sp.first && bx <= sp.second) { inActiveSpan = true; break; }
+
                                 const float bh = juce::jmax (1.0f, peaks[static_cast<size_t> (b)] * maxH);
-                                g.fillRect (tr.getX() + static_cast<float> (b) * bw, midY - bh,
-                                            juce::jmax (1.0f, bw * 0.82f), bh * 2.0f);
+                                g.setColour (inActiveSpan ? TabLogicTheme::kCreamText.withAlpha (0.94f)
+                                                          : TabLogicTheme::kMutedCream.withAlpha (0.30f));
+                                g.fillRect (bx, midY - bh, juce::jmax (1.1f, bw * 0.84f), bh * 2.0f);
                             }
                         }
                     }
                 }
 
-                g.setColour (activeTk ? TabLogicTheme::kAmberTape : tCol.withAlpha (0.55f));
-                g.drawRoundedRectangle (tr, 4.0f, activeTk ? 1.4f : 0.8f);
+                // Draw draggable vertical Logic Pro Comp Splice Boundaries across ALL takes!
+                if (isComp && activeCompTree.isValid())
+                {
+                    for (int si = 0; si + 1 < activeCompTree.getNumChildren(); ++si)
+                    {
+                        const auto srng = compMgr.getSectionTimes (activeCompTree.getChild (si));
+                        const float bx = timeToX (cStart + srng.getEnd(), gridX, gridW);
+                        if (bx > tr.getX() + 2.0f && bx < tr.getRight() - 2.0f)
+                        {
+                            const bool isDraggedEdge = (dragMode == DragMode::SlideCompBoundary && swipedTakeClip == expClip && draggedCompSectionIdx == si);
+                            g.setColour (isDraggedEdge ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText.withAlpha (0.72f));
+                            g.drawLine (bx, tr.getY(), bx, tr.getBottom(), isDraggedEdge ? 2.2f : 1.2f);
+                            // Crisp top edit-handle pip
+                            g.fillRect (bx - 2.5f, tr.getY(), 5.0f, 5.0f);
+                        }
+                    }
+                }
+
+                g.setColour (anyActive ? logicGlow.withAlpha (0.60f) : TabLogicTheme::kWalnutEdge.withAlpha (0.40f));
+                g.drawRoundedRectangle (tr, 4.5f, anyActive ? 1.1f : 0.8f);
 
                 // Live Quick-Swipe Comp drag highlight
                 if (dragMode == DragMode::QuickSwipeTake && swipedTakeClip == expClip && swipedTakeIdx == tk)
@@ -4041,16 +4150,16 @@ void TimelineView::paint (juce::Graphics& g)
                     const double s2 = juce::jmax (swipeStartRelSec, swipeCurRelSec);
                     const float sx1 = timeToX (cStart + s1, gridX, gridW);
                     const float sx2 = timeToX (cStart + s2, gridX, gridW);
-                    g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.45f));
+                    g.setColour (logicGlow.withAlpha (0.36f));
                     g.fillRoundedRectangle (sx1, tr.getY(), juce::jmax (4.0f, sx2 - sx1), tr.getHeight(), 3.0f);
-                    g.setColour (TabLogicTheme::kAmberTape);
-                    g.drawRoundedRectangle (sx1, tr.getY(), juce::jmax (4.0f, sx2 - sx1), tr.getHeight(), 3.0f, 1.4f);
+                    g.setColour (TabLogicTheme::kLcdText);
+                    g.drawRoundedRectangle (sx1, tr.getY(), juce::jmax (4.0f, sx2 - sx1), tr.getHeight(), 3.0f, 1.5f);
                 }
 
-                g.setColour (TabLogicTheme::kCreamText.withAlpha (0.88f));
-                g.setFont (TabLogicTheme::uiFont (8.8f, activeTk));
-                g.drawText ("Take " + juce::String (tk + 1) + "  (Click: select  |  Drag: Quick-Swipe Comp)",
-                            tr.toNearestInt().reduced (6, 1), juce::Justification::topLeft, true);
+                g.setColour (anyActive ? TabLogicTheme::kCreamText.withAlpha (0.92f) : TabLogicTheme::kMutedCream.withAlpha (0.58f));
+                g.setFont (TabLogicTheme::uiFont (9.2f, anyActive));
+                g.drawText ("Take " + juce::String (tk + 1) + "   (Drag to Quick-Swipe  |  Drag edit line to slide  |  Click to select)",
+                            tr.toNearestInt().reduced (7, 3), juce::Justification::topLeft, true);
 
                 g.setColour (TabLogicTheme::kGridSub);
                 g.drawHorizontalLine (static_cast<int> (laneY + kTakeLaneH - 1.0f), 0.0f, bounds.getWidth());
@@ -4223,6 +4332,37 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     }
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
+        // Check hover over Logic Pro Take Lane Comp splice boundaries -> LeftRightResizeCursor!
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        const int hovTi = trackIndexAtY (e.position.y, tracks);
+        if (hovTi >= 0 && hovTi < tracks.size())
+        {
+            const float rowY = getTrackRowY (hovTi, tracks);
+            if (e.position.y >= rowY + trackHeight)
+            {
+                if (auto* expClip = getExpandedTakeClip (*tracks[hovTi]))
+                {
+                    auto& cm = expClip->getCompManager();
+                    if (cm.isCurrentTakeComp())
+                    {
+                        const double cStart = expClip->getPosition().getStart().inSeconds();
+                        const auto compTree = cm.getActiveTakeTree();
+                        for (int si = 0; si + 1 < compTree.getNumChildren(); ++si)
+                        {
+                            const float bx = timeToX (cStart + cm.getSectionTimes (compTree.getChild (si)).getEnd(), gridX, gridW);
+                            if (std::abs (e.position.x - bx) <= 7.0f)
+                            {
+                                setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                                return;
+                            }
+                        }
+                    }
+                    setMouseCursor (juce::MouseCursor::IBeamCursor);
+                    return;
+                }
+            }
+        }
+
         const GridTool previewTool = e.mods.isCommandDown()
                                          ? (rightTool == GridTool::ContextMenu ? GridTool::Scissors : rightTool)
                                          : leftTool;
@@ -4637,7 +4777,11 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 3.2. Expanded Take Folder Lanes (right side): Click selects take, Drag horizontally Quick-Swipes a Comp phrase!
+    // 3.2. Expanded Take Folder Lanes (right side):
+    //      - Right-click opens full Logic Pro Take Folder Menu
+    //      - Drag any vertical Comp splice line to slide crossfade boundary between takes!
+    //      - Drag horizontally across any take lane to Quick-Swipe Comp that phrase!
+    //      - Single-click selects that entire take cleanly!
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
         auto tracks = TrackSendsState::getMusicalTracks (edit);
@@ -4650,10 +4794,36 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             {
                 if (auto* expClip = getExpandedTakeClip (*tracks[ti]))
                 {
+                    if (e.mods.isPopupMenu())
+                    {
+                        showTakeFolderMenu (*expClip, ti);
+                        return;
+                    }
+
+                    const double cStart = expClip->getPosition().getStart().inSeconds();
+                    auto& cm = expClip->getCompManager();
+                    if (cm.isCurrentTakeComp())
+                    {
+                        const auto compTree = cm.getActiveTakeTree();
+                        for (int si = 0; si + 1 < compTree.getNumChildren(); ++si)
+                        {
+                            const float bx = timeToX (cStart + cm.getSectionTimes (compTree.getChild (si)).getEnd(), gridX, gridW);
+                            if (std::abs (e.position.x - bx) <= 7.0f)
+                            {
+                                swipedTakeClip = expClip;
+                                draggedCompSectionIdx = si;
+                                dragMode = DragMode::SlideCompBoundary;
+                                selectedClip = expClip;
+                                repaint();
+                                return;
+                            }
+                        }
+                    }
+
                     const int tkIdx = static_cast<int> ((localY - trackHeight) / kTakeLaneH);
                     if (tkIdx >= 0 && tkIdx < expClip->getNumTakes (false))
                     {
-                        const double relSec = juce::jmax (0.0, xToTime (e.position.x, gridX, gridW) - expClip->getPosition().getStart().inSeconds());
+                        const double relSec = juce::jmax (0.0, xToTime (e.position.x, gridX, gridW) - cStart);
                         swipedTakeClip = expClip;
                         swipedTakeIdx  = tkIdx;
                         swipeStartRelSec = relSec;
@@ -5128,6 +5298,13 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         TabLogicFlexWarp::moveWarpMarker (*draggedWarpClip, draggedWarpMarkerIdx, targetRel);
         repaint();
     }
+    else if (dragMode == DragMode::SlideCompBoundary && swipedTakeClip != nullptr && draggedCompSectionIdx >= 0)
+    {
+        const double startS = swipedTakeClip->getPosition().getStart().inSeconds();
+        const double relSec = xToTime (e.position.x, gridX, gridW) - startS;
+        TabLogicAudioRecording::slideCompBoundary (*swipedTakeClip, draggedCompSectionIdx, relSec);
+        repaint();
+    }
     else if (dragMode == DragMode::QuickSwipeTake && swipedTakeClip != nullptr && swipedTakeIdx >= 0)
     {
         const double startS = swipedTakeClip->getPosition().getStart().inSeconds();
@@ -5261,14 +5438,26 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
 
 void TimelineView::mouseUp (const juce::MouseEvent&)
 {
+    if (dragMode == DragMode::SlideCompBoundary)
+    {
+        swipedTakeClip = nullptr;
+        draggedCompSectionIdx = -1;
+    }
     if (dragMode == DragMode::QuickSwipeTake && swipedTakeClip != nullptr && swipedTakeIdx >= 0)
     {
         const double s1 = juce::jmin (swipeStartRelSec, swipeCurRelSec);
         const double s2 = juce::jmax (swipeStartRelSec, swipeCurRelSec);
-        if (s2 - s1 >= 0.08)
+        if (s2 - s1 >= 0.06)
+        {
             TabLogicAudioRecording::quickSwipeCompSection (*swipedTakeClip, swipedTakeIdx, s1, s2);
+            if (onStatusMessage)
+                onStatusMessage ("Quick-Swipe Comp: Assigned phrase to Take " + juce::String (swipedTakeIdx + 1)
+                                 + " (drag vertical edit lines to adjust splice, or click Bounce to merge)");
+        }
         else
+        {
             swipedTakeClip->setCurrentTake (swipedTakeIdx);
+        }
         swipedTakeClip = nullptr;
         swipedTakeIdx = -1;
     }

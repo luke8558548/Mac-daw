@@ -106,13 +106,13 @@ public:
 
 private:
     enum class DragMode { None, ScrubPlayhead, MarqueeSelect, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
-                          MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake,
+                          MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake, SlideCompBoundary,
                           MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeDisclosure, TakeBadge, TakeBounceBtn, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
 
-    static constexpr float kTakeLaneH = 38.0f;
+    static constexpr float kTakeLaneH = 52.0f;
     float getTrackRowHeight (const te::AudioTrack& track) const;
     float getTrackRowY (int trackIdx, const juce::Array<te::AudioTrack*>& tracks) const;
     int   trackIndexAtY (float y, const juce::Array<te::AudioTrack*>& tracks) const;
@@ -257,6 +257,7 @@ private:
     int draggedWarpMarkerIdx = -1;
     te::WaveAudioClip* swipedTakeClip = nullptr;
     int swipedTakeIdx = -1;
+    int draggedCompSectionIdx = -1;
     double swipeStartRelSec = 0.0;
     double swipeCurRelSec = 0.0;
 
