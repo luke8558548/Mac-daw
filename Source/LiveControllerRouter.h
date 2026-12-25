@@ -169,8 +169,10 @@ public:
         std::array<juce::String, 4> layerNames { "1. Piano", "2. Pad", "3. Lead", "4. Bass" };
         std::array<bool, 6> fxOn { false, false, true, false, true, true };
         std::array<juce::String, 6> fxActiveNames { "Chorus", "Warm Tube", "Stage EQ", "1/4 Delay", "Hall", "Optical Comp" };
-        std::array<int, 12> fxVals { 35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32 };
+        std::array<int, 14> fxVals { 35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32, 65, 65 };
         std::array<int, 8> macros { 55, 85, 45, 25, 40, 24, 30, 65 };
+        int masterVol = 91; // 0..100 (-60..+6 dB, 91 = 0.0 dB)
+        bool masterMute = false;
     };
 
     static juce::String toCompactJson (const StateSnapshot& s)
@@ -217,6 +219,8 @@ public:
         o->setProperty ("fxNames", fxn);
         o->setProperty ("fxVals", fxv);
         o->setProperty ("macros", macs);
+        o->setProperty ("masterVol", s.masterVol);
+        o->setProperty ("masterMute", s.masterMute);
         return juce::JSON::toString (juce::var (o), true);
     }
 

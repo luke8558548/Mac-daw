@@ -1136,39 +1136,78 @@ private fun FatStageFader(
 ) {
     val haptic = LocalHapticFeedback.current
     var latestVal by remember { mutableFloatStateOf(value) }
-    var lastDetent by remember { mutableStateOf(false) }
+    var lastDetentId by remember { mutableIntStateOf(-1) }
     LaunchedEffect(value) { latestVal = value }
+
+    // Key dB magnetic latch points for -60..+6 dB volume faders:
+    //  0 dB = 60/66 (0.9091f) -> strong magnetic latch (+/- 0.036)
+    // -6 dB = 54/66 (0.8182f) -> gentle detent (+/- 0.015)
+    // -12 dB = 48/66 (0.7273f) -> gentle detent (+/- 0.014)
+    // -24 dB = 36/66 (0.5455f) -> gentle detent (+/- 0.012)
+    fun applyDbLatch(raw: Float): Pair<Float, Int> {
+        if (!showUnityTick) return raw to -1
+        val detents = listOf(
+            Triple(0, 0.9091f, 0.036f),  // 0 dB strong magnetic lock!
+            Triple(1, 0.8182f, 0.015f),  // -6 dB key landmark
+            Triple(2, 0.7273f, 0.014f),  // -12 dB key landmark
+            Triple(3, 0.5455f, 0.012f)   // -24 dB key landmark
+        )
+        for ((id, target, radius) in detents) {
+            if (kotlin.math.abs(raw - target) <= radius) {
+                return target to id
+            }
+        }
+        return raw to -1
+    }
+
+    val isAtUnity = showUnityTick && kotlin.math.abs(value - 0.9091f) < 0.015f
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(BgDeepForest)
-            .border(1.dp, if (enabled) accent.copy(alpha = 0.45f) else WalnutEdge, RoundedCornerShape(7.dp))
-            .pointerInput(enabled) {
-                detectTapGestures { offset ->
-                    val norm = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    latestVal = norm
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onChange(norm)
-                    onChangeFinished(norm)
-                }
+            .border(
+                width = if (isAtUnity && enabled) 1.8.dp else 1.dp,
+                color = if (isAtUnity && enabled) AmberTape else if (enabled) accent.copy(alpha = 0.45f) else WalnutEdge,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .pointerInput(enabled, showUnityTick) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        val resetVal = if (showUnityTick) 0.9091f else 0.5f
+                        latestVal = resetVal
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onChange(resetVal)
+                        onChangeFinished(resetVal)
+                    },
+                    onTap = { offset ->
+                        val raw = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val (snapped, detentId) = applyDbLatch(raw)
+                        latestVal = snapped
+                        haptic.performHapticFeedback(if (detentId == 0) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
+                        onChange(snapped)
+                        onChangeFinished(snapped)
+                    }
+                )
             }
-            .pointerInput(enabled) {
+            .pointerInput(enabled, showUnityTick) {
                 detectHorizontalDragGestures(
                     onDragEnd = { onChangeFinished(latestVal) },
                     onDragCancel = { onChangeFinished(latestVal) },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val norm = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val nearUnity = showUnityTick && kotlin.math.abs(norm - 0.909f) < 0.025f
-                        if (nearUnity && !lastDetent) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val raw = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val (snapped, detentId) = applyDbLatch(raw)
+                        if (detentId != -1 && detentId != lastDetentId) {
+                            haptic.performHapticFeedback(
+                                if (detentId == 0) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
+                            )
                         }
-                        lastDetent = nearUnity
-                        latestVal = norm
-                        onChange(norm)
+                        lastDetentId = detentId
+                        latestVal = snapped
+                        onChange(snapped)
                     }
                 )
             }
@@ -1179,11 +1218,10 @@ private fun FatStageFader(
             val fillW = (w * value.coerceIn(0f, 1f)).coerceAtLeast(0f)
             val fillCol = if (enabled) accent else MutedCream.copy(alpha = 0.35f)
 
-            // Glowing fill gradient bar
             if (fillW > 2f) {
                 drawRoundRect(
                     brush = Brush.horizontalGradient(
-                        listOf(fillCol.copy(alpha = 0.35f), fillCol.copy(alpha = 0.85f)),
+                        listOf(fillCol.copy(alpha = 0.36f), fillCol.copy(alpha = 0.88f)),
                         startX = 0f,
                         endX = fillW
                     ),
@@ -1192,23 +1230,25 @@ private fun FatStageFader(
                 )
             }
 
-            // Optional 0 dB unity reference tick (at ~90.9% for -60..+6 dB range)
+            // Visual calibrated dB detent ticks (-24, -12, -6, and bright Champagne Amber 0 dB!)
             if (showUnityTick) {
-                val ux = w * 0.909f
-                drawLine(
-                    color = CreamText.copy(alpha = 0.45f),
-                    start = Offset(ux, 4f),
-                    end = Offset(ux, h - 4f),
-                    strokeWidth = 2f
-                )
+                val ticks = listOf(0.5455f to false, 0.7273f to false, 0.8182f to false, 0.9091f to true)
+                ticks.forEach { (pos, isZero) ->
+                    val tx = w * pos
+                    drawLine(
+                        color = if (isZero) AmberTape.copy(alpha = 0.95f) else CreamText.copy(alpha = 0.38f),
+                        start = Offset(tx, if (isZero) 2f else 7f),
+                        end = Offset(tx, if (isZero) h - 2f else h - 7f),
+                        strokeWidth = if (isZero) 3f else 1.6f
+                    )
+                }
             }
 
-            // Tactile metallic thumb indicator line
-            val thumbX = fillW.coerceIn(6f, (w - 6f).coerceAtLeast(6f))
+            val thumbX = fillW.coerceIn(7f, (w - 7f).coerceAtLeast(7f))
             drawRoundRect(
-                color = if (enabled) Color.White else MutedCream,
-                topLeft = Offset(thumbX - 3f, 3f),
-                size = Size(6f, h - 6f),
+                color = if (isAtUnity && enabled) LcdText else if (enabled) Color.White else MutedCream,
+                topLeft = Offset(thumbX - 3.5f, 3f),
+                size = Size(7f, h - 6f),
                 cornerRadius = CornerRadius(4f, 4f)
             )
         }
@@ -1218,36 +1258,36 @@ private fun FatStageFader(
 @Composable
 private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big: Boolean = true) {
     val haptic = LocalHapticFeedback.current
-    val faderHeight = if (big) 40.dp else 32.dp
-    val btnWidth = if (big) 58.dp else 50.dp
-    val btnHeight = if (big) 50.dp else 44.dp
-    ConsoleCard(title = "LAYERS  (ON / MUTE  &  VOLUME FADERS)") {
+    val faderHeight = if (big) 44.dp else 36.dp
+    val btnWidth = if (big) 78.dp else 64.dp
+    val btnHeight = if (big) 60.dp else 52.dp
+    ConsoleCard(title = "LAYERS  &  MASTER OUTPUT  (0 dB LATCH  •  2× TAP = 0 dB)") {
         Column(verticalArrangement = Arrangement.spacedBy(if (big) 10.dp else 8.dp)) {
             for (i in 0..3) {
                 val on = stage.layerOn.getOrElse(i) { false }
                 val vol = stage.layerVols.getOrElse(i) { 85 }
                 val accent = LayerColors[i]
                 val db = (-60.0 + (vol / 100.0) * 66.0)
-                val dbLabel = if (vol <= 1) "-inf" else String.format("%+.1fdB", db)
+                val dbLabel = if (vol <= 1) "-inf" else if (kotlin.math.abs(db) < 0.35) "0.0 dB" else String.format("%+.1f dB", db)
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (on) HeaderBg else CardDark)
-                        .border(1.dp, if (on) accent.copy(alpha = 0.7f) else WalnutEdge, RoundedCornerShape(9.dp))
+                        .border(1.2.dp, if (on) accent.copy(alpha = 0.72f) else WalnutEdge, RoundedCornerShape(10.dp))
                         .padding(horizontal = 9.dp, vertical = if (big) 9.dp else 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // ON / M (Mute) Toggle Button matching Prosody Stage desktop!
+                    // GIANT ON / M (Mute) Toggle Switch for easy dark-stage tapping!
                     Box(
                         modifier = Modifier
                             .width(btnWidth)
                             .height(btnHeight)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (on) accent.copy(alpha = 0.90f) else Color(0xFF4A201E))
-                            .border(1.5.dp, if (on) Color.White.copy(alpha = 0.55f) else NordRed, RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (on) accent.copy(alpha = 0.92f) else Color(0xFF4A201E))
+                            .border(2.dp, if (on) Color.White.copy(alpha = 0.65f) else NordRed, RoundedCornerShape(9.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 conn.sendCommand("layer", i.toString())
@@ -1255,31 +1295,40 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (on) "ON" else "M",
+                            text = if (on) "ON" else "OFF",
                             color = if (on) Color.Black else Color(0xFFFFB2AC),
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (big) 16.sp else 14.sp
+                            fontSize = if (big) 17.sp else 15.sp
                         )
                     }
 
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = stage.layerNames.getOrElse(i) { "Layer ${i + 1}" },
                                 color = if (on) CreamText else MutedCream,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = if (big) 14.sp else 12.sp
+                                fontSize = if (big) 14.sp else 13.sp
                             )
-                            Text(
-                                text = dbLabel,
-                                color = if (on) accent else MutedCream,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (big) 13.sp else 11.sp
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "-24  -12  -6  0",
+                                    color = MutedCream.copy(alpha = 0.55f),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp
+                                )
+                                Text(
+                                    text = dbLabel,
+                                    color = if (kotlin.math.abs(db) < 0.35 && on) LcdText else if (on) accent else MutedCream,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = if (big) 13.sp else 12.sp
+                                )
+                            }
                         }
                         FatStageFader(
                             value = vol / 100f,
@@ -1297,6 +1346,90 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big
                             }
                         )
                     }
+                }
+            }
+
+            // Dedicated MASTER OUTPUT Fader (Champagne Amber Console Bus!)
+            val masterOn = !stage.masterMute
+            val mDb = (-60.0 + (stage.masterVol / 100.0) * 66.0)
+            val mDbLabel = if (stage.masterMute) "MUTED" else if (stage.masterVol <= 1) "-inf" else if (kotlin.math.abs(mDb) < 0.35) "0.0 dB" else String.format("%+.1f dB", mDb)
+            HorizontalDivider(color = WalnutBright.copy(alpha = 0.55f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1D241E))
+                    .border(1.8.dp, if (masterOn) AmberTape else NordRed, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 9.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(btnWidth)
+                        .height(btnHeight)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (masterOn) AmberTape else NordRed)
+                        .border(2.dp, if (masterOn) LcdText else Color.White.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            conn.sendCommand("mmute")
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (masterOn) "MST" else "MUTE",
+                        color = if (masterOn) Color.Black else Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = if (big) 16.sp else 14.sp
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("MASTER OUTPUT", color = LcdText, fontWeight = FontWeight.ExtraBold, fontSize = if (big) 15.sp else 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(CardDark)
+                                    .border(1.dp, WalnutBright, RoundedCornerShape(5.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        conn.sendCommand("mvol", "91", "", forceSend = true)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("0 dB", color = AmberTape, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                            }
+                            Text(
+                                text = mDbLabel,
+                                color = if (masterOn) LcdText else Color(0xFFFF8F87),
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (big) 14.sp else 12.sp
+                            )
+                        }
+                    }
+                    FatStageFader(
+                        value = stage.masterVol / 100f,
+                        accent = AmberTape,
+                        enabled = masterOn,
+                        height = if (big) 48.dp else 40.dp,
+                        showUnityTick = true,
+                        onChange = { f ->
+                            val pct = (f * 100f).toInt().coerceIn(0, 100)
+                            conn.sendCommand("mvol", pct.toString(), "", throttleKey = "mvol")
+                        },
+                        onChangeFinished = { f ->
+                            val pct = (f * 100f).toInt().coerceIn(0, 100)
+                            conn.sendCommand("mvol", pct.toString(), "", forceSend = true)
+                        }
+                    )
                 }
             }
         }
@@ -1362,20 +1495,22 @@ private fun SimpleLiveFxCard(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(if (on) accent else BgDeepForest)
-                                        .border(1.2.dp, if (on) Color.White.copy(alpha = 0.5f) else WalnutEdge, RoundedCornerShape(7.dp))
+                                        .widthIn(min = 82.dp)
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (on) accent else Color(0xFF3E1C1B))
+                                        .border(1.8.dp, if (on) Color.White.copy(alpha = 0.65f) else NordRed, RoundedCornerShape(8.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             conn.sendCommand("fxon", m.toString())
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = if (on) "ON" else "OFF",
-                                        color = if (on) Color.Black else MutedCream,
+                                        color = if (on) Color.Black else Color(0xFFFFB2AC),
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp
+                                        fontSize = 15.sp
                                     )
                                 }
                             }
@@ -1512,20 +1647,22 @@ private fun NordFxRackCard(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(if (on) accent else BgDeepForest)
-                                        .border(1.dp, if (on) Color.White.copy(alpha = 0.4f) else WalnutEdge, RoundedCornerShape(5.dp))
+                                        .widthIn(min = 72.dp)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (on) accent else Color(0xFF3E1C1B))
+                                        .border(1.5.dp, if (on) Color.White.copy(alpha = 0.55f) else NordRed, RoundedCornerShape(7.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             conn.sendCommand("fxon", m.toString())
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = if (on) "ON" else "OFF",
-                                        color = if (on) Color.Black else MutedCream,
+                                        color = if (on) Color.Black else Color(0xFFFFB2AC),
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 10.sp
+                                        fontSize = 13.sp
                                     )
                                 }
                             }

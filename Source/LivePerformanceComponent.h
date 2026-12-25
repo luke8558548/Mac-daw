@@ -3538,6 +3538,21 @@ private:
             if (li >= 0 && li < 4)
                 keysLayers[static_cast<size_t> (li)].volSlider.setValue (-60.0 + norm * 66.0, juce::sendNotificationSync);
         }
+        else if (cmd == "mvol")
+        {
+            const float norm = juce::jlimit (0.0f, 1.0f, a1.getFloatValue() / 100.0f);
+            remoteMasterVolDb = -60.0f + norm * 66.0f;
+            if (edit != nullptr)
+                if (auto mv = edit->getMasterVolumePlugin())
+                    mv->setVolumeDb (remoteMasterMuted ? -96.0f : remoteMasterVolDb);
+        }
+        else if (cmd == "mmute")
+        {
+            remoteMasterMuted = ! remoteMasterMuted;
+            if (edit != nullptr)
+                if (auto mv = edit->getMasterVolumePlugin())
+                    mv->setVolumeDb (remoteMasterMuted ? -96.0f : remoteMasterVolDb);
+        }
         else if (cmd == "fxon")
         {
             const int mi = a1.getIntValue();
@@ -3686,15 +3701,22 @@ private:
             snap.fxOn[static_cast<size_t> (m)]          = fxOnBtns[static_cast<size_t> (m)].getToggleState();
             snap.fxActiveNames[static_cast<size_t> (m)] = fxSourceBoxes[static_cast<size_t> (m)].getText().upToFirstOccurrenceOf ("  [", false, false);
         }
-        NordRotaryKnob* knobs[12] = {
+        NordRotaryKnob* knobs[14] = {
             fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
             fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
-            fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get()
+            fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get(),
+            fxDelayLoPassK.get(), fxRevHighCutK.get()
         };
-        for (int k = 0; k < 12; ++k)
+        for (int k = 0; k < 14; ++k)
             snap.fxVals[static_cast<size_t> (k)] = knobs[k] != nullptr ? juce::roundToInt (knobs[k]->getValue() * 100.0f) : 50;
         for (int i = 0; i < 8; ++i)
             snap.macros[static_cast<size_t> (i)] = juce::roundToInt (macroKnobs[static_cast<size_t> (i)]->getValue() * 100.0f);
+        float mDb = remoteMasterVolDb;
+        if (edit != nullptr && ! remoteMasterMuted)
+            if (auto mv = edit->getMasterVolumePlugin())
+                mDb = juce::jlimit (-60.0f, 6.0f, mv->getVolumeDb());
+        snap.masterVol  = juce::jlimit (0, 100, juce::roundToInt (((mDb + 60.0f) / 66.0f) * 100.0f));
+        snap.masterMute = remoteMasterMuted;
 
         if (needHttp)
             tabletRemote.updateSnapshot (snap);
@@ -5857,6 +5879,8 @@ private:
     LiveAmbientDroneEngine droneEngine;
     LiveTabletRemoteServer tabletRemote;
     LiveBluetoothRemote    bleRemote;
+    float                  remoteMasterVolDb = 0.0f;
+    bool                   remoteMasterMuted = false;
 
     // Header
     juce::TextButton hubBtn          { "Hub" };
