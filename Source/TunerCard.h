@@ -20,7 +20,7 @@ public:
     {
         ring.fill (0.0f);
         setSize (150, 36);
-        startTimerHz (15);
+        startTimerHz (60);
     }
 
     ~TunerCard() override
@@ -76,7 +76,9 @@ public:
     /** Deterministic processing step (called by the 15 Hz UI timer or unit tests). */
     void processPendingSamples()
     {
-        timerCallback();
+        runPitchUpdate();
+        displayCents = cents;
+        inTuneGlow = (detectedHz > 0.0 && std::abs (cents) < 6.0) ? 1.0f : 0.0f;
     }
 
     void paint (juce::Graphics& g) override
@@ -84,11 +86,12 @@ public:
         auto b = getLocalBounds().toFloat();
         g.setColour (TabLogicTheme::kPanelDark);
         g.fillRoundedRectangle (b, 5.0f);
-        g.setColour (TabLogicTheme::kWalnutEdge);
-        g.drawRoundedRectangle (b.reduced (0.5f), 5.0f, 1.0f);
+        const auto borderCol = TabLogicTheme::kWalnutEdge.interpolatedWith (juce::Colour (0xff46c77c), inTuneGlow * 0.85f);
+        g.setColour (borderCol);
+        g.drawRoundedRectangle (b.reduced (0.5f), 5.0f, 1.0f + inTuneGlow * 0.6f);
 
         const int topH = juce::jmax (16, getHeight() - 14);
-        g.setColour (TabLogicTheme::kLcdText);
+        g.setColour (TabLogicTheme::kLcdText.interpolatedWith (juce::Colour (0xff66e09a), inTuneGlow * 0.7f));
         g.setFont (TabLogicTheme::lcdFont (13.5f));
         g.drawText (noteName, 7, 2, 44, topH, juce::Justification::centredLeft);
 
@@ -97,7 +100,7 @@ public:
         const auto hzStr = detectedHz > 0.0 ? (juce::String (detectedHz, 1) + " Hz") : "440 Hz";
         g.drawText (hzStr, 50, 2, getWidth() - 56, topH, juce::Justification::centredRight);
 
-        // Cents meter bar
+        // Cents meter bar with silky 60fps damped needle + in-tune center glow!
         auto meter = b.reduced (6.0f, 4.0f).removeFromBottom (7.0f);
         g.setColour (TabLogicTheme::kPanelBg);
         g.fillRoundedRectangle (meter, 3.0f);
@@ -108,10 +111,16 @@ public:
 
         if (detectedHz > 0.0)
         {
-            const float norm = juce::jlimit (-1.0f, 1.0f, static_cast<float> (cents / 50.0));
+            const float norm = juce::jlimit (-1.0f, 1.0f, static_cast<float> (displayCents / 50.0));
             const float px = cx + norm * (meter.getWidth() * 0.46f);
-            const bool inTune = std::abs (cents) < 6.0;
-            g.setColour (inTune ? TabLogicTheme::kForestAccent : TabLogicTheme::kAmberTape);
+            const bool inTune = std::abs (displayCents) < 6.0;
+            const auto needleCol = inTune ? juce::Colour (0xff46c77c) : TabLogicTheme::kAmberTape;
+            if (inTuneGlow > 0.05f)
+            {
+                g.setColour (needleCol.withAlpha (0.28f * inTuneGlow));
+                g.fillRoundedRectangle (px - 7.0f, meter.getY() - 2.0f, 14.0f, meter.getHeight() + 4.0f, 3.5f);
+            }
+            g.setColour (needleCol);
             g.fillRoundedRectangle (px - 3.0f, meter.getY() - 1.0f, 6.0f, meter.getHeight() + 2.0f, 2.0f);
         }
     }
@@ -122,6 +131,23 @@ private:
     static constexpr int      kWindowSize = 2048;
 
     void timerCallback() override
+    {
+        // Smooth 60fps needle & in-tune lock glow physics!
+        const double tgtCents = (detectedHz > 0.0) ? cents : 0.0;
+        const float  tgtGlow  = (detectedHz > 0.0 && std::abs (cents) < 6.0) ? 1.0f : 0.0f;
+        const bool animDirty  = (std::abs (tgtCents - displayCents) > 0.15 || std::abs (tgtGlow - inTuneGlow) > 0.01f);
+        displayCents += (tgtCents - displayCents) * 0.28;
+        inTuneGlow   += (tgtGlow  - inTuneGlow)   * 0.22f;
+        if (animDirty && isVisible())
+            repaint();
+
+        // Run YIN DSP analysis at ~15 Hz (every 4th frame) so CPU stays whisper-light
+        if ((++yinDivider & 3) != 0)
+            return;
+        runPitchUpdate();
+    }
+
+    void runPitchUpdate()
     {
         const double sr = currentSampleRate.load (std::memory_order_relaxed);
         if (sr <= 0.0)
@@ -233,6 +259,9 @@ private:
     juce::String noteName = "--";
     double detectedHz = 0.0;
     double cents = 0.0;
+    double displayCents = 0.0;
+    float  inTuneGlow = 0.0f;
+    int    yinDivider = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TunerCard)
 };

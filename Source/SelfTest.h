@@ -1880,6 +1880,27 @@ namespace TabLogicSelfTest
                                      + ", removed=" + juce::String (araRemoved ? 1 : 0)
                                      + " [" + melAraDesc.pluginFormatName + " " + melAraDesc.version + "]");
                         }
+
+                        // 4R. Mastering Assistant Genre Presets, Distribution Targets & Transparent Tone Contour DSP
+                        {
+                            eng2.getPluginManager().createBuiltInType<ProsodyMasterAnalyzerPlugin>();
+                            auto mEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("master_assist.tracktionedit"));
+                            MasteringSuiteView mView (*mEdit);
+                            mView.setSize (1100, 280);
+                            const int gCount = mView.getGenrePresetCount();
+                            mView.selectGenrePreset (0, true); // Modern Worship / Anthem -> defaultDistId=4 (-12.0 LUFS)
+                            auto* an = mView.getOrCreateAnalyzer();
+                            const bool worshipOk = (an != nullptr && an->isAssistantToneEnabled()
+                                                    && std::abs (mView.getTargetLufs() + 12.0f) < 0.05f);
+                            mView.selectGenrePreset (7, false); // Church Live / Broadcast -> defaultDistId=3 (-14.0 LUFS)
+                            const bool streamOk = (an != nullptr && ! an->isAssistantToneEnabled()
+                                                   && std::abs (mView.getTargetLufs() + 14.0f) < 0.05f);
+                            r.check (gCount == 8 && worshipOk && streamOk,
+                                     "Mastering Assistant (8 Genre Presets, 7 Distribution Targets & Tone Contour Toggle)",
+                                     "genres=" + juce::String (gCount)
+                                     + ", worship=" + juce::String (worshipOk ? 1 : 0)
+                                     + ", stream=" + juce::String (streamOk ? 1 : 0));
+                        }
                     }
                 }
                 edit2.reset();

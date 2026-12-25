@@ -513,8 +513,16 @@ public:
             g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.72f));
             g.drawRoundedRectangle (cap, 3.0f, 0.9f);
 
+            // Tactile gold halo flash when a ProsodyVolumeSlider snaps onto 0.0 dB unity detent!
+            const float unityPulse = static_cast<float> (slider.getProperties().getWithDefault ("prosodyUnityPulse", 0.0));
+            if (unityPulse > 0.01f)
+            {
+                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.42f * unityPulse));
+                g.drawRoundedRectangle (cap.expanded (2.5f + (1.0f - unityPulse) * 4.0f), 4.5f, 1.6f);
+            }
+
             // Crisp glowing amber/cream center hairline
-            g.setColour (TabLogicTheme::kCreamText);
+            g.setColour (unityPulse > 0.05f ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
             g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.8f, cap.getWidth() - 6.0f, 1.6f);
             return;
         }
@@ -566,9 +574,16 @@ public:
                                      TabLogicTheme::kPanelDark.darker (0.14f), cap.getX(), cap.getBottom(), false);
             g.setGradientFill (cg);
             g.fillRoundedRectangle (cap, 3.0f);
+            // Tactile gold halo flash when a horizontal ProsodyVolumeSlider snaps onto 0.0 dB unity detent!
+            const float unityPulse = static_cast<float> (slider.getProperties().getWithDefault ("prosodyUnityPulse", 0.0));
+            if (unityPulse > 0.01f)
+            {
+                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.45f * unityPulse));
+                g.drawRoundedRectangle (cap.expanded (2.5f + (1.0f - unityPulse) * 4.0f), 4.5f, 1.5f);
+            }
             g.setColour (slider.isMouseOverOrDragging() ? TabLogicTheme::kLcdText : TabLogicTheme::kAmberEdge.withAlpha (0.78f));
             g.drawRoundedRectangle (cap, 3.0f, 0.95f);
-            g.setColour (TabLogicTheme::kCreamText);
+            g.setColour (unityPulse > 0.05f ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
             g.fillRect (cap.getCentreX() - 0.8f, cap.getY() + 3.0f, 1.6f, cap.getHeight() - 6.0f);
             return;
         }
@@ -592,17 +607,54 @@ namespace TabLogicFaderDetent
     }
 }
 
-struct ProsodyVolumeSlider : public juce::Slider
+struct ProsodyVolumeSlider : public juce::Slider,
+                             private juce::Timer
 {
     using juce::Slider::Slider;
+
+    ~ProsodyVolumeSlider() override { stopTimer(); }
 
     double snapValue (double attemptedValue, DragMode dragMode) override
     {
         if (dragMode != notDragging)
-            attemptedValue = TabLogicFaderDetent::applyUnityDetent (
+        {
+            const double snapped = TabLogicFaderDetent::applyUnityDetent (
                 attemptedValue, juce::ModifierKeys::getCurrentModifiers().isShiftDown());
+            if (snapped == 0.0 && ! wasAtUnity)
+            {
+                wasAtUnity = true;
+                unityPulseMs = juce::Time::getMillisecondCounterHiRes();
+                getProperties().set ("prosodyUnityPulse", 1.0);
+                if (! isTimerRunning()) startTimerHz (60);
+                repaint();
+            }
+            else if (snapped != 0.0)
+            {
+                wasAtUnity = false;
+            }
+            attemptedValue = snapped;
+        }
         return juce::Slider::snapValue (attemptedValue, dragMode);
     }
+
+private:
+    void timerCallback() override
+    {
+        const double elapsed = juce::Time::getMillisecondCounterHiRes() - unityPulseMs;
+        if (elapsed >= 240.0)
+        {
+            getProperties().set ("prosodyUnityPulse", 0.0);
+            stopTimer();
+        }
+        else
+        {
+            getProperties().set ("prosodyUnityPulse", 1.0 - (elapsed / 240.0));
+        }
+        repaint();
+    }
+
+    bool wasAtUnity = false;
+    double unityPulseMs = -1000.0;
 };
 
 struct TabLogicRightClickButton : public juce::TextButton

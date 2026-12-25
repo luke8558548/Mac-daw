@@ -296,7 +296,8 @@ private:
  *  - Drag any of the 8 color-coded nodes for Frequency & Gain
  *  - Scroll wheel over a node to adjust Q; Double-click to reset band; Right-click to toggle band!
  */
-class Stage8BandEqView : public juce::Component
+class Stage8BandEqView : public juce::Component,
+                         private juce::Timer
 {
 public:
     explicit Stage8BandEqView (Stage8BandEqPlugin* eqPlugin = nullptr) : plugin (eqPlugin)
@@ -309,7 +310,7 @@ public:
             if (plugin != nullptr)
                 plugin->setBypassed (bypassBtn.getToggleState());
             bypassBtn.setButtonText (bypassBtn.getToggleState() ? "Bypassed" : "EQ Active");
-            repaint();
+            startAnim();
         };
         addAndMakeVisible (bypassBtn);
 
@@ -325,7 +326,7 @@ public:
             const int id = presetBox.getSelectedId();
             if (id == 10) plugin->resetFlat();
             else          plugin->applyPreset (id);
-            repaint();
+            startAnim();
         };
         addAndMakeVisible (presetBox);
 
@@ -334,7 +335,7 @@ public:
         {
             if (plugin != nullptr) plugin->resetFlat();
             presetBox.setSelectedId (10, juce::dontSendNotification);
-            repaint();
+            startAnim();
         };
         addAndMakeVisible (resetBtn);
 
@@ -343,7 +344,10 @@ public:
         infoLabel.setJustificationType (juce::Justification::centredRight);
         infoLabel.setText ("Drag nodes 1-8 (Freq/Gain)  |  Wheel: Q  |  Dbl-Click: Reset", juce::dontSendNotification);
         addAndMakeVisible (infoLabel);
+        snapDisplayToPlugin();
     }
+
+    ~Stage8BandEqView() override { stopTimer(); }
 
     void setEqPlugin (Stage8BandEqPlugin* p) { setPlugin (p); }
     void setPlugin (Stage8BandEqPlugin* p)
@@ -353,6 +357,7 @@ public:
         {
             bypassBtn.setToggleState (plugin->isBypassed(), juce::dontSendNotification);
             bypassBtn.setButtonText (plugin->isBypassed() ? "Bypassed" : "EQ Active");
+            snapDisplayToPlugin();
         }
         repaint();
     }
@@ -408,16 +413,18 @@ public:
 
         if (plugin != nullptr)
         {
-            // Combined 8-Band Frequency Response Curve
+            // Smooth 60fps Morphed 8-Band Frequency Response Curve (Pro-Q 4 style!)
             juce::Path curve, fill;
             const float zeroY = dbToY (0.0, gb);
             const int steps = 160;
+            const float activeScale = 1.0f - animBypassMix;
             for (int s = 0; s <= steps; ++s)
             {
                 const float frac = static_cast<float> (s) / static_cast<float> (steps);
                 const float x = gb.getX() + 4.0f + frac * (gb.getWidth() - 8.0f);
                 const double fHz = xToFreq (x, gb);
-                const double mag = juce::jlimit (-18.0, 18.0, plugin->getMagnitudeDbAt (fHz));
+                const double rawMag = juce::jlimit (-18.0, 18.0, plugin->getMagnitudeDbAt (fHz));
+                const double mag = rawMag * static_cast<double> (activeScale);
                 const float y = dbToY (mag, gb);
                 if (s == 0)
                 {
@@ -434,32 +441,52 @@ public:
             fill.lineTo (gb.getRight() - 4.0f, zeroY);
             fill.closeSubPath();
 
-            const bool byp = plugin->isBypassed();
-            g.setColour ((byp ? TabLogicTheme::kMutedCream : juce::Colour (0xff36c9b8)).withAlpha (0.18f));
+            const auto fillCol = juce::Colour (0xff36c9b8).interpolatedWith (TabLogicTheme::kMutedCream, animBypassMix);
+            const auto lineCol = TabLogicTheme::kAmberTape.interpolatedWith (TabLogicTheme::kMutedCream.withAlpha (0.45f), animBypassMix);
+            g.setColour (fillCol.withAlpha (0.18f));
             g.fillPath (fill);
-            g.setColour (byp ? TabLogicTheme::kMutedCream.withAlpha (0.45f) : TabLogicTheme::kAmberTape);
-            g.strokePath (curve, juce::PathStrokeType (2.0f));
+            g.setColour (lineCol);
+            g.strokePath (curve, juce::PathStrokeType (2.1f));
 
-            // 8 Draggable Band Nodes
+            // 8 Smoothly Animated Draggable Band Nodes with Hover/Active Halos & 0 dB Unity Flash!
             static const juce::Colour kBandCols[Stage8BandEqPlugin::kNumBands] = {
                 juce::Colour (0xffd96357), juce::Colour (0xffe08b3e), juce::Colour (0xffd8b84b), juce::Colour (0xff46c77c),
                 juce::Colour (0xff36c9b8), juce::Colour (0xff46b5d8), juce::Colour (0xff8a7cf2), juce::Colour (0xffc966b8)
             };
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
             for (int i = 0; i < Stage8BandEqPlugin::kNumBands; ++i)
             {
                 const auto bp = plugin->getBand (i);
-                const float nx = freqToX (bp.freqHz, gb);
+                const float nx = freqToX (dispFreq[static_cast<size_t> (i)], gb);
                 const float ny = (bp.type == Stage8BandEqPlugin::BandType::HighPass
                                   || bp.type == Stage8BandEqPlugin::BandType::LowPass)
                                      ? dbToY (0.0, gb)
-                                     : dbToY (bp.gainDb, gb);
-                const bool active = (i == draggedBand);
-                const float r = active ? 9.5f : 7.5f;
+                                     : dbToY (dispGain[static_cast<size_t> (i)] * activeScale, gb);
+                const bool active  = (i == draggedBand);
+                const bool hovered = (i == hoveredBand);
+                const float haloBoost = active ? 5.5f : (hovered ? 3.5f : 1.8f);
+                const float r = active ? 9.5f : (hovered ? 8.5f : 7.5f);
                 const auto col = bp.enabled ? kBandCols[i] : TabLogicTheme::kMutedCream.withAlpha (0.35f);
-                g.setColour (col.withAlpha (active ? 0.38f : 0.20f));
-                g.fillEllipse (nx - r - 3.0f, ny - r - 3.0f, (r + 3.0f) * 2.0f, (r + 3.0f) * 2.0f);
+
+                g.setColour (col.withAlpha (active ? 0.36f : (hovered ? 0.28f : 0.16f)));
+                g.fillEllipse (nx - r - haloBoost, ny - r - haloBoost, (r + haloBoost) * 2.0f, (r + haloBoost) * 2.0f);
+
+                // Tactile gold unity detent ring flash when snapping to 0.0 dB!
+                if (i == unityFlashBand && (nowMs - unityFlashMs) < 260.0)
+                {
+                    const float t = static_cast<float> ((nowMs - unityFlashMs) / 260.0);
+                    const float rr = r + 3.0f + t * 10.0f;
+                    g.setColour (TabLogicTheme::kLcdText.withAlpha ((1.0f - t) * 0.85f));
+                    g.drawEllipse (nx - rr, ny - rr, rr * 2.0f, rr * 2.0f, 1.5f);
+                }
+
                 g.setColour (col);
                 g.fillEllipse (nx - r, ny - r, r * 2.0f, r * 2.0f);
+                if (active || hovered)
+                {
+                    g.setColour (TabLogicTheme::kLcdText.withAlpha (0.85f));
+                    g.drawEllipse (nx - r, ny - r, r * 2.0f, r * 2.0f, 1.2f);
+                }
                 g.setColour (TabLogicTheme::kForestBg.darker (0.4f));
                 g.setFont (TabLogicTheme::lcdFont (8.2f));
                 g.drawText (juce::String (i + 1), static_cast<int> (nx - r), static_cast<int> (ny - r),
@@ -467,6 +494,17 @@ public:
             }
         }
         TabLogicTheme::drawConsoleCardFrame (g, b, 8.0f);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int h = findBandAt (e.position);
+        if (h != hoveredBand) { hoveredBand = h; repaint(); }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (hoveredBand != -1) { hoveredBand = -1; repaint(); }
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -497,11 +535,22 @@ public:
         if (plugin == nullptr || draggedBand < 0) return;
         auto gb = graphBounds.toFloat();
         auto bp = plugin->getBand (draggedBand);
+        const float prevGain = bp.gainDb;
         bp.enabled = true;
         bp.freqHz = static_cast<float> (xToFreq (e.position.x, gb));
         if (bp.type != Stage8BandEqPlugin::BandType::HighPass && bp.type != Stage8BandEqPlugin::BandType::LowPass)
+        {
             bp.gainDb = static_cast<float> (TabLogicFaderDetent::applyUnityDetent (yToDb (e.position.y, gb), e.mods.isShiftDown()));
+            if (bp.gainDb == 0.0f && std::abs (prevGain) > 0.01f)
+            {
+                unityFlashBand = draggedBand;
+                unityFlashMs = juce::Time::getMillisecondCounterHiRes();
+                startAnim();
+            }
+        }
         plugin->setBand (draggedBand, bp);
+        dispFreq[static_cast<size_t> (draggedBand)] = bp.freqHz;
+        dispGain[static_cast<size_t> (draggedBand)] = bp.gainDb;
         updateBandReadout (draggedBand);
         repaint();
     }
@@ -519,8 +568,10 @@ public:
             if (bp.type == Stage8BandEqPlugin::BandType::HighPass || bp.type == Stage8BandEqPlugin::BandType::LowPass)
                 bp.enabled = false;
             plugin->setBand (idx, bp);
+            unityFlashBand = idx;
+            unityFlashMs = juce::Time::getMillisecondCounterHiRes();
             updateBandReadout (idx);
-            repaint();
+            startAnim();
         }
     }
 
@@ -595,8 +646,59 @@ private:
                            juce::dontSendNotification);
     }
 
+    void startAnim()
+    {
+        if (! isTimerRunning()) startTimerHz (60);
+        repaint();
+    }
+
+    void snapDisplayToPlugin()
+    {
+        if (plugin == nullptr) return;
+        for (int i = 0; i < Stage8BandEqPlugin::kNumBands; ++i)
+        {
+            const auto bp = plugin->getBand (i);
+            dispFreq[static_cast<size_t> (i)] = bp.freqHz;
+            dispGain[static_cast<size_t> (i)] = bp.gainDb;
+        }
+        animBypassMix = plugin->isBypassed() ? 1.0f : 0.0f;
+    }
+
+    void timerCallback() override
+    {
+        if (plugin == nullptr) { stopTimer(); return; }
+        bool moving = false;
+        const float tgtByp = plugin->isBypassed() ? 1.0f : 0.0f;
+        if (std::abs (tgtByp - animBypassMix) > 0.005f)
+        {
+            animBypassMix += (tgtByp - animBypassMix) * 0.28f;
+            moving = true;
+        }
+        else animBypassMix = tgtByp;
+
+        for (int i = 0; i < Stage8BandEqPlugin::kNumBands; ++i)
+        {
+            const auto bp = plugin->getBand (i);
+            auto& df = dispFreq[static_cast<size_t> (i)];
+            auto& dg = dispGain[static_cast<size_t> (i)];
+            if (std::abs (bp.freqHz - df) > 0.8f) { df += (bp.freqHz - df) * 0.30f; moving = true; } else df = bp.freqHz;
+            if (std::abs (bp.gainDb - dg) > 0.02f) { dg += (bp.gainDb - dg) * 0.30f; moving = true; } else dg = bp.gainDb;
+        }
+        if ((juce::Time::getMillisecondCounterHiRes() - unityFlashMs) < 280.0)
+            moving = true;
+
+        repaint();
+        if (! moving) stopTimer();
+    }
+
     Stage8BandEqPlugin* plugin = nullptr;
     int draggedBand = -1;
+    int hoveredBand = -1;
+    int unityFlashBand = -1;
+    double unityFlashMs = -1000.0;
+    float animBypassMix = 0.0f;
+    std::array<float, Stage8BandEqPlugin::kNumBands> dispFreq { 42, 95, 240, 680, 1800, 4200, 10000, 18500 };
+    std::array<float, Stage8BandEqPlugin::kNumBands> dispGain { 0, 0, 0, 0, 0, 0, 0, 0 };
     juce::TextButton bypassBtn { "EQ Active" };
     juce::ComboBox   presetBox;
     juce::TextButton resetBtn  { "Reset" };

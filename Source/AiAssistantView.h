@@ -87,14 +87,17 @@ public:
     {
         formatMgr.registerBasicFormats();
 
-        // Left Quick-Rail: Mix Style picker
-        styleBox.addItem ("Warm Worship",   1);
-        styleBox.addItem ("Modern Pop",     2);
-        styleBox.addItem ("Indie Acoustic", 3);
-        styleBox.addItem ("Lo-Fi Chill",    4);
-        styleBox.addItem ("Punchy Rock",    5);
+        // Left Quick-Rail: Assistant Genre Preset picker (synced with Mastering Assistant!)
+        styleBox.addItem ("Modern Worship / Anthem", 1);
+        styleBox.addItem ("CCM Pop / Radio",         2);
+        styleBox.addItem ("Acoustic / Folk / Piano", 3);
+        styleBox.addItem ("Indie / Alt Rock",        4);
+        styleBox.addItem ("Pop / Top 40",            5);
+        styleBox.addItem ("Hip-Hop / R&B",           6);
+        styleBox.addItem ("Cinematic / Ambient",     7);
+        styleBox.addItem ("Church Live / Broadcast", 8);
         styleBox.setSelectedId (1, juce::dontSendNotification);
-        styleBox.setTooltip ("Choose your target Mix & Mastering vibe");
+        styleBox.setTooltip ("Choose your AI Mix & Mastering Assistant Genre Preset");
         addAndMakeVisible (styleBox);
 
         // Left Quick-Rail: Ozone 12 Mastering Card
@@ -191,12 +194,12 @@ public:
             masterMeasurer->addClient (masterMeterClient);
         }
 
-        // Friendly welcome message
+        // Friendly welcome message — unmistakably framed as an Assistant!
         addChatMessage (false,
-            "Hey! I'm your Studio Co-Producer. Tell me how you want this song to sound — I can mix your whole session, "
-            "prep & launch Ozone 12 on Stereo Out, polish any track with your UADx / FabFilter / Valhalla plugins, "
-            "open Melodyne for vocal pitch, or write chord progressions. Pick a style on the left or just type below!",
-            "AI STUDIO");
+            "Hey! I'm your Prosody AI Mixing & Mastering Assistant. Pick a Genre Preset on the left or tell me what you're aiming for — "
+            "I'll suggest mix/master moves, prep your headroom & Ozone 12, polish tracks with your UADx / FabFilter / Valhalla plugins, "
+            "or open Melodyne. Nothing changes until you click 'Apply to Session', and you always have 1-click Undo!",
+            "AI ASSISTANT");
 
         updateStatusUi();
         startTimerHz (10);
@@ -229,7 +232,7 @@ public:
 
             g.setColour (TabLogicTheme::kAmberTape);
             g.setFont (TabLogicTheme::uiFont (8.8f, true));
-            g.drawText ("MIX STYLE", leftRailBounds.getX() + 10, leftRailBounds.getY() + 8, 120, 12, juce::Justification::centredLeft);
+            g.drawText ("ASSISTANT GENRE", leftRailBounds.getX() + 10, leftRailBounds.getY() + 8, 140, 12, juce::Justification::centredLeft);
 
             // Ozone 12 Mini Card inside Left Rail
             if (! ozoneCardBounds.isEmpty())

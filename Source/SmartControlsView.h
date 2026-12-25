@@ -70,7 +70,7 @@ public:
         }
 
         setTrackIndex (0);
-        startTimerHz (10);
+        startTimerHz (60);
     }
 
     ~SmartControlsView() override
@@ -136,12 +136,25 @@ public:
         g.fillRect (0.0f, 0.0f, b.getWidth(), 36.0f);
         TabLogicTheme::drawTapeThread (g, 0.0f, 34.0f, b.getWidth());
 
-        // Subtle console deck tray around the 8 knobs
+        // Subtle console deck tray around the 8 knobs + live 60fps glowing knob activity halos!
         auto deck = b.withTrimmedTop (42.0f).reduced (10.0f, 8.0f);
         g.setColour (TabLogicTheme::kPanelDark);
         g.fillRoundedRectangle (deck, 8.0f);
         g.setColour (TabLogicTheme::kWalnutEdge);
         g.drawRoundedRectangle (deck, 8.0f, 1.0f);
+
+        for (int i = 0; i < 8; ++i)
+        {
+            const float glow = cells[static_cast<size_t> (i)].activityGlow;
+            if (glow > 0.02f)
+            {
+                auto kb = cells[static_cast<size_t> (i)].knob.getBounds().toFloat().expanded (4.0f);
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.28f * glow));
+                g.fillEllipse (kb);
+                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.60f * glow));
+                g.drawEllipse (kb, 1.4f);
+            }
+        }
     }
 
     void resized() override
@@ -178,6 +191,7 @@ private:
         juce::Label nameLabel;
         juce::Label valueLabel;
         te::AutomatableParameter::Ptr boundParam;
+        float activityGlow = 0.0f;
     };
 
     te::AudioTrack* getSelectedTrack() const
@@ -290,6 +304,7 @@ private:
     {
         if (isSyncing) return;
         auto& cell = cells[static_cast<size_t> (idx)];
+        cell.activityGlow = 1.0f;
         const float norm = static_cast<float> (cell.knob.getValue());
 
         if (cell.boundParam != nullptr)
@@ -339,6 +354,21 @@ private:
     void timerCallback() override
     {
         if (! isVisible()) return;
+
+        bool glowActive = false;
+        for (auto& c : cells)
+        {
+            if (c.activityGlow > 0.01f)
+            {
+                c.activityGlow *= 0.86f;
+                if (c.activityGlow < 0.01f) c.activityGlow = 0.0f;
+                glowActive = true;
+            }
+        }
+        if (glowActive) repaint();
+
+        if ((++syncDiv % 6) != 0) return; // Sync Tracktion params at 10 Hz
+
         isSyncing = true;
         if (activePlugin != nullptr)
         {
@@ -346,7 +376,10 @@ private:
             {
                 if (c.boundParam != nullptr && ! c.knob.isMouseButtonDown())
                 {
-                    c.knob.setValue (c.boundParam->getCurrentNormalisedValue(), juce::dontSendNotification);
+                    const float nextV = c.boundParam->getCurrentNormalisedValue();
+                    if (std::abs (nextV - static_cast<float> (c.knob.getValue())) > 0.004f)
+                        c.activityGlow = juce::jmax (c.activityGlow, 0.75f);
+                    c.knob.setValue (nextV, juce::dontSendNotification);
                     c.valueLabel.setText (c.boundParam->getCurrentValueAsString(), juce::dontSendNotification);
                 }
             }
@@ -357,6 +390,8 @@ private:
         }
         isSyncing = false;
     }
+
+    int syncDiv = 0;
 
     te::Edit& edit;
     int selectedTrackIdx = 0;

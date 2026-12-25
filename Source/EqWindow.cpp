@@ -167,7 +167,7 @@ EqPanel::EqPanel (te::Edit& editToUse, int initialTrackIndex)
     masterEnableBtn.onClick = [this]
     {
         persistCurrentEq();
-        repaint();
+        triggerCurveAnim (-1);
     };
     addAndMakeVisible (masterEnableBtn);
 
@@ -180,12 +180,12 @@ EqPanel::EqPanel (te::Edit& editToUse, int initialTrackIndex)
         b->isFilter = def.isFilter;
 
         b->enabled.setButtonText (b->label);
-        b->enabled.onClick = [this, b]
+        b->enabled.onClick = [this, b, i]
         {
             if (b->enabled.getToggleState() && ! masterEnableBtn.getToggleState())
                 masterEnableBtn.setToggleState (true, juce::dontSendNotification);
             persistCurrentEq();
-            repaint();
+            triggerCurveAnim (i);
         };
         addAndMakeVisible (b->enabled);
 
@@ -194,10 +194,10 @@ EqPanel::EqPanel (te::Edit& editToUse, int initialTrackIndex)
         b->freq.setRange (20.0, 20000.0, 1.0);
         b->freq.setSkewFactorFromMidPoint (1000.0);
         b->freq.setTextValueSuffix (" Hz");
-        b->freq.onValueChange = [this]
+        b->freq.onValueChange = [this, i]
         {
             persistCurrentEq();
-            repaint();
+            triggerCurveAnim (i);
         };
         addAndMakeVisible (b->freq);
 
@@ -213,10 +213,10 @@ EqPanel::EqPanel (te::Edit& editToUse, int initialTrackIndex)
             b->gainOrQ.setRange (-24.0, 24.0, 0.1);
             b->gainOrQ.setTextValueSuffix (" dB");
         }
-        b->gainOrQ.onValueChange = [this]
+        b->gainOrQ.onValueChange = [this, i]
         {
             persistCurrentEq();
-            repaint();
+            triggerCurveAnim (i);
         };
         addAndMakeVisible (b->gainOrQ);
 
@@ -251,7 +251,47 @@ void EqPanel::loadSelectedTrackEq()
         dst->gainOrQ.setValue (src.isFilter ? src.q : src.gainDb, juce::dontSendNotification);
     }
     isLoadingControls = false;
+    triggerCurveAnim (-1);
+}
+
+void EqPanel::triggerCurveAnim (int activeBand)
+{
+    if (activeBand >= 0)
+    {
+        lastTouchedBand = activeBand;
+        lastTouchMs = juce::Time::getMillisecondCounterHiRes();
+    }
+    if (! isTimerRunning())
+        startTimerHz (60);
     repaint();
+}
+
+void EqPanel::timerCallback()
+{
+    bool moving = false;
+    const float tgtMaster = masterEnableBtn.getToggleState() ? 1.0f : 0.0f;
+    if (std::abs (tgtMaster - animMasterMix) > 0.005f) { animMasterMix += (tgtMaster - animMasterMix) * 0.28f; moving = true; }
+    else animMasterMix = tgtMaster;
+
+    for (int i = 0; i < 7 && i < bands.size(); ++i)
+    {
+        const auto* b = bands[i];
+        const double tf = b->freq.getValue();
+        const double tg = b->isFilter ? 0.0 : b->gainOrQ.getValue();
+        const float  tm = b->enabled.getToggleState() ? 1.0f : 0.0f;
+        auto& af = animFreq[static_cast<size_t> (i)];
+        auto& ag = animGain[static_cast<size_t> (i)];
+        auto& am = animBandMix[static_cast<size_t> (i)];
+        if (std::abs (tf - af) > 1.0)    { af += (tf - af) * 0.30;  moving = true; } else af = tf;
+        if (std::abs (tg - ag) > 0.02)   { ag += (tg - ag) * 0.30;  moving = true; } else ag = tg;
+        if (std::abs (tm - am) > 0.005f) { am += (tm - am) * 0.28f; moving = true; } else am = tm;
+    }
+
+    if ((juce::Time::getMillisecondCounterHiRes() - lastTouchMs) < 350.0)
+        moving = true;
+
+    repaint();
+    if (! moving) stopTimer();
 }
 
 void EqPanel::persistCurrentEq()
@@ -297,45 +337,82 @@ void EqPanel::paint (juce::Graphics& g)
     g.setColour (TabLogicTheme::kGridBeat);
     g.drawHorizontalLine (static_cast<int> (graphArea.getCentreY()), graphArea.getX(), graphArea.getRight());
 
-    // Visual EQ curve from enabled bands
-    juce::Path curve;
-    const int steps = 120;
-    const bool eqOn = masterEnableBtn.getToggleState();
+    // Smoothly morphed 60fps EQ curve + glowing fill gradient + animated band nodes!
+    juce::Path curve, fill;
+    const int steps = 140;
+    const float zeroY = graphArea.getCentreY();
     for (int s = 0; s <= steps; ++s)
     {
         const float norm = static_cast<float> (s) / static_cast<float> (steps);
         const double freq = 20.0 * std::pow (1000.0, norm);
         double db = 0.0;
 
-        if (eqOn)
+        if (animMasterMix > 0.005f)
         {
-            for (auto* b : bands)
+            for (int bi = 0; bi < bands.size() && bi < 7; ++bi)
             {
-                if (! b->enabled.getToggleState()) continue;
-                const double bf = b->freq.getValue();
+                const float bm = animBandMix[static_cast<size_t> (bi)];
+                if (bm <= 0.005f) continue;
+                const auto* b = bands[bi];
+                const double bf = juce::jmax (20.0, animFreq[static_cast<size_t> (bi)]);
                 if (b->isFilter)
                 {
                     if (b->label == "HP" && freq < bf)
-                        db -= 18.0 * std::log2 (bf / freq);
+                        db -= 18.0 * std::log2 (bf / freq) * static_cast<double> (bm);
                     else if (b->label == "LP" && freq > bf)
-                        db -= 18.0 * std::log2 (freq / bf);
+                        db -= 18.0 * std::log2 (freq / bf) * static_cast<double> (bm);
                 }
                 else
                 {
                     const double dist = std::log2 (freq / bf);
-                    db += b->gainOrQ.getValue() * std::exp (-dist * dist * 1.6);
+                    db += animGain[static_cast<size_t> (bi)] * static_cast<double> (bm) * std::exp (-dist * dist * 1.6);
                 }
             }
+            db *= static_cast<double> (animMasterMix);
         }
         db = juce::jlimit (-24.0, 24.0, db);
         const float x = graphArea.getX() + norm * graphArea.getWidth();
-        const float y = graphArea.getCentreY() - static_cast<float> (db / 24.0) * (graphArea.getHeight() * 0.45f);
-        if (s == 0) curve.startNewSubPath (x, y);
-        else        curve.lineTo (x, y);
+        const float y = zeroY - static_cast<float> (db / 24.0) * (graphArea.getHeight() * 0.45f);
+        if (s == 0)
+        {
+            curve.startNewSubPath (x, y);
+            fill.startNewSubPath (x, zeroY);
+            fill.lineTo (x, y);
+        }
+        else
+        {
+            curve.lineTo (x, y);
+            fill.lineTo (x, y);
+        }
+    }
+    fill.lineTo (graphArea.getRight(), zeroY);
+    fill.closeSubPath();
+
+    const auto lineCol = TabLogicTheme::kMutedCream.withAlpha (0.4f).interpolatedWith (TabLogicTheme::kAmberTape, animMasterMix);
+    g.setColour (juce::Colour (0xff36c9b8).withAlpha (0.16f * animMasterMix));
+    g.fillPath (fill);
+    g.setColour (lineCol);
+    g.strokePath (curve, juce::PathStrokeType (2.2f));
+
+    // Crisp animated band dots directly on the EQ graph!
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    for (int bi = 0; bi < bands.size() && bi < 7; ++bi)
+    {
+        const float bm = animBandMix[static_cast<size_t> (bi)] * animMasterMix;
+        if (bm <= 0.02f) continue;
+        const double bf = juce::jlimit (20.0, 20000.0, animFreq[static_cast<size_t> (bi)]);
+        const float normX = static_cast<float> (std::log (bf / 20.0) / std::log (1000.0));
+        const float bx = graphArea.getX() + normX * graphArea.getWidth();
+        const float by = zeroY - static_cast<float> (animGain[static_cast<size_t> (bi)] * bm / 24.0) * (graphArea.getHeight() * 0.45f);
+        const bool pulseOn = (bi == lastTouchedBand && (nowMs - lastTouchMs) < 340.0);
+        const float pFrac = pulseOn ? static_cast<float> (1.0 - (nowMs - lastTouchMs) / 340.0) : 0.0f;
+        const float r = 4.2f + pFrac * 2.5f;
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.28f * bm + 0.35f * pFrac));
+        g.fillEllipse (bx - r - 3.0f, by - r - 3.0f, (r + 3.0f) * 2.0f, (r + 3.0f) * 2.0f);
+        g.setColour (TabLogicTheme::kLcdText.withAlpha (0.92f * bm));
+        g.fillEllipse (bx - r, by - r, r * 2.0f, r * 2.0f);
     }
 
-    g.setColour (eqOn ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.4f));
-    g.strokePath (curve, juce::PathStrokeType (2.2f));
     g.setColour (TabLogicTheme::kWalnutEdge);
     g.drawRoundedRectangle (graphArea, 6.0f, 1.0f);
 }

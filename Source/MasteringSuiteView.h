@@ -265,7 +265,39 @@ private:
     int scopeWritePos = 0;
 };
 
-/** Transparent Master Bus plugin tapping live post-Ozone Stereo Out into ProsodyMasterAnalyzerEngine! */
+/**
+ * Curated Mastering Assistant Genre Presets (transparent mastering contour + Ozone/Broadcast guidance).
+ */
+struct MasteringGenrePreset
+{
+    const char* name;
+    const char* shortTag;
+    const char* vibeNote;
+    float hpfHz;          // Clean sub rumble filter (0 = off)
+    float lowShelfDb;     // ~90 Hz
+    float midCutDb;       // ~260 Hz mud control
+    float presenceDb;     // ~3.0 kHz clarity
+    float airShelfDb;     // ~10.5 kHz sheen
+    int   defaultDistId;  // Suggested Distribution Target ComboBox ID (1..7)
+};
+
+inline const std::array<MasteringGenrePreset, 8>& getMasteringGenrePresets()
+{
+    static const std::array<MasteringGenrePreset, 8> kPresets {{
+        { "Modern Worship / Anthem", "Worship",   "Lush air, controlled sub, big-chorus glue",       28.0f,  0.8f, -1.2f,  0.7f,  1.8f, 4 },
+        { "CCM Pop / Radio",         "CCM Pop",   "Forward vocal clarity, tight punchy low-end",     32.0f,  1.1f, -1.3f,  1.4f,  1.5f, 1 },
+        { "Acoustic / Folk / Piano", "Acoustic",  "Warm natural wood & dynamics, zero harshness",    24.0f,  0.9f, -0.5f,  0.3f,  0.9f, 6 },
+        { "Indie / Alt Rock",        "Indie Rock","Punchy midrange, analog warmth & cohesive edge",  30.0f,  1.0f, -0.6f,  1.2f,  0.8f, 1 },
+        { "Pop / Top 40",            "Pop",       "Tight sub weight, glossy vocal air, radio sheen", 30.0f,  1.5f, -1.5f,  1.1f,  2.1f, 1 },
+        { "Hip-Hop / R&B",           "Hip-Hop",   "Deep sub foundation, clean mids, silky highs",    24.0f,  2.2f, -1.5f,  0.5f,  1.2f, 5 },
+        { "Cinematic / Ambient",     "Ambient",   "Vast depth, untouched dynamics, delicate top",    20.0f,  0.6f, -0.4f,  0.2f,  1.4f, 6 },
+        { "Church Live / Broadcast", "Live Stream","Clean room sub-cut, clear vocals, stream-safe",  45.0f,  0.3f, -2.0f,  1.3f,  0.9f, 3 }
+    }};
+    return kPresets;
+}
+
+/** Transparent Master Bus plugin tapping live post-Ozone Stereo Out into ProsodyMasterAnalyzerEngine,
+ *  with optional zero-latency Mastering Assistant Tone Contour (enabled only when user clicks Apply Assistant!). */
 class ProsodyMasterAnalyzerPlugin : public te::Plugin
 {
 public:
@@ -282,13 +314,68 @@ public:
     bool isSynth() override                           { return false; }
     bool producesAudioWhenNoAudioInput() override     { return false; }
     double getTailLength() const override             { return 0.0; }
-    void initialise (const te::PluginInitialisationInfo& info) override { analyzer.prepare (info.sampleRate); }
+    void initialise (const te::PluginInitialisationInfo& info) override
+    {
+        currentSr = info.sampleRate > 8000.0 ? info.sampleRate : 48000.0;
+        analyzer.prepare (currentSr);
+        resetFilterStates();
+        recalcToneCoeffs();
+    }
     void deinitialise() override {}
     void restorePluginStateFromValueTree (const juce::ValueTree&) override {}
+
+    void setAssistantGenreContour (int genreIdx, bool shouldEnable)
+    {
+        const auto& presets = getMasteringGenrePresets();
+        const auto& p = presets[static_cast<size_t> (juce::jlimit (0, static_cast<int> (presets.size()) - 1, genreIdx))];
+        {
+            const juce::SpinLock::ScopedLockType sl (toneLock);
+            toneHpfHz      = p.hpfHz;
+            toneLowDb      = p.lowShelfDb;
+            toneMidCutDb   = p.midCutDb;
+            tonePresenceDb = p.presenceDb;
+            toneAirDb      = p.airShelfDb;
+            recalcToneCoeffsLocked();
+        }
+        assistantToneActive.store (shouldEnable, std::memory_order_relaxed);
+    }
+
+    void setAssistantToneEnabled (bool shouldEnable) noexcept { assistantToneActive.store (shouldEnable, std::memory_order_relaxed); }
+    bool isAssistantToneEnabled() const noexcept         { return assistantToneActive.load (std::memory_order_relaxed); }
 
     void applyToBuffer (const te::PluginRenderContext& fc) override
     {
         if (fc.destBuffer == nullptr || fc.bufferNumSamples <= 0) return;
+
+        // Optional transparent Mastering Assistant tone contour (zero latency, instant bypass!)
+        if (assistantToneActive.load (std::memory_order_relaxed))
+        {
+            std::array<BiquadC, 5> lc {};
+            {
+                const juce::SpinLock::ScopedLockType sl (toneLock);
+                lc = toneCoeffs;
+            }
+            const int nCh = juce::jmin (2, fc.destBuffer->getNumChannels());
+            const int nS  = fc.bufferNumSamples;
+            for (int ch = 0; ch < nCh; ++ch)
+            {
+                float* dst = fc.destBuffer->getWritePointer (ch, fc.bufferStartSample);
+                for (int b = 0; b < 5; ++b)
+                {
+                    const auto& c = lc[static_cast<size_t> (b)];
+                    auto& st = toneStates[static_cast<size_t> (b * 2 + ch)];
+                    for (int i = 0; i < nS; ++i)
+                    {
+                        const double x = static_cast<double> (dst[i]);
+                        const double y = c.b0 * x + st.z1;
+                        st.z1 = c.b1 * x - c.a1 * y + st.z2;
+                        st.z2 = c.b2 * x - c.a2 * y;
+                        dst[i] = static_cast<float> (y);
+                    }
+                }
+            }
+        }
+
         const float* L = fc.destBuffer->getReadPointer (0, fc.bufferStartSample);
         const float* R = fc.destBuffer->getNumChannels() > 1
                              ? fc.destBuffer->getReadPointer (1, fc.bufferStartSample) : L;
@@ -296,17 +383,88 @@ public:
     }
 
     ProsodyMasterAnalyzerEngine analyzer;
+
+private:
+    struct BiquadC { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
+    struct BiquadS { double z1 = 0.0, z2 = 0.0; };
+
+    void resetFilterStates() { for (auto& s : toneStates) s = {}; }
+
+    void recalcToneCoeffs()
+    {
+        const juce::SpinLock::ScopedLockType sl (toneLock);
+        recalcToneCoeffsLocked();
+    }
+
+    static BiquadC makeHpf (double sr, double f0)
+    {
+        if (f0 < 12.0) return {};
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * juce::jlimit (15.0, sr * 0.4, f0) / sr;
+        const double cw = std::cos (w0), alpha = std::sin (w0) / (2.0 * 0.7071);
+        const double a0 = 1.0 + alpha;
+        return { ((1.0 + cw) * 0.5) / a0, (-(1.0 + cw)) / a0, ((1.0 + cw) * 0.5) / a0, (-2.0 * cw) / a0, (1.0 - alpha) / a0 };
+    }
+
+    static BiquadC makePeak (double sr, double f0, double db, double q)
+    {
+        if (std::abs (db) < 0.02) return {};
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * juce::jlimit (20.0, sr * 0.45, f0) / sr;
+        const double cw = std::cos (w0), alpha = std::sin (w0) / (2.0 * q);
+        const double A  = std::pow (10.0, db / 40.0);
+        const double a0 = 1.0 + alpha / A;
+        return { (1.0 + alpha * A) / a0, (-2.0 * cw) / a0, (1.0 - alpha * A) / a0, (-2.0 * cw) / a0, (1.0 - alpha / A) / a0 };
+    }
+
+    static BiquadC makeShelf (double sr, double f0, double db, bool high)
+    {
+        if (std::abs (db) < 0.02) return {};
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * juce::jlimit (20.0, sr * 0.45, f0) / sr;
+        const double cw = std::cos (w0), sw = std::sin (w0);
+        const double A  = std::pow (10.0, db / 40.0);
+        const double beta = sw * std::sqrt (A);
+        if (! high)
+        {
+            const double a0 = (A + 1.0) + (A - 1.0) * cw + beta;
+            return { (A * ((A + 1.0) - (A - 1.0) * cw + beta)) / a0,
+                     (2.0 * A * ((A - 1.0) - (A + 1.0) * cw)) / a0,
+                     (A * ((A + 1.0) - (A - 1.0) * cw - beta)) / a0,
+                     (-2.0 * ((A - 1.0) + (A + 1.0) * cw)) / a0,
+                     ((A + 1.0) + (A - 1.0) * cw - beta) / a0 };
+        }
+        const double a0 = (A + 1.0) - (A - 1.0) * cw + beta;
+        return { (A * ((A + 1.0) + (A - 1.0) * cw + beta)) / a0,
+                 (-2.0 * A * ((A - 1.0) + (A + 1.0) * cw)) / a0,
+                 (A * ((A + 1.0) + (A - 1.0) * cw - beta)) / a0,
+                 (2.0 * ((A - 1.0) - (A + 1.0) * cw)) / a0,
+                 ((A + 1.0) - (A - 1.0) * cw - beta) / a0 };
+    }
+
+    void recalcToneCoeffsLocked()
+    {
+        toneCoeffs[0] = makeHpf   (currentSr, toneHpfHz);
+        toneCoeffs[1] = makeShelf (currentSr, 92.0,    toneLowDb,      false);
+        toneCoeffs[2] = makePeak  (currentSr, 260.0,   toneMidCutDb,   1.35);
+        toneCoeffs[3] = makePeak  (currentSr, 3000.0,  tonePresenceDb, 1.25);
+        toneCoeffs[4] = makeShelf (currentSr, 10500.0, toneAirDb,      true);
+    }
+
+    double currentSr = 48000.0;
+    float toneHpfHz = 28.0f, toneLowDb = 0.0f, toneMidCutDb = 0.0f, tonePresenceDb = 0.0f, toneAirDb = 0.0f;
+    std::atomic<bool> assistantToneActive { false };
+    juce::SpinLock toneLock;
+    std::array<BiquadC, 5>  toneCoeffs {};
+    std::array<BiquadS, 10> toneStates {};
 };
 
 inline const char* ProsodyMasterAnalyzerPlugin::xmlTypeName = "ProsodyMasterAnalyzer";
 
 /**
- * Broadcast Mastering Suite Dock Panel (auto-opened in MASTER Focus Mode!):
- *  - Loudness Target Selector (Spotify -14 / Apple -16 / Worship-Broadcast -12 / Club -9)
- *  - Integrated / Short-Term / Momentary LUFS + True Peak (dBTP) + Delta to Target
- *  - 31-Band RTA Spectrum Analyzer with peak-hold trace
- *  - Lissajous Stereo Vectorscope + Phase Correlation Meter (-1..+1)
- *  - 1-click Ozone 12 Launch & Reference Track A/B controls!
+ * Prosody Mastering Assistant Dock Panel (auto-opened in MASTER Focus Mode!):
+ *  - Clearly branded as an interactive Mastering Assistant (never a black-box override)
+ *  - Distribution Target Selector (Spotify, Apple Music, Worship Stream, Worship Anthem, Club, Acoustic, CD)
+ *  - 8 Curated Mastering Assistant Genre Presets (with live target EQ contour overlay on the RTA!)
+ *  - 60fps silky animated RTA bars, glowing peak-hold caps, smoothed LUFS/Correlation needles & assistant scan sweep!
+ *  - 1-click Apply Assistant, Ozone 12 Launch, AI Chat Assistant & Reference A/B!
  */
 class MasteringSuiteView : public juce::Component,
                            private juce::Timer
@@ -315,13 +473,62 @@ public:
     explicit MasteringSuiteView (te::Edit& editToUse)
         : edit (editToUse)
     {
-        targetBox.addItem ("Spotify / YouTube  (-14.0 LUFS)",  1);
-        targetBox.addItem ("Apple Music        (-16.0 LUFS)",  2);
-        targetBox.addItem ("Worship / Live     (-12.0 LUFS)",  3);
-        targetBox.addItem ("Club / Loud Master (-9.0 LUFS)",   4);
+        // Distribution Platforms (loved by Luke!)
+        targetBox.addItem ("Dist: Spotify / YouTube (-14 LUFS)",  1);
+        targetBox.addItem ("Dist: Apple Music (-16 LUFS)",        2);
+        targetBox.addItem ("Dist: Church Live Stream (-14 LUFS)", 3);
+        targetBox.addItem ("Dist: Worship Anthem (-12 LUFS)",     4);
+        targetBox.addItem ("Dist: Club / Radio Loud (-9 LUFS)",   5);
+        targetBox.addItem ("Dist: Acoustic / Dynamic (-18 LUFS)", 6);
+        targetBox.addItem ("Dist: CD / Bandcamp (-10.5 LUFS)",    7);
         targetBox.setSelectedId (1, juce::dontSendNotification);
-        targetBox.onChange = [this] { repaint(); };
+        targetBox.setTooltip ("Choose your Distribution Target Loudness (LUFS) & True Peak Ceiling");
+        targetBox.onChange = [this]
+        {
+            triggerAssistantPulse (false);
+            repaint();
+        };
         addAndMakeVisible (targetBox);
+
+        // 8 Curated Mastering Assistant Genre Presets
+        const auto& genres = getMasteringGenrePresets();
+        for (int i = 0; i < static_cast<int> (genres.size()); ++i)
+            genreBox.addItem ("Genre: " + juce::String (genres[static_cast<size_t> (i)].name), i + 1);
+        genreBox.setSelectedId (1, juce::dontSendNotification);
+        genreBox.setTooltip ("Choose a Mastering Assistant Genre Preset (overlays target EQ curve & sets suggested distribution target)");
+        genreBox.onChange = [this]
+        {
+            const int gIdx = getSelectedGenreIndex();
+            const auto& p = getMasteringGenrePresets()[static_cast<size_t> (gIdx)];
+            targetBox.setSelectedId (p.defaultDistId, juce::dontSendNotification);
+            if (auto* an = getOrCreateAnalyzer(); an != nullptr && an->isAssistantToneEnabled())
+                an->setAssistantGenreContour (gIdx, true);
+            triggerAssistantPulse (true);
+            if (onStatusMessage)
+                onStatusMessage ("Mastering Assistant Preset: " + juce::String (p.name) + " (" + p.vibeNote + ")");
+            repaint();
+        };
+        addAndMakeVisible (genreBox);
+
+        applyAssistBtn.setClickingTogglesState (true);
+        applyAssistBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff235e4a));
+        applyAssistBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f8a68));
+        applyAssistBtn.setTooltip ("Apply or bypass the Mastering Assistant Genre contour cleanly on Stereo Out (transparent, zero-latency)");
+        applyAssistBtn.onClick = [this]
+        {
+            const bool on = applyAssistBtn.getToggleState();
+            const int gIdx = getSelectedGenreIndex();
+            const auto& p = getMasteringGenrePresets()[static_cast<size_t> (gIdx)];
+            if (auto* an = getOrCreateAnalyzer())
+                an->setAssistantGenreContour (gIdx, on);
+            applyAssistBtn.setButtonText (on ? "Assistant ON" : "Apply Assistant");
+            triggerAssistantPulse (true);
+            if (onStatusMessage)
+                onStatusMessage (on ? ("Mastering Assistant ON: Applied '" + juce::String (p.name) + "' contour (" + p.vibeNote + ")")
+                                    : "Mastering Assistant contour bypassed (raw Stereo Out)");
+            repaint();
+        };
+        addAndMakeVisible (applyAssistBtn);
 
         resetBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         resetBtn.setTooltip ("Reset Integrated LUFS & True Peak Hold");
@@ -329,6 +536,7 @@ public:
         {
             if (auto* p = getOrCreateAnalyzer()) p->analyzer.resetAll();
             peakHoldBands.fill (-72.0f);
+            smoothedBands.fill (-72.0f);
             repaint();
         };
         addAndMakeVisible (resetBtn);
@@ -338,8 +546,8 @@ public:
         ozoneBtn.onClick = [this] { if (onOpenOzone) onOpenOzone(); };
         addAndMakeVisible (ozoneBtn);
 
-        aiMasterBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2c6a50));
-        aiMasterBtn.setTooltip ("Open AI Mastering Assistant (Chat, Headroom Trim & Auto-Master)");
+        aiMasterBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3c2e63));
+        aiMasterBtn.setTooltip ("Open AI Mix & Mastering Assistant Chat (ask for tailored advice, headroom trim & Ozone setup)");
         aiMasterBtn.onClick = [this] { if (onOpenAiMaster) onOpenAiMaster(); };
         addAndMakeVisible (aiMasterBtn);
 
@@ -349,8 +557,9 @@ public:
         addAndMakeVisible (refAbBtn);
 
         peakHoldBands.fill (-72.0f);
+        smoothedBands.fill (-72.0f);
         getOrCreateAnalyzer();
-        startTimerHz (24);
+        startTimerHz (60);
     }
 
     ~MasteringSuiteView() override { stopTimer(); }
@@ -367,32 +576,70 @@ public:
         return nullptr;
     }
 
+    int getSelectedGenreIndex() const noexcept
+    {
+        return juce::jlimit (0, static_cast<int> (getMasteringGenrePresets().size()) - 1, genreBox.getSelectedId() - 1);
+    }
+
+    int getGenrePresetCount() const noexcept
+    {
+        return static_cast<int> (getMasteringGenrePresets().size());
+    }
+
+    void selectGenrePreset (int idx, bool enableContour = true)
+    {
+        const int clamped = juce::jlimit (0, getGenrePresetCount() - 1, idx);
+        genreBox.setSelectedId (clamped + 1, juce::dontSendNotification);
+        const auto& p = getMasteringGenrePresets()[static_cast<size_t> (clamped)];
+        targetBox.setSelectedId (p.defaultDistId, juce::dontSendNotification);
+        applyAssistBtn.setToggleState (enableContour, juce::dontSendNotification);
+        applyAssistBtn.setButtonText (enableContour ? "Assistant ON" : "Apply Assistant");
+        if (auto* an = getOrCreateAnalyzer())
+            an->setAssistantGenreContour (clamped, enableContour);
+        triggerAssistantPulse (true);
+        repaint();
+    }
+
     float getTargetLufs() const noexcept
     {
-        static constexpr float kTgts[4] = { -14.0f, -16.0f, -12.0f, -9.0f };
-        return kTgts[juce::jlimit (0, 3, targetBox.getSelectedId() - 1)];
+        static constexpr float kTgts[7] = { -14.0f, -16.0f, -14.0f, -12.0f, -9.0f, -18.0f, -10.5f };
+        return kTgts[juce::jlimit (0, 6, targetBox.getSelectedId() - 1)];
+    }
+
+    float getTargetCeilingDb() const noexcept
+    {
+        static constexpr float kCeil[7] = { -1.0f, -1.0f, -1.0f, -1.0f, -0.3f, -1.5f, -0.5f };
+        return kCeil[juce::jlimit (0, 6, targetBox.getSelectedId() - 1)];
     }
 
     std::function<void ()> onOpenOzone;
     std::function<void ()> onOpenAiMaster;
     std::function<void ()> onToggleRefAb;
+    std::function<void (const juce::String&)> onStatusMessage;
 
     void resized() override
     {
         auto b = getLocalBounds().reduced (10, 8);
         auto top = b.removeFromTop (28);
-        targetBox.setBounds   (top.removeFromLeft (230));
+
+        assistantBadgeBounds = top.removeFromLeft (158);
         top.removeFromLeft (8);
-        resetBtn.setBounds    (top.removeFromLeft (68));
-        top.removeFromLeft (8);
-        ozoneBtn.setBounds    (top.removeFromLeft (118));
+        genreBox.setBounds       (top.removeFromLeft (214));
         top.removeFromLeft (6);
-        aiMasterBtn.setBounds (top.removeFromLeft (102));
+        targetBox.setBounds      (top.removeFromLeft (218));
         top.removeFromLeft (6);
-        refAbBtn.setBounds    (top.removeFromLeft (92));
+        applyAssistBtn.setBounds (top.removeFromLeft (106));
+        top.removeFromLeft (6);
+        ozoneBtn.setBounds       (top.removeFromLeft (104));
+        top.removeFromLeft (5);
+        aiMasterBtn.setBounds    (top.removeFromLeft (90));
+        top.removeFromLeft (5);
+        refAbBtn.setBounds       (top.removeFromLeft (68));
+        top.removeFromLeft (5);
+        resetBtn.setBounds       (top.removeFromLeft (52));
 
         b.removeFromTop (8);
-        lufsBounds  = b.removeFromLeft (240);
+        lufsBounds  = b.removeFromLeft (258);
         b.removeFromLeft (10);
         scopeBounds = b.removeFromRight (200);
         b.removeFromRight (10);
@@ -404,66 +651,122 @@ public:
         g.fillAll (TabLogicTheme::kForestBg);
 
         auto* an = edit.getMasterPluginList().findFirstPluginOfType<ProsodyMasterAnalyzerPlugin>();
+        const bool assistOn = (an != nullptr && an->isAssistantToneEnabled());
+        const auto& preset  = getMasteringGenrePresets()[static_cast<size_t> (getSelectedGenreIndex())];
+
+        // Clear MASTERING ASSISTANT Badge in top-left with subtle breathing status LED!
+        if (! assistantBadgeBounds.isEmpty())
+        {
+            auto ab = assistantBadgeBounds.toFloat();
+            g.setColour (assistOn ? juce::Colour (0xff193b30) : TabLogicTheme::kPanelDark);
+            g.fillRoundedRectangle (ab, 6.0f);
+            g.setColour (assistOn ? juce::Colour (0xff46c77c).withAlpha (0.85f) : TabLogicTheme::kAmberTape.withAlpha (0.65f));
+            g.drawRoundedRectangle (ab.reduced (0.5f), 6.0f, 1.0f);
+
+            // Animated breathing indicator LED
+            const float pulse = 0.55f + 0.45f * std::sin (animPhaseSec * (assistOn ? 3.8f : 1.6f));
+            const auto ledCol = assistOn ? juce::Colour (0xff46c77c) : TabLogicTheme::kAmberTape;
+            const float lx = ab.getX() + 11.0f, ly = ab.getCentreY();
+            g.setColour (ledCol.withAlpha (0.28f * pulse));
+            g.fillEllipse (lx - 6.0f, ly - 6.0f, 12.0f, 12.0f);
+            g.setColour (ledCol);
+            g.fillEllipse (lx - 3.2f, ly - 3.2f, 6.4f, 6.4f);
+
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (9.2f, true));
+            g.drawText ("MASTERING ASSISTANT", ab.withTrimmedLeft (20.0f).toNearestInt(), juce::Justification::centredLeft);
+        }
+
         const float intLufs = an ? an->analyzer.getIntegratedLufs() : -70.0f;
         const float shLufs  = an ? an->analyzer.getShortTermLufs()  : -70.0f;
         const float momLufs = an ? an->analyzer.getMomentaryLufs()  : -70.0f;
         const float tpDb    = an ? an->analyzer.getTruePeakDb()     : -60.0f;
-        const float corr    = an ? an->analyzer.getCorrelation()    : 1.0f;
+        const float corr    = smoothCorr;
         const float target  = getTargetLufs();
+        const float ceilDb  = getTargetCeilingDb();
 
-        // 1. LEFT CARD: Broadcast LUFS & True Peak LCD Readouts
+        // 1. LEFT CARD: Broadcast LUFS, True Peak & Live Assistant Coaching Guidance
         {
             auto lb = lufsBounds.toFloat();
             TabLogicTheme::fillConsoleCard (g, lb, 8.0f);
             auto in = lufsBounds.reduced (12, 8);
             g.setColour (TabLogicTheme::kAmberTape);
-            g.setFont (TabLogicTheme::uiFont (9.8f, true));
-            g.drawText ("LOUDNESS  (ITU-R BS.1770)", in.removeFromTop (16), juce::Justification::centredLeft);
+            g.setFont (TabLogicTheme::uiFont (9.5f, true));
+            g.drawText ("ASSISTANT METERING  (BS.1770)", in.removeFromTop (15), juce::Justification::centredLeft);
 
             auto drawMetric = [&g] (juce::Rectangle<int> r, const char* lbl, const juce::String& val, juce::Colour valCol, bool big = false)
             {
                 g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.78f));
-                g.setFont (TabLogicTheme::uiFont (9.0f, true));
-                g.drawText (lbl, r.removeFromLeft (96), juce::Justification::centredLeft);
+                g.setFont (TabLogicTheme::uiFont (8.8f, true));
+                g.drawText (lbl, r.removeFromLeft (92), juce::Justification::centredLeft);
                 g.setColour (valCol);
-                g.setFont (TabLogicTheme::lcdFont (big ? 16.5f : 12.0f));
+                g.setFont (TabLogicTheme::lcdFont (big ? 15.5f : 11.4f));
                 g.drawText (val, r, juce::Justification::centredRight);
             };
 
-            const int rh = juce::jmax (20, in.getHeight() / 5);
+            auto tipBox = in.removeFromBottom (34);
+            in.removeFromBottom (4);
+            const int rh = juce::jmax (18, in.getHeight() / 5);
             const auto fmtL = [] (float v) { return v <= -69.5f ? "-inf" : (juce::String (v, 1) + " LUFS"); };
-            const bool hotPeak = tpDb > -1.0f;
-            drawMetric (in.removeFromTop (rh + 6), "INTEGRATED", fmtL (intLufs), TabLogicTheme::kLcdText, true);
+            const bool hotPeak = tpDb > ceilDb;
+            drawMetric (in.removeFromTop (rh + 4), "INTEGRATED", fmtL (intLufs), TabLogicTheme::kLcdText, true);
             drawMetric (in.removeFromTop (rh),     "SHORT-TERM", fmtL (shLufs),  juce::Colour (0xff5cd4f2));
             drawMetric (in.removeFromTop (rh),     "MOMENTARY",  fmtL (momLufs), juce::Colour (0xff46c77c));
             drawMetric (in.removeFromTop (rh),     "TRUE PEAK",  tpDb <= -59.0f ? "-inf" : (juce::String (tpDb, 1) + " dBTP"),
                         hotPeak ? TabLogicTheme::kRecordRed : TabLogicTheme::kAmberCenter);
 
             const float delta = intLufs - target;
-            const juce::String deltaTxt = (intLufs <= -69.5f) ? "PLAY TO MEASURE"
-                                          : ((delta >= 0.0f ? "+" : "") + juce::String (delta, 1) + " dB vs TARGET");
+            const juce::String deltaTxt = (intLufs <= -69.5f) ? ("TARGET " + juce::String (target, 1) + " LUFS")
+                                          : ((delta >= 0.0f ? "+" : "") + juce::String (delta, 1) + " dB vs DIST");
             const juce::Colour dCol = (intLufs <= -69.5f) ? TabLogicTheme::kMutedCream
                                     : (std::abs (delta) <= 1.2f ? juce::Colour (0xff46c77c) : TabLogicTheme::kAmberTape);
-            drawMetric (in, "TARGET DELTA", deltaTxt, dCol);
+            drawMetric (in, "DIST DELTA", deltaTxt, dCol);
+
+            // Live Plain-English Mastering Assistant Tip Pill!
+            g.setColour (juce::Colour (0xff0f1714));
+            g.fillRoundedRectangle (tipBox.toFloat(), 4.5f);
+            g.setColour ((assistOn ? juce::Colour (0xff46c77c) : TabLogicTheme::kAmberTape).withAlpha (0.45f));
+            g.drawRoundedRectangle (tipBox.toFloat(), 4.5f, 0.8f);
+
+            juce::String tip;
+            if (intLufs <= -69.5f)
+                tip = juce::String (preset.shortTag) + ": " + preset.vibeNote;
+            else if (hotPeak)
+                tip = "Assistant: Peak exceeds " + juce::String (ceilDb, 1) + " dBTP — lower Ozone Ceiling.";
+            else if (delta < -1.5f)
+                tip = "Assistant: Raise Ozone Maximizer +" + juce::String (-delta, 1) + " dB to hit target.";
+            else if (delta > 1.5f)
+                tip = "Assistant: Mix is +" + juce::String (delta, 1) + " dB hot — ease limiter back.";
+            else
+                tip = "Assistant: Spot-on loudness & ceiling for distribution!";
+
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.88f));
+            g.setFont (TabLogicTheme::uiFont (8.8f, false));
+            g.drawFittedText (tip, tipBox.reduced (6, 2), juce::Justification::centredLeft, 2);
+
             TabLogicTheme::drawConsoleCardFrame (g, lb, 8.0f);
         }
 
-        // 2. CENTER CARD: 31-Band RTA Spectrum Analyzer with Peak-Hold Trace
+        // 2. CENTER CARD: 60fps Animated 31-Band RTA + Genre Target Contour + Assistant Sweep!
         {
             auto rb = rtaBounds.toFloat();
             TabLogicTheme::fillConsoleCard (g, rb, 8.0f);
             auto in = rb.reduced (10.0f, 8.0f);
+            auto hdr = in.removeFromTop (16.0f).toNearestInt();
             g.setColour (TabLogicTheme::kAmberTape);
-            g.setFont (TabLogicTheme::uiFont (9.8f, true));
-            g.drawText ("31-BAND RTA SPECTRUM ANALYZER  (25 Hz - 20 kHz)", in.removeFromTop (16.0f).toNearestInt(), juce::Justification::centredLeft);
+            g.setFont (TabLogicTheme::uiFont (9.5f, true));
+            g.drawText ("31-BAND RTA  &  ASSISTANT GENRE CONTOUR", hdr.removeFromLeft (270), juce::Justification::centredLeft);
+            g.setColour (assistOn ? juce::Colour (0xff46c77c) : TabLogicTheme::kMutedCream.withAlpha (0.68f));
+            g.setFont (TabLogicTheme::lcdFont (8.4f));
+            g.drawText (juce::String (preset.name) + (assistOn ? "  [ACTIVE]" : "  [PREVIEW]"),
+                        hdr, juce::Justification::centredRight, true);
 
             auto lblStrip = in.removeFromBottom (14.0f);
-            // Horizontal dB grid lines
             for (int db : { -12, -24, -36, -48, -60 })
             {
                 const float norm = (static_cast<float> (db) + 72.0f) / 78.0f;
                 const float gy = in.getBottom() - norm * in.getHeight();
-                g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.35f));
+                g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.32f));
                 g.drawHorizontalLine (static_cast<int> (gy), in.getX(), in.getRight());
             }
 
@@ -471,12 +774,7 @@ public:
             juce::Path peakPath;
             for (int b = 0; b < ProsodyMasterAnalyzerEngine::kNumBands; ++b)
             {
-                const float db = an ? an->analyzer.getBandDb (b) : -72.0f;
-                if (db > peakHoldBands[static_cast<size_t> (b)])
-                    peakHoldBands[static_cast<size_t> (b)] = db;
-                else
-                    peakHoldBands[static_cast<size_t> (b)] = juce::jmax (-72.0f, peakHoldBands[static_cast<size_t> (b)] - 0.35f);
-
+                const float db = smoothedBands[static_cast<size_t> (b)];
                 const float norm = juce::jlimit (0.0f, 1.0f, (db + 72.0f) / 78.0f);
                 const float barH = norm * in.getHeight();
                 const float bx = in.getX() + static_cast<float> (b) * bw + 1.5f;
@@ -498,7 +796,43 @@ public:
             g.setColour (TabLogicTheme::kLcdText.withAlpha (0.85f));
             g.strokePath (peakPath, juce::PathStrokeType (1.4f));
 
-            // Key frequency labels
+            // Assistant Genre Preset Target EQ Contour Overlay (smoothly animated!)
+            {
+                juce::Path contour;
+                const float midY = in.getY() + in.getHeight() * 0.42f;
+                for (int b = 0; b < ProsodyMasterAnalyzerEngine::kNumBands; ++b)
+                {
+                    const float f = ProsodyMasterAnalyzerEngine::kBandFreqs[b];
+                    float cDb = 0.0f;
+                    if (f < preset.hpfHz * 1.15f)
+                        cDb -= 4.5f * (1.0f - f / (preset.hpfHz * 1.15f));
+                    cDb += preset.lowShelfDb * std::exp (-std::pow (std::log2 (juce::jmax (20.0f, f) / 80.0f) / 1.3f, 2.0f));
+                    cDb += preset.midCutDb   * std::exp (-std::pow (std::log2 (f / 260.0f) / 0.85f, 2.0f));
+                    cDb += preset.presenceDb * std::exp (-std::pow (std::log2 (f / 3000.0f) / 1.0f, 2.0f));
+                    cDb += preset.airShelfDb * (1.0f / (1.0f + std::exp (-2.5f * std::log2 (f / 9000.0f))));
+                    const float cx = in.getX() + (static_cast<float> (b) + 0.5f) * bw;
+                    const float cy = juce::jlimit (in.getY() + 4.0f, in.getBottom() - 4.0f, midY - cDb * 7.5f);
+                    if (b == 0) contour.startNewSubPath (cx, cy);
+                    else        contour.lineTo (cx, cy);
+                }
+                g.setColour ((assistOn ? juce::Colour (0xff5cd4f2) : TabLogicTheme::kAmberTape).withAlpha (assistOn ? 0.88f : 0.45f));
+                g.strokePath (contour, juce::PathStrokeType (assistOn ? 1.8f : 1.2f));
+            }
+
+            // Crisp 380ms Assistant Scan Sweep Animation when applying/switching preset!
+            if (sweepProgress >= 0.0f && sweepProgress < 1.0f)
+            {
+                const float sx = in.getX() + sweepProgress * in.getWidth();
+                const float alpha = std::sin (sweepProgress * juce::MathConstants<float>::pi);
+                juce::ColourGradient sg (juce::Colours::transparentBlack, sx - 42.0f, in.getY(),
+                                         juce::Colours::transparentBlack, sx + 12.0f, in.getY(), false);
+                sg.addColour (0.78, juce::Colour (0xff5cd4f2).withAlpha (0.36f * alpha));
+                g.setGradientFill (sg);
+                g.fillRect (in.getIntersection ({ sx - 42.0f, in.getY(), 54.0f, in.getHeight() }));
+                g.setColour (juce::Colour (0xff5cd4f2).withAlpha (0.75f * alpha));
+                g.drawLine (sx, in.getY(), sx, in.getBottom(), 1.6f);
+            }
+
             static const int kLblIdx[7] = { 2, 7, 11, 17, 22, 26, 29 };
             static const char* kLblTxt[7] = { "32", "100", "250", "1k", "3.2k", "8k", "16k" };
             g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
@@ -511,17 +845,16 @@ public:
             TabLogicTheme::drawConsoleCardFrame (g, rb, 8.0f);
         }
 
-        // 3. RIGHT CARD: Stereo Lissajous Vectorscope + Phase Correlation Bar (-1 .. +1)
+        // 3. RIGHT CARD: Stereo Lissajous Vectorscope + Smoothed Phase Correlation Bar (-1 .. +1)
         {
             auto sb = scopeBounds.toFloat();
             TabLogicTheme::fillConsoleCard (g, sb, 8.0f);
             auto in = sb.reduced (10.0f, 8.0f);
             g.setColour (TabLogicTheme::kAmberTape);
-            g.setFont (TabLogicTheme::uiFont (9.8f, true));
+            g.setFont (TabLogicTheme::uiFont (9.5f, true));
             g.drawText ("STEREO & PHASE", in.removeFromTop (16.0f).toNearestInt(), juce::Justification::centred);
 
             auto corrArea = in.removeFromBottom (26.0f);
-            // Draw Lissajous Vectorscope inside remaining square
             const float sz = juce::jmin (in.getWidth(), in.getHeight()) - 4.0f;
             auto sc = in.withSizeKeepingCentre (sz, sz);
             g.setColour (juce::Colour (0xff0c110f));
@@ -533,20 +866,19 @@ public:
 
             if (an != nullptr)
             {
-                g.setColour (juce::Colour (0xff5cd4f2).withAlpha (0.78f));
                 const float rad = sz * 0.45f;
                 for (int i = 0; i < ProsodyMasterAnalyzerEngine::kScopePoints; ++i)
                 {
                     const float l = an->analyzer.scopeL[static_cast<size_t> (i)];
                     const float r = an->analyzer.scopeR[static_cast<size_t> (i)];
-                    // Mid (vertical) & Side (horizontal) 45-degree rotation
                     const float mid  = juce::jlimit (-1.0f, 1.0f, (l + r) * 0.707f);
                     const float side = juce::jlimit (-1.0f, 1.0f, (l - r) * 0.707f);
-                    g.fillRect (sc.getCentreX() + side * rad, sc.getCentreY() - mid * rad, 2.0f, 2.0f);
+                    const float age = static_cast<float> (i) / static_cast<float> (ProsodyMasterAnalyzerEngine::kScopePoints);
+                    g.setColour (juce::Colour (0xff5cd4f2).withAlpha (0.22f + 0.65f * age));
+                    g.fillEllipse (sc.getCentreX() + side * rad - 1.2f, sc.getCentreY() - mid * rad - 1.2f, 2.4f, 2.4f);
                 }
             }
 
-            // Phase Correlation Bar (-1 red .. 0 amber .. +1 emerald)
             auto barR = corrArea.removeFromTop (10.0f);
             g.setColour (juce::Colour (0xff0c110f));
             g.fillRoundedRectangle (barR, 3.0f);
@@ -562,14 +894,53 @@ public:
     }
 
 private:
-    void timerCallback() override { repaint(); }
+    void triggerAssistantPulse (bool fullSweep)
+    {
+        if (fullSweep) sweepProgress = 0.0f;
+    }
+
+    void timerCallback() override
+    {
+        animPhaseSec += (1.0f / 60.0f);
+        if (sweepProgress >= 0.0f && sweepProgress < 1.0f)
+        {
+            sweepProgress += (1.0f / 22.0f); // crisp ~366ms scan sweep
+            if (sweepProgress >= 1.0f) sweepProgress = -1.0f;
+        }
+
+        if (auto* an = edit.getMasterPluginList().findFirstPluginOfType<ProsodyMasterAnalyzerPlugin>())
+        {
+            const float targetCorr = an->analyzer.getCorrelation();
+            smoothCorr += (targetCorr - smoothCorr) * 0.22f;
+
+            for (int b = 0; b < ProsodyMasterAnalyzerEngine::kNumBands; ++b)
+            {
+                const float raw = an->analyzer.getBandDb (b);
+                auto& sm = smoothedBands[static_cast<size_t> (b)];
+                // Instant attack, silky 60fps release!
+                sm = (raw > sm) ? (sm + (raw - sm) * 0.65f) : (sm + (raw - sm) * 0.16f);
+
+                auto& pk = peakHoldBands[static_cast<size_t> (b)];
+                if (sm > pk) pk = sm;
+                else         pk = juce::jmax (-72.0f, pk - 0.14f);
+            }
+        }
+        if (isVisible())
+            repaint();
+    }
 
     te::Edit& edit;
+    juce::ComboBox genreBox;
     juce::ComboBox targetBox;
+    juce::TextButton applyAssistBtn { "Apply Assistant" };
     juce::TextButton resetBtn { "Reset" };
-    juce::TextButton ozoneBtn { "Open Ozone 12" };
-    juce::TextButton aiMasterBtn { "AI Master" };
+    juce::TextButton ozoneBtn { "Ozone 12" };
+    juce::TextButton aiMasterBtn { "AI Assistant" };
     juce::TextButton refAbBtn { "Ref A/B" };
-    juce::Rectangle<int> lufsBounds, rtaBounds, scopeBounds;
+    juce::Rectangle<int> assistantBadgeBounds, lufsBounds, rtaBounds, scopeBounds;
+    std::array<float, ProsodyMasterAnalyzerEngine::kNumBands> smoothedBands {};
     std::array<float, ProsodyMasterAnalyzerEngine::kNumBands> peakHoldBands {};
+    float smoothCorr = 1.0f;
+    float animPhaseSec = 0.0f;
+    float sweepProgress = -1.0f;
 };

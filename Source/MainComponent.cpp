@@ -564,9 +564,10 @@ void MainComponent::buildWorkspaceViews()
     audioEditorView->onTimelineChanged = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
     audioEditorView->onStatusMessage   = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
-    masteringSuiteView->onOpenOzone    = [this] { handleMasteringAssistantAction (3); };
-    masteringSuiteView->onOpenAiMaster = [this] { handleMasteringAssistantAction (2); };
-    masteringSuiteView->onToggleRefAb  = [this] { handleMasteringAssistantAction (6); };
+    masteringSuiteView->onOpenOzone     = [this] { handleMasteringAssistantAction (3); };
+    masteringSuiteView->onOpenAiMaster  = [this] { handleMasteringAssistantAction (2); };
+    masteringSuiteView->onToggleRefAb   = [this] { handleMasteringAssistantAction (6); };
+    masteringSuiteView->onStatusMessage = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
     addAndMakeVisible (*inspectorView);
     addAndMakeVisible (*timelineView);
@@ -1187,7 +1188,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewOpenMixerWindow,     "Open Separate Mixer Window (Dual Screen)   Cmd+2");
         m.addItem (kViewTogglePlay,          "Show MIDI Keys, Pedals & Learn",     true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewTogglePlugins,       "Show Plugin Browser",                true, activeBottomPane == BottomPane::Plugins);
-        m.addItem (kViewToggleAiStudio,      "Show AI Studio & Ozone 12",          true, activeBottomPane == BottomPane::AiStudio);
+        m.addItem (kViewToggleAiStudio,      "Show AI Assistant & Ozone 12",       true, activeBottomPane == BottomPane::AiStudio);
         m.addItem (kViewCommandPalette,      "Quick Command Palette...   Cmd+Shift+P");
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
@@ -2410,8 +2411,8 @@ void MainComponent::setBottomPane (BottomPane pane)
         case BottomPane::Mixer:         dockTitleLabel.setText ("MIXER CONSOLE  //  " + juce::String (tracks.size()) + " Channels + Aux + Stereo Out", juce::dontSendNotification); break;
         case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
-        case BottomPane::Mastering:     dockTitleLabel.setText ("MASTERING SUITE  //  LUFS + True Peak + 31-Band RTA + Stereo Phase", juce::dontSendNotification); break;
-        case BottomPane::AiStudio:      dockTitleLabel.setText ("AI STUDIO  //  Ozone 12 Master + Mix Assistant + Sound Design", juce::dontSendNotification); break;
+        case BottomPane::Mastering:     dockTitleLabel.setText ("MASTERING ASSISTANT  //  Genre Presets + Distribution Targets + LUFS + 31-Band RTA", juce::dontSendNotification); break;
+        case BottomPane::AiStudio:      dockTitleLabel.setText ("AI ASSISTANT  //  Ozone 12 Master + Mix Assistant + Genre Coaching", juce::dontSendNotification); break;
         case BottomPane::None:          break;
     }
 
@@ -3498,7 +3499,7 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[7] = { "MIDI", "Audio", "Smart", "Mixer", "Keys", "Master", "AI Studio" };
+        static const char* kTabLabels[7] = { "MIDI", "Audio", "Smart", "Mixer", "Keys", "Master Assist", "AI Assist" };
         static const BottomPane kTabPanes[7] = {
             BottomPane::PianoRoll, BottomPane::AudioEditor, BottomPane::SmartControls,
             BottomPane::Mixer, BottomPane::Play, BottomPane::Mastering, BottomPane::AiStudio

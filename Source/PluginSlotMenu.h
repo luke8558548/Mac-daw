@@ -28,13 +28,17 @@ namespace TabLogicPluginSlots
 {
     enum class SlotKind { MidiFx, Instrument, AudioInput, AudioFx };
 
-    struct SlotButton : public juce::Component
+    struct SlotButton : public juce::Component,
+                        private juce::Timer
     {
+        ~SlotButton() override { stopTimer(); }
         SlotKind kind = SlotKind::AudioFx;
         juce::String labelText;
         bool hasPlugin = false;
         bool isBypassed = false;
         bool isHovered = false;
+        float hoverGlow = 0.0f;
+        float actionPulse = 0.0f;
         int  dragDeltaSteps = 0;
         int  dragStartY = 0;
         int  dragStartX = 0;
@@ -72,10 +76,16 @@ namespace TabLogicPluginSlots
 
         void setSlotState (const juce::String& text, bool occupied, bool bypassed)
         {
+            const bool changed = (labelText != text || hasPlugin != occupied || isBypassed != bypassed);
             labelText = text;
             hasPlugin = occupied;
             isBypassed = bypassed;
             if (! occupied) mixParam = nullptr;
+            if (changed && occupied)
+            {
+                actionPulse = 1.0f;
+                if (! isTimerRunning()) startTimerHz (60);
+            }
             repaint();
         }
 
@@ -196,8 +206,8 @@ namespace TabLogicPluginSlots
                 bg = (kind == SlotKind::MidiFx) ? TabLogicTheme::kForestAccent.darker (0.14f)
                                                 : TabLogicTheme::kHeaderBg.brighter (0.06f);
 
-            if (isHovered)
-                bg = bg.brighter (0.10f);
+            if (hoverGlow > 0.01f)
+                bg = bg.brighter (0.12f * hoverGlow);
 
             // Option 1 Botanical Analog hardware module faceplate gradient
             juce::ColourGradient grad (bg.brighter (0.07f), b.getX(), b.getY(),
@@ -330,9 +340,15 @@ namespace TabLogicPluginSlots
                 }
             }
 
-            g.setColour (hasPlugin ? TabLogicTheme::kWalnutRail.withAlpha (0.78f)
-                                   : TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
-            g.drawRoundedRectangle (b, 4.0f, 0.9f);
+            g.setColour (hasPlugin ? TabLogicTheme::kWalnutRail.interpolatedWith (TabLogicTheme::kAmberTape, juce::jmax (hoverGlow * 0.55f, actionPulse * 0.85f)).withAlpha (0.85f)
+                                   : TabLogicTheme::kWalnutEdge.interpolatedWith (TabLogicTheme::kAmberTape, hoverGlow * 0.45f).withAlpha (0.76f));
+            g.drawRoundedRectangle (b, 4.0f, 0.9f + actionPulse * 0.6f);
+
+            if (actionPulse > 0.02f)
+            {
+                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.20f * actionPulse));
+                g.fillRoundedRectangle (b, 4.0f);
+            }
 
             // Drag-to-reorder visual indicator on Audio FX slots!
             if (didDragReorder && dragDeltaSteps != 0)
@@ -343,8 +359,22 @@ namespace TabLogicPluginSlots
             }
         }
 
-        void mouseEnter (const juce::MouseEvent&) override { isHovered = true; repaint(); }
-        void mouseExit  (const juce::MouseEvent&) override { isHovered = false; repaint(); }
+        void mouseEnter (const juce::MouseEvent&) override { isHovered = true;  if (! isTimerRunning()) startTimerHz (60); repaint(); }
+        void mouseExit  (const juce::MouseEvent&) override { isHovered = false; if (! isTimerRunning()) startTimerHz (60); repaint(); }
+
+        void timerCallback() override
+        {
+            bool anim = false;
+            const float tgtH = isHovered ? 1.0f : 0.0f;
+            if (std::abs (tgtH - hoverGlow) > 0.01f) { hoverGlow += (tgtH - hoverGlow) * 0.30f; anim = true; }
+            else hoverGlow = tgtH;
+
+            if (actionPulse > 0.01f) { actionPulse *= 0.84f; anim = true; }
+            else actionPulse = 0.0f;
+
+            repaint();
+            if (! anim) stopTimer();
+        }
 
         void mouseDown (const juce::MouseEvent& e) override
         {

@@ -125,6 +125,11 @@ public:
             valArc.addCentredArc (cx, cy, r - 0.8f, r - 0.8f, 0.0f, juce::jmin (midAng, curAng), juce::jmax (midAng, curAng), true);
         else if (value > 0.01f)
             valArc.addCentredArc (cx, cy, r - 0.8f, r - 0.8f, 0.0f, startAng, curAng, true);
+        if ((hovered || dragging) && active)
+        {
+            g.setColour (arcCol.withAlpha (dragging ? 0.32f : 0.18f));
+            g.strokePath (valArc, juce::PathStrokeType (compactInline ? 4.4f : 5.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
         g.setColour (arcCol);
         g.strokePath (valArc, juce::PathStrokeType (compactInline ? 2.2f : 2.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
@@ -166,14 +171,18 @@ public:
         if (! dragging) return;
         const float sens = e.mods.isShiftDown() ? 0.0025f : 0.0075f;
         setValue (startVal + static_cast<float> (startY - e.y) * sens, true);
+        pulseActivity (accent);
     }
     void mouseUp (const juce::MouseEvent&) override { dragging = false; repaint(); }
-    void mouseDoubleClick (const juce::MouseEvent&) override { setValue (defaultVal, true); }
+    void mouseDoubleClick (const juce::MouseEvent&) override { setValue (defaultVal, true); pulseActivity (TabLogicTheme::kLcdText); }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
         const float d = (std::abs (w.deltaX) > std::abs (w.deltaY)) ? -w.deltaX : w.deltaY;
         if (std::abs (d) > 0.001f)
+        {
             setValue (value + d * (e.mods.isShiftDown() ? 0.04f : 0.16f), true);
+            pulseActivity (accent);
+        }
     }
 
 private:
