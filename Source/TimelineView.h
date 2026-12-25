@@ -97,6 +97,9 @@ public:
     void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override;
     bool keyPressed (const juce::KeyPress& key) override;
 
+    bool isNoOverlapDragEnabled() const noexcept { return noOverlapDrag; }
+    void setNoOverlapDragEnabled (bool enabled);
+
     bool reverseClip (te::Clip& clip);
     std::function<void (int trackIdx)> onTrackSelected;
     std::function<void (te::Clip*)>    onClipSelected;
@@ -172,6 +175,13 @@ private:
     juce::String getAutoTargetLabelForTrack (const te::AudioTrack& track) const;
     int getAutoWriteModeForTrack (const te::AudioTrack& track) const;
     te::Clip* findClipAt (juce::Point<float> pos, int& outTrackIdx, ClipHitZone& outZone) const;
+    struct WaveformCacheEntry
+    {
+        std::vector<float> peak;
+        std::vector<float> rms;
+        double lengthSec = 0.0;
+    };
+    const WaveformCacheEntry& getWaveformData (const juce::File& file);
     const std::vector<float>& getWaveformPeaks (const juce::File& file);
     te::Clip* duplicateClipOntoTrack (te::Clip& src, double newStartSec);
     void showClipContextMenu (te::Clip& clip, int trackIdx);
@@ -187,6 +197,7 @@ private:
     bool showFlexView = false;
     bool showTempoTrack = false;
     bool snapToGrid = true;
+    bool noOverlapDrag = true;
     AutomationParam autoParam = AutomationParam::Volume;
 
     static constexpr float kToolBarH    = 30.0f;
@@ -202,6 +213,8 @@ private:
     void showEditLocalMenu();
     void showFunctionsLocalMenu();
     void showViewLocalMenu();
+    void showDragModeMenu();
+    void enforceNoOverlapForClip (te::AudioTrack& track, te::Clip& movedClip);
 
     struct MiniIconToggle : public juce::Button
     {
@@ -282,14 +295,15 @@ private:
         float normR = 0.0f;
     };
 
-    juce::TextButton  addTrackBtn      { "+" };
-    juce::TextButton  editMenuBtn      { "Edit v" };
-    juce::TextButton  functionsMenuBtn { "Functions v" };
-    juce::TextButton  viewMenuBtn      { "View v" };
-    MiniIconToggle    autoIconBtn      { "Track Automation (A)", MiniIconToggle::Kind::Automation, TabLogicTheme::kAmberTape.darker (0.22f) };
-    MiniIconToggle    flexIconBtn      { "Flex Time & Rhythm (Cmd+F)", MiniIconToggle::Kind::Flex, juce::Colour (0xff277d75) };
-    MiniIconToggle    globalIconBtn    { "Global Tempo Track (G)", MiniIconToggle::Kind::GlobalTracks, juce::Colour (0xff3c6ea8) };
-    MiniIconToggle    snapIconBtn      { "Snap to Grid (Cmd+Shift+G)", MiniIconToggle::Kind::Snap, juce::Colour (0xff275d73) };
+    juce::TextButton    addTrackBtn      { "+" };
+    LogicDropdownButton editMenuBtn      { "Edit" };
+    LogicDropdownButton functionsMenuBtn { "Functions" };
+    LogicDropdownButton viewMenuBtn      { "View" };
+    MiniIconToggle      autoIconBtn      { "Track Automation (A)", MiniIconToggle::Kind::Automation, TabLogicTheme::kAmberTape.darker (0.22f) };
+    MiniIconToggle      flexIconBtn      { "Flex Time & Rhythm (Cmd+F)", MiniIconToggle::Kind::Flex, juce::Colour (0xff277d75) };
+    MiniIconToggle      globalIconBtn    { "Global Tempo Track (G)", MiniIconToggle::Kind::GlobalTracks, juce::Colour (0xff3c6ea8) };
+    MiniIconToggle      snapIconBtn      { "Snap to Grid (Cmd+Shift+G)", MiniIconToggle::Kind::Snap, juce::Colour (0xff275d73) };
+    LogicDropdownButton dragModeBtn      { "No Overlap" };
     juce::TextButton  autoBtn      { "Auto" };
     juce::TextButton  autoModeBtn  { "Vol" };
     juce::TextButton  flexBtn      { "Flex" };
@@ -298,6 +312,8 @@ private:
     juce::TextButton  snapBtn      { "Snap" };
     std::map<te::LevelMeasurer*, TrackHeaderMeter> headerMeters;
     LogicToolSelector toolSelector;
+    LogicZoomIcon     hZoomIcon    { true };
+    LogicZoomIcon     vZoomIcon    { false };
     juce::Label       hZoomLabel   { {}, "H" };
     juce::Slider hZoomSlider;
     juce::Label  vZoomLabel { {}, "V" };
@@ -347,9 +363,9 @@ private:
     int fileDragTrackIdx = -1;
     double fileDragSec = 0.0;
 
-    // Fast cached peak bins (256 bins) & detected audio transients per audio file
+    // High-resolution 2048-bin Peak+RMS waveform cache & detected audio transients per audio file
     juce::AudioFormatManager waveformFormatMgr;
-    std::map<juce::String, std::vector<float>> waveformPeaksCache;
+    std::map<juce::String, WaveformCacheEntry> waveformPeaksCache;
     std::map<juce::String, std::vector<double>> transientsCache;
 
     // Flex Warp Marker drag & Quick-Swipe Comp drag state
@@ -390,6 +406,8 @@ private:
     int headerPanStartY = 0;
     int headerPanStartX = 0;
     float headerPanOrig = 0.0f;
+    float headerVolStartX = 0.0f;
+    float headerVolOrigDb = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

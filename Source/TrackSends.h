@@ -561,7 +561,7 @@ public:
         if (! isDraggingWheel || boundTrack == nullptr || currentBusIdx < 0)
             return;
         const double dy = static_cast<double> (dragStartY - e.y);
-        const double sens = e.mods.isShiftDown() ? 0.15 : 0.45;
+        const double sens = e.mods.isShiftDown() ? 0.06 : 0.22;
         applyGainDb (juce::jlimit (-60.0, 6.0, dragStartDb + dy * sens));
     }
 
@@ -856,9 +856,9 @@ public:
     {
         if (! dragging) return;
         const float dy = static_cast<float> (dragStartY - e.y);
-        const float sens = e.mods.isShiftDown() ? 0.004f : 0.012f;
+        const float sens = e.mods.isShiftDown() ? 0.0018f : 0.0055f;
         float next = juce::jlimit (-1.0f, 1.0f, dragStartPan + dy * sens);
-        if (std::abs (next) < 0.03f) next = 0.0f; // subtle center detent
+        if (std::abs (next) < 0.04f) next = 0.0f; // tactile center detent
         setPan (next, true);
     }
 
@@ -869,7 +869,7 @@ public:
     {
         const float d = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY)) ? -wheel.deltaX : wheel.deltaY;
         if (std::abs (d) > 0.001f)
-            setPan (pan + d * (e.mods.isShiftDown() ? 0.08f : 0.28f), true);
+            setPan (pan + d * (e.mods.isShiftDown() ? 0.04f : 0.12f), true);
     }
 
     std::function<void (float)> onPanChanged;
@@ -1139,7 +1139,7 @@ public:
         if (draggingSlot < 0 || boundTrack == nullptr) return;
         const int dy = dragStartY - e.y;
         if (std::abs (dy) >= 2) hasDragged = true;
-        const double sens = e.mods.isShiftDown() ? 0.15 : 0.45;
+        const double sens = e.mods.isShiftDown() ? 0.06 : 0.22;
         applyGainDb (draggingSlot, juce::jlimit (-60.0, 6.0, dragStartDb + static_cast<double> (dy) * sens));
     }
 

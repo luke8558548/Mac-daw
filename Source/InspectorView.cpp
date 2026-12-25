@@ -126,6 +126,10 @@ InspectorView::InspectorView (te::Edit& editToUse)
     regionGainSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     regionGainSlider.setRange (-24.0, 12.0, 0.5);
     regionGainSlider.setDoubleClickReturnValue (true, 0.0);
+    regionGainSlider.setSliderSnapsToMousePosition (false);
+    regionGainSlider.setVelocityBasedMode (true);
+    regionGainSlider.setVelocityModeParameters (0.45, 1, 0.08, false);
+    regionGainSlider.setMouseDragSensitivity (260);
     regionGainSlider.setTooltip ("Region Clip Gain (Audio dB / MIDI Velocity Offset)");
     regionGainSlider.onValueChange = [this]
     {
@@ -482,10 +486,31 @@ InspectorView::InspectorView (te::Edit& editToUse)
     for (auto* l : { &trackDbLabel, &masterDbLabel })
     {
         l->setJustificationType (juce::Justification::centred);
-        l->setFont (TabLogicTheme::lcdFont (9.8f));
+        l->setFont (TabLogicTheme::lcdFont (9.4f));
         l->setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
         addAndMakeVisible (*l);
     }
+
+    // Logic Pro Peak-Hold dB badges (click to reset peak hold!)
+    auto stylePeakBtn = [] (juce::TextButton& b, const juce::String& tip)
+    {
+        b.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestBg.darker (0.25f));
+        b.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff5ae07c));
+        b.setTooltip (tip);
+    };
+    stylePeakBtn (trackPeakBtn,  "Channel Peak Hold (dBFS) - Click to reset");
+    stylePeakBtn (masterPeakBtn, "Stereo Out Peak Hold (dBFS) - Click to reset");
+    trackPeakBtn.onClick  = [this] { trackPeakHoldDb  = -60.0f; trackPeakBtn.setButtonText ("-inf"); };
+    masterPeakBtn.onClick = [this] { masterPeakHoldDb = -60.0f; masterPeakBtn.setButtonText ("-inf"); };
+    addAndMakeVisible (trackPeakBtn);
+    addAndMakeVisible (masterPeakBtn);
+
+    // Logic Pro Stereo Out "Bnc" (Bounce Stereo Mix to WAV) button!
+    masterBncBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark.brighter (0.06f));
+    masterBncBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+    masterBncBtn.setTooltip ("Bounce Stereo Out Mix to 24-bit WAV (Logic Pro Bnc)");
+    masterBncBtn.onClick = [this] { if (onBounceMix) onBounceMix(); };
+    addAndMakeVisible (masterBncBtn);
 
     muteBtn.setClickingTogglesState (true);
     muteBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.15f));
@@ -901,7 +926,22 @@ void InspectorView::timerCallback()
             auxSoloBtn.setToggleState (auxTr->isSolo (false), juce::dontSendNotification);
         }
         {
+            const float trPk = trackMeter.getCurrentPeakDb();
+            if (trPk > trackPeakHoldDb) trackPeakHoldDb = trPk;
+            trackPeakBtn.setButtonText (trackPeakHoldDb <= -58.0f ? "-inf" : juce::String (trackPeakHoldDb, 1));
+            trackPeakBtn.setColour (juce::TextButton::textColourOffId,
+                                    trackPeakHoldDb > -0.1f ? TabLogicTheme::kRecordRed
+                                                            : (trackPeakHoldDb > -3.0f ? TabLogicTheme::kAmberTape
+                                                                                       : juce::Colour (0xff5ae07c)));
+
             const float peakDb = masterMeter.getCurrentPeakDb();
+            if (peakDb > masterPeakHoldDb) masterPeakHoldDb = peakDb;
+            masterPeakBtn.setButtonText (masterPeakHoldDb <= -58.0f ? "-inf" : juce::String (masterPeakHoldDb, 1));
+            masterPeakBtn.setColour (juce::TextButton::textColourOffId,
+                                     masterPeakHoldDb > -0.1f ? TabLogicTheme::kRecordRed
+                                                              : (masterPeakHoldDb > -3.0f ? TabLogicTheme::kAmberTape
+                                                                                          : juce::Colour (0xff5ae07c)));
+
             const float targetLufs = (peakDb <= -58.0f) ? -60.0f : (peakDb - 3.0f);
             smoothedMasterLufs = smoothedMasterLufs * 0.86f + targetLufs * 0.14f;
             if (smoothedMasterLufs <= -55.0f)
@@ -1258,7 +1298,10 @@ void InspectorView::resized()
     monBtn.setBounds (msrRow);
 
     leftStrip.removeFromBottom (3);
-    trackDbLabel.setBounds (leftStrip.removeFromBottom (14));
+    auto trReadoutRow = leftStrip.removeFromBottom (16);
+    trackDbLabel.setBounds (trReadoutRow.removeFromLeft (trReadoutRow.getWidth() / 2));
+    trReadoutRow.removeFromLeft (2);
+    trackPeakBtn.setBounds (trReadoutRow);
     leftStrip.removeFromBottom (2);
     // Generous, longer Console Volume Fader with larger Centered Pan Knob sitting directly above it!
     if (leftStrip.getHeight() > 364)
@@ -1301,6 +1344,7 @@ void InspectorView::resized()
         auxMuteBtn.setBounds (auxMsRow.removeFromLeft (abw));
         auxMsRow.removeFromLeft (4);
         auxSoloBtn.setBounds (auxMsRow);
+        masterBncBtn.setVisible (false);
         rightStrip.removeFromBottom (3);
     }
     else
@@ -1311,6 +1355,7 @@ void InspectorView::resized()
         auxSoloBtn.setVisible (false);
         masterLufsLabel.setVisible (true);
         masterAssistBtn.setVisible (true);
+        masterBncBtn.setVisible (true);
 
         masterStripTitle.setBounds (rightStrip.removeFromTop (14));
         masterLufsLabel.setBounds  (rightStrip.removeFromTop (12));
@@ -1328,10 +1373,14 @@ void InspectorView::resized()
                 rightStrip.removeFromTop (2);
             }
         }
-        rightStrip.removeFromBottom (24);
+        masterBncBtn.setBounds (rightStrip.removeFromBottom (21));
+        rightStrip.removeFromBottom (3);
     }
 
-    masterDbLabel.setBounds (rightStrip.removeFromBottom (14));
+    auto mReadoutRow = rightStrip.removeFromBottom (16);
+    masterDbLabel.setBounds (mReadoutRow.removeFromLeft (mReadoutRow.getWidth() / 2));
+    mReadoutRow.removeFromLeft (2);
+    masterPeakBtn.setBounds (mReadoutRow);
     rightStrip.removeFromBottom (2);
     if (showingAux)
     {

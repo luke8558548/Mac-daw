@@ -496,6 +496,7 @@ void MainComponent::buildWorkspaceViews()
     inspectorView->onReverseClip       = [this] (te::Clip& c) { timelineView->reverseClip (c); inspectorView->refreshFromEdit(); };
     inspectorView->onDeleteClip        = [this] { timelineView->deleteSelectedClip(); };
     inspectorView->onOpenMasteringAssistant = [this] (int actionId) { handleMasteringAssistantAction (actionId); };
+    inspectorView->onBounceMix         = [this] { onBounceMixToWav(); };
     inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
     inspectorView->onStatusMessage     = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
@@ -2296,6 +2297,8 @@ void MainComponent::timerCallback()
     if (++remoteSnapTickCounter >= snapStride)
     {
         remoteSnapTickCounter = 0;
+        if (! studioRemoteServer.isRunning())
+            studioRemoteServer.startServer (8766);
         publishStudioRemoteSnapshot();
     }
 }

@@ -42,15 +42,9 @@ TimelineView::TimelineView (te::Edit& editToUse)
     };
     addAndMakeVisible (addTrackBtn);
 
-    auto styleDropBtn = [] (juce::TextButton& b, const juce::String& tip)
-    {
-        b.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark.brighter (0.04f));
-        b.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText.withAlpha (0.88f));
-        b.setTooltip (tip);
-    };
-    styleDropBtn (editMenuBtn,      "Tracks Edit Menu (Undo, Split, Duplicate, Loop, Take Folder)");
-    styleDropBtn (functionsMenuBtn, "Tracks Functions (Add Track, Freeze, Track Stack, Reverse, Auto-Crossfade)");
-    styleDropBtn (viewMenuBtn,      "Tracks View Options (Automation, Flex, Global Tempo Track, Snap, Zoom)");
+    editMenuBtn.setTooltip      ("Tracks Edit Menu (Undo, Split, Duplicate, Loop, Take Folder)");
+    functionsMenuBtn.setTooltip ("Tracks Functions (Add Track, Freeze, Track Stack, Reverse, Auto-Crossfade)");
+    viewMenuBtn.setTooltip      ("Tracks View Options (Automation, Flex, Global Tempo Track, Snap, Zoom)");
     editMenuBtn.onClick      = [this] { showEditLocalMenu(); };
     functionsMenuBtn.onClick = [this] { showFunctionsLocalMenu(); };
     viewMenuBtn.onClick      = [this] { showViewLocalMenu(); };
@@ -67,6 +61,10 @@ TimelineView::TimelineView (te::Edit& editToUse)
     addAndMakeVisible (flexIconBtn);
     addAndMakeVisible (globalIconBtn);
     addAndMakeVisible (snapIconBtn);
+
+    dragModeBtn.setTooltip ("Logic Pro Drag Mode: No Overlap (auto-trim overlapped regions) or Overlap");
+    dragModeBtn.onClick = [this] { showDragModeMenu(); };
+    addAndMakeVisible (dragModeBtn);
 
     // Keep legacy buttons wired internally (hidden in favor of Logic icon/dropdown toolbar)
     autoBtn.onClick = [this] { toggleAutomation(); };
@@ -118,20 +116,23 @@ TimelineView::TimelineView (te::Edit& editToUse)
     toolSelector.onRightToolChanged = [this, gridToolFromId] (int id) { rightTool = gridToolFromId (id); };
     addAndMakeVisible (toolSelector);
 
-    auto styleSmall = [] (juce::Label& l)
+    addChildComponent (hZoomLabel);
+    addChildComponent (vZoomLabel);
+    addAndMakeVisible (hZoomIcon);
+    addAndMakeVisible (vZoomIcon);
+
+    auto configureSmoothZoom = [] (juce::Slider& s)
     {
-        l.setFont (TabLogicTheme::lcdFont (10.0f));
-        l.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
-        l.setJustificationType (juce::Justification::centredRight);
+        s.setSliderSnapsToMousePosition (false);
+        s.setVelocityBasedMode (true);
+        s.setVelocityModeParameters (0.48, 1, 0.08, false);
+        s.setMouseDragSensitivity (260);
     };
-    styleSmall (hZoomLabel);
-    styleSmall (vZoomLabel);
-    addAndMakeVisible (hZoomLabel);
-    addAndMakeVisible (vZoomLabel);
 
     hZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     hZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     hZoomSlider.setRange (4.0, 32.0, 0.5);
+    configureSmoothZoom (hZoomSlider);
     hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification);
     hZoomSlider.setTooltip ("Tracks Horizontal Zoom (Cmd + Scroll)");
     hZoomSlider.onValueChange = [this] { setVisibleBars (36.0 - hZoomSlider.getValue()); };
@@ -140,6 +141,7 @@ TimelineView::TimelineView (te::Edit& editToUse)
     vZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     vZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     vZoomSlider.setRange (54.0, 108.0, 1.0);
+    configureSmoothZoom (vZoomSlider);
     vZoomSlider.setValue (trackHeight, juce::dontSendNotification);
     vZoomSlider.setTooltip ("Track Row Height Zoom");
     vZoomSlider.onValueChange = [this] { setTrackHeight (static_cast<float> (vZoomSlider.getValue())); };
@@ -1087,9 +1089,9 @@ bool TimelineView::applyGridToolAt (GridTool tool, const juce::MouseEvent& e, fl
     return false;
 }
 
-const std::vector<float>& TimelineView::getWaveformPeaks (const juce::File& file)
+const TimelineView::WaveformCacheEntry& TimelineView::getWaveformData (const juce::File& file)
 {
-    static const std::vector<float> kEmpty;
+    static const WaveformCacheEntry kEmpty;
     if (! file.existsAsFile())
         return kEmpty;
 
@@ -1097,34 +1099,66 @@ const std::vector<float>& TimelineView::getWaveformPeaks (const juce::File& file
     if (auto it = waveformPeaksCache.find (key); it != waveformPeaksCache.end())
         return it->second;
 
-    std::vector<float> bins;
+    WaveformCacheEntry entry;
     if (auto reader = std::unique_ptr<juce::AudioFormatReader> (waveformFormatMgr.createReaderFor (file)))
     {
         const int64_t totalSamples = reader->lengthInSamples;
-        if (totalSamples > 0)
+        if (totalSamples > 0 && reader->sampleRate > 0.0)
         {
-            constexpr int kNumBins = 256;
-            bins.resize (static_cast<size_t> (kNumBins), 0.0f);
-            const int64_t samplesPerBin = juce::jmax<int64_t> (1, totalSamples / kNumBins);
-            const int chunkMax = static_cast<int> (juce::jmin<int64_t> (samplesPerBin, 4096));
-            juce::AudioBuffer<float> buf (juce::jmin (2, static_cast<int> (reader->numChannels)), chunkMax);
+            entry.lengthSec = static_cast<double> (totalSamples) / reader->sampleRate;
+            constexpr int kNumBins = 2048;
+            entry.peak.assign (static_cast<size_t> (kNumBins), 0.0f);
+            entry.rms.assign  (static_cast<size_t> (kNumBins), 0.0f);
+
+            const int numCh = juce::jmin (2, static_cast<int> (reader->numChannels));
+            constexpr int kBlockSize = 32768;
+            juce::AudioBuffer<float> buf (numCh, kBlockSize);
+
+            std::vector<double> sumSq (static_cast<size_t> (kNumBins), 0.0);
+            std::vector<int64_t> counts (static_cast<size_t> (kNumBins), 0);
+
+            // Scan the ENTIRE audio file cleanly (strided only on huge >10min files) so zero transients are ever dropped!
+            const int sampleStride = (totalSamples > 24000000) ? 4 : 1;
+            int64_t pos = 0;
+            while (pos < totalSamples)
+            {
+                const int toRead = static_cast<int> (juce::jmin<int64_t> (kBlockSize, totalSamples - pos));
+                if (! reader->read (&buf, 0, toRead, pos, true, numCh > 1))
+                    break;
+
+                const float* ch0 = buf.getReadPointer (0);
+                const float* ch1 = (numCh > 1) ? buf.getReadPointer (1) : nullptr;
+                for (int i = 0; i < toRead; i += sampleStride)
+                {
+                    const int b = juce::jlimit (0, kNumBins - 1,
+                        static_cast<int> (((pos + i) * kNumBins) / totalSamples));
+                    float v = std::abs (ch0[i]);
+                    if (ch1 != nullptr) v = juce::jmax (v, std::abs (ch1[i]));
+                    auto& pk = entry.peak[static_cast<size_t> (b)];
+                    if (v > pk) pk = v;
+                    sumSq[static_cast<size_t> (b)] += static_cast<double> (v) * static_cast<double> (v);
+                    counts[static_cast<size_t> (b)]++;
+                }
+                pos += toRead;
+            }
 
             for (int b = 0; b < kNumBins; ++b)
             {
-                const int64_t startSample = b * samplesPerBin;
-                const int toRead = static_cast<int> (juce::jmin<int64_t> (chunkMax, totalSamples - startSample));
-                if (toRead <= 0) break;
-                reader->read (&buf, 0, toRead, startSample, true, buf.getNumChannels() > 1);
-                float pk = 0.0f;
-                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-                    pk = juce::jmax (pk, buf.getMagnitude (ch, 0, toRead));
-                bins[static_cast<size_t> (b)] = juce::jlimit (0.0f, 1.0f, pk);
+                entry.peak[static_cast<size_t> (b)] = juce::jlimit (0.0f, 1.0f, entry.peak[static_cast<size_t> (b)]);
+                if (counts[static_cast<size_t> (b)] > 0)
+                    entry.rms[static_cast<size_t> (b)] = juce::jlimit (0.0f, 1.0f,
+                        static_cast<float> (std::sqrt (sumSq[static_cast<size_t> (b)] / static_cast<double> (counts[static_cast<size_t> (b)]))));
             }
         }
     }
 
-    auto [it, inserted] = waveformPeaksCache.emplace (key, std::move (bins));
+    auto [it, inserted] = waveformPeaksCache.emplace (key, std::move (entry));
     return it->second;
+}
+
+const std::vector<float>& TimelineView::getWaveformPeaks (const juce::File& file)
+{
+    return getWaveformData (file).peak;
 }
 
 int TimelineView::getCachedWaveformBinsForFile (const juce::File& file)
@@ -3107,6 +3141,23 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (isSel ? TabLogicTheme::kAmberTape : tCol);
         g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, trackHeight - 1.0f);
 
+        // Logic Pro Summing Stack Nested Indicator Rail & Badge for grouped tracks!
+        const int stackBus = ProsodySummingStacks::getMemberStackBusIndex (*track);
+        if (stackBus >= 0)
+        {
+            const auto stCol = TrackSendsState::busColour (stackBus);
+            g.setColour (stCol.withAlpha (0.85f));
+            g.fillRect (5.0f, y, 2.5f, trackHeight - 1.0f);
+            juce::Rectangle<float> sbR (128.0f, y + 23.0f, 34.0f, 13.0f);
+            g.setColour (stCol.darker (0.55f).withAlpha (0.88f));
+            g.fillRoundedRectangle (sbR, 3.0f);
+            g.setColour (stCol.withAlpha (0.82f));
+            g.drawRoundedRectangle (sbR, 3.0f, 0.75f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::lcdFont (7.4f));
+            g.drawText ("STK " + juce::String (stackBus + 1), sbR.toNearestInt(), juce::Justification::centred);
+        }
+
         // Crisp Track Type Icon badge (Piano keys for Software/MIDI, Waveform for Audio)
         const bool isAudioTrack = (track->state.getProperty ("trackKind", "").toString() == "audio");
         {
@@ -3434,15 +3485,14 @@ void TimelineView::paint (juce::Graphics& g)
             juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
             const bool isClipSel = (clip == draggedClip || clip == selectedClip || selectedClips.count (clip) > 0);
 
-            // Option 3 Luminous Smoked-Glass Region: soft shadow + dark tinted glass body + vivid saturated header strip!
-            g.setColour (juce::Colours::black.withAlpha (clip == draggedClip ? 0.48f : 0.28f));
-            g.fillRoundedRectangle (r.translated (0.0f, clip == draggedClip ? 3.5f : 1.5f), 5.5f);
+            // Clean Logic Pro Region Body: rich saturated color bed + subtle darker header strip!
+            g.setColour (juce::Colours::black.withAlpha (clip == draggedClip ? 0.45f : 0.24f));
+            g.fillRoundedRectangle (r.translated (0.0f, clip == draggedClip ? 3.0f : 1.2f), 5.0f);
 
-            // Translucent dark tinted glass body so glowing waveforms & MIDI notes pop cleanly!
-            juce::ColourGradient glassGrad (clipCol.darker (isFrozenStem ? 0.62f : 0.76f).withAlpha (isClipSel ? 0.92f : 0.85f), r.getX(), r.getY() + 16.0f,
-                                            clipCol.darker (isFrozenStem ? 0.78f : 0.86f).withAlpha (isClipSel ? 0.95f : 0.90f), r.getX(), r.getBottom(), false);
-            g.setGradientFill (glassGrad);
-            g.fillRoundedRectangle (r, 5.5f);
+            juce::ColourGradient bodyGrad (clipCol.darker (isFrozenStem ? 0.30f : 0.44f).withAlpha (isClipSel ? 0.96f : 0.90f), r.getX(), r.getY() + 16.0f,
+                                           clipCol.darker (isFrozenStem ? 0.42f : 0.56f).withAlpha (isClipSel ? 0.98f : 0.92f), r.getX(), r.getBottom(), false);
+            g.setGradientFill (bodyGrad);
+            g.fillRoundedRectangle (r, 5.0f);
 
             const bool hasTakeDisc = (dynamic_cast<te::WaveAudioClip*> (clip) != nullptr
                                       && dynamic_cast<te::WaveAudioClip*> (clip)->hasAnyTakes()
@@ -3525,10 +3575,10 @@ void TimelineView::paint (juce::Graphics& g)
                     const juce::String compLetter = juce::String::charToString (
                         static_cast<juce::juce_wchar> ('A' + juce::jmax (0, curT - nTakes) % 26));
                     const juce::String tkLbl = isCompTop
-                        ? ("Comp " + compLetter + "  v")
-                        : ("Take " + juce::String (curT + 1) + "/" + juce::String (nTakes) + "  v");
+                        ? ("Comp " + compLetter)
+                        : ("Take " + juce::String (curT + 1) + "/" + juce::String (nTakes));
 
-                    // Big Take Folder Dropdown Menu Pill placed RIGHT BESIDE the Disclosure Arrow (just like Logic Pro — always visible!)
+                    // Big Take Folder Dropdown Menu Pill placed RIGHT BESIDE the Disclosure Arrow (clean vector chevron!)
                     const float pillW = juce::jmin (104.0f, juce::jmax (44.0f, r.getWidth() - 36.0f));
                     juce::Rectangle<float> tkR (r.getX() + 33.0f, r.getY() + 2.0f, pillW, 22.0f);
                     g.setColour (isCompTop ? juce::Colour (0xff1f6899) : TabLogicTheme::kAmberTape.darker (0.26f));
@@ -3537,7 +3587,17 @@ void TimelineView::paint (juce::Graphics& g)
                     g.drawRoundedRectangle (tkR, 4.5f, 1.0f);
                     g.setColour (TabLogicTheme::kCreamText);
                     g.setFont (TabLogicTheme::uiFont (10.2f, true));
-                    g.drawText (tkLbl, tkR.toNearestInt(), juce::Justification::centred, true);
+                    g.drawText (tkLbl, tkR.withTrimmedRight (14.0f).withTrimmedLeft (5.0f).toNearestInt(), juce::Justification::centredLeft, true);
+                    {
+                        const float chX = tkR.getRight() - 8.5f;
+                        const float chY = tkR.getCentreY() - 1.2f;
+                        juce::Path ch;
+                        ch.startNewSubPath (chX - 2.8f, chY);
+                        ch.lineTo (chX, chY + 3.0f);
+                        ch.lineTo (chX + 2.8f, chY);
+                        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.88f));
+                        g.strokePath (ch, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    }
 
                     if (r.getWidth() >= 216.0f)
                     {
@@ -3702,16 +3762,100 @@ void TimelineView::paint (juce::Graphics& g)
                     }
                 }
 
-                // Option 3 Luminous Two-Tone Glowing Audio Waveforms inside smoked-glass region!
-                // When this is an active Logic Quick-Swipe Comp, draw the REAL composite per-slice waveform of each chosen Take!
+                // Crisp Logic Pro HD Anti-Aliased Vector Audio Waveforms (2048-bin Peak + RMS Core + Exact Trim & Fades!)
                 const float midY = body.getCentreY();
-                const float halfH = body.getHeight() * 0.46f;
+                const float halfH = body.getHeight() * 0.45f;
                 const float gainLin = juce::Decibels::decibelsToGain (wc->getGainDB());
-                const int numCols = juce::jmax (1, static_cast<int> (body.getWidth()));
+                const double clipDur = juce::jmax (0.05, endS - startS);
+                const double clipOff = juce::jmax (0.0, wc->getPosition().getOffset().inSeconds());
+                const double waveFiSec = wc->getFadeIn().inSeconds();
+                const double waveFoSec = wc->getFadeOut().inSeconds();
 
-                // Subtle luminous 0 dB center axis line
-                g.setColour (tCol.brighter (0.35f).withAlpha (0.32f));
-                g.drawHorizontalLine (static_cast<int> (midY), body.getX(), body.getRight());
+                // Razor-thin Logic 0 dB center axis hairline (silence stays razor clean, zero fake blocks!)
+                g.setColour (juce::Colours::white.withAlpha (0.28f));
+                g.drawLine (body.getX(), midY, body.getRight(), midY, 0.75f);
+
+                auto drawHdWaveSlice = [&] (const WaveformCacheEntry& wd, float x0, float x1,
+                                            double sliceOffsetSec, double sliceDurSec,
+                                            juce::Colour outerCol, juce::Colour innerCol)
+                {
+                    if (wd.peak.empty() || x1 <= x0 + 1.0f) return;
+                    const int nBins = static_cast<int> (wd.peak.size());
+                    const double fileLen = (wd.lengthSec > 0.05) ? wd.lengthSec : sliceDurSec;
+                    const float visX0 = juce::jmax (x0, gridX);
+                    const float visX1 = juce::jmin (x1, gridX + gridW);
+                    if (visX1 <= visX0 + 1.0f) return;
+
+                    const int numPts = juce::jlimit (2, 1600, static_cast<int> (std::ceil (visX1 - visX0)));
+                    const float stepX = (visX1 - visX0) / static_cast<float> (juce::jmax (1, numPts - 1));
+                    std::vector<float> topPk (static_cast<size_t> (numPts), 0.0f);
+                    std::vector<float> topRms (static_cast<size_t> (numPts), 0.0f);
+
+                    for (int p = 0; p < numPts; ++p)
+                    {
+                        const float px = visX0 + static_cast<float> (p) * stepX;
+                        const double f0 = juce::jlimit (0.0, 1.0, static_cast<double> ((px - x0) / juce::jmax (1.0f, x1 - x0)));
+                        const double f1 = juce::jlimit (0.0, 1.0, static_cast<double> ((px + stepX - x0) / juce::jmax (1.0f, x1 - x0)));
+                        const double t0 = sliceOffsetSec + f0 * sliceDurSec;
+                        const double t1 = sliceOffsetSec + f1 * sliceDurSec;
+
+                        const double binF0 = (t0 / fileLen) * static_cast<double> (nBins - 1);
+                        const double binF1 = (t1 / fileLen) * static_cast<double> (nBins - 1);
+                        const int b0 = juce::jlimit (0, nBins - 1, static_cast<int> (std::floor (binF0)));
+                        const int b1 = juce::jlimit (b0, nBins - 1, static_cast<int> (std::ceil (binF1)));
+
+                        float pk = 0.0f, rm = 0.0f;
+                        if (b0 == b1)
+                        {
+                            const int bNext = juce::jmin (nBins - 1, b0 + 1);
+                            const float frac = static_cast<float> (juce::jlimit (0.0, 1.0, binF0 - std::floor (binF0)));
+                            pk = wd.peak[static_cast<size_t> (b0)] * (1.0f - frac) + wd.peak[static_cast<size_t> (bNext)] * frac;
+                            rm = wd.rms [static_cast<size_t> (b0)] * (1.0f - frac) + wd.rms [static_cast<size_t> (bNext)] * frac;
+                        }
+                        else
+                        {
+                            for (int b = b0; b <= b1; ++b)
+                            {
+                                pk = juce::jmax (pk, wd.peak[static_cast<size_t> (b)]);
+                                rm = juce::jmax (rm, wd.rms [static_cast<size_t> (b)]);
+                            }
+                        }
+
+                        // Apply non-destructive fade envelope cleanly to waveform silhouette
+                        const double relClipT = f0 * sliceDurSec;
+                        float fEnv = 1.0f;
+                        if (waveFiSec > 0.002 && relClipT < waveFiSec) fEnv *= static_cast<float> (relClipT / waveFiSec);
+                        if (waveFoSec > 0.002 && (sliceDurSec - relClipT) < waveFoSec) fEnv *= static_cast<float> ((sliceDurSec - relClipT) / waveFoSec);
+
+                        topPk[static_cast<size_t> (p)]  = juce::jlimit (0.0f, 1.0f, pk * gainLin * fEnv) * halfH;
+                        topRms[static_cast<size_t> (p)] = juce::jlimit (0.0f, 1.0f, rm * gainLin * fEnv) * halfH;
+                    }
+
+                    juce::Path pkPath, rmsPath;
+                    pkPath.startNewSubPath (visX0, midY);
+                    rmsPath.startNewSubPath (visX0, midY);
+                    for (int p = 0; p < numPts; ++p)
+                    {
+                        const float px = visX0 + static_cast<float> (p) * stepX;
+                        pkPath.lineTo (px, midY - topPk[static_cast<size_t> (p)]);
+                        rmsPath.lineTo (px, midY - topRms[static_cast<size_t> (p)]);
+                    }
+                    for (int p = numPts - 1; p >= 0; --p)
+                    {
+                        const float px = visX0 + static_cast<float> (p) * stepX;
+                        pkPath.lineTo (px, midY + topPk[static_cast<size_t> (p)]);
+                        rmsPath.lineTo (px, midY + topRms[static_cast<size_t> (p)]);
+                    }
+                    pkPath.closeSubPath();
+                    rmsPath.closeSubPath();
+
+                    g.setColour (outerCol);
+                    g.fillPath (pkPath);
+                    g.setColour (innerCol);
+                    g.fillPath (rmsPath);
+                    g.setColour (outerCol.brighter (0.18f).withAlpha (0.55f));
+                    g.strokePath (pkPath, juce::PathStrokeType (0.65f));
+                };
 
                 const bool drawCompositeCompWave = (isTakeFolderClip && wc->getCompManager().isCurrentTakeComp());
                 if (drawCompositeCompWave)
@@ -3720,17 +3864,6 @@ void TimelineView::paint (juce::Graphics& g)
                     const auto compTree = cmWave.getActiveTakeTree();
                     const auto takesTree = cmWave.getTakesTree();
                     const int nBaseT = wc->getNumTakes (false);
-                    std::vector<const std::vector<float>*> takePeaks (static_cast<size_t> (juce::jmax (0, nBaseT)), nullptr);
-                    for (int ti2 = 0; ti2 < nBaseT && ti2 < takesTree.getNumChildren(); ++ti2)
-                    {
-                        const auto srcStr = takesTree.getChild (ti2).getProperty (te::IDs::source).toString();
-                        juce::File tf = juce::File::isAbsolutePath (srcStr)
-                                            ? juce::File (srcStr)
-                                            : te::SourceFileReference::findFileFromString (edit, srcStr);
-                        if (tf.existsAsFile())
-                            takePeaks[static_cast<size_t> (ti2)] = &getWaveformPeaks (tf);
-                    }
-                    const double clipDur = juce::jmax (0.05, endS - startS);
                     for (int si = 0; si < compTree.getNumChildren(); ++si)
                     {
                         const auto sec = compTree.getChild (si);
@@ -3739,67 +3872,28 @@ void TimelineView::paint (juce::Graphics& g)
                         const auto srng = cmWave.getSectionTimes (sec);
                         const float sx1 = juce::jmax (body.getX(), timeToX (startS + srng.getStart(), gridX, gridW));
                         const float sx2 = juce::jmin (body.getRight(), timeToX (startS + srng.getEnd(), gridX, gridW));
-                        if (sx2 <= sx1) continue;
+                        if (sx2 <= sx1 || secTk >= takesTree.getNumChildren()) continue;
 
-                        const auto* pk = (secTk < static_cast<int> (takePeaks.size())) ? takePeaks[static_cast<size_t> (secTk)] : nullptr;
-                        if (pk == nullptr || pk->empty()) continue;
-
-                        const juce::Colour sliceCol = (secTk % 2 == 0) ? juce::Colour (0xff56c4f5) : juce::Colour (0xff6ad8a8);
-                        const int c0 = juce::jmax (0, static_cast<int> (sx1 - body.getX()));
-                        const int c1 = juce::jmin (numCols, static_cast<int> (std::ceil (sx2 - body.getX())));
-                        for (int col = c0; col < c1; ++col)
-                        {
-                            const double relFrac = juce::jlimit (0.0, 1.0, (static_cast<double> (col) / static_cast<double> (numCols)));
-                            const size_t idx = juce::jmin (pk->size() - 1, static_cast<size_t> (relFrac * static_cast<double> (pk->size())));
-                            const float amp = juce::jlimit (0.04f, 1.0f, (*pk)[idx] * gainLin) * halfH;
-                            const float cx = body.getX() + static_cast<float> (col);
-                            g.setColour (sliceCol.withAlpha (0.88f));
-                            g.fillRect (cx, midY - amp, 1.25f, amp * 2.0f);
-                            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.55f));
-                            g.fillRect (cx, midY - amp * 0.45f, 1.15f, amp * 0.90f);
-                        }
+                        const auto srcStr = takesTree.getChild (secTk).getProperty (te::IDs::source).toString();
+                        juce::File tf = juce::File::isAbsolutePath (srcStr)
+                                            ? juce::File (srcStr)
+                                            : te::SourceFileReference::findFileFromString (edit, srcStr);
+                        if (! tf.existsAsFile()) continue;
+                        const juce::Colour sliceCol = (secTk % 2 == 0)
+                            ? juce::Colour (0xffe8f4ff).withAlpha (0.86f)
+                            : juce::Colour (0xffd8ffee).withAlpha (0.86f);
+                        drawHdWaveSlice (getWaveformData (tf), sx1, sx2, srng.getStart(), srng.getLength(),
+                                         sliceCol, juce::Colours::white.withAlpha (0.30f));
                     }
-                    juce::ignoreUnused (clipDur);
                 }
                 else
                 {
-                    const auto& peaks = getWaveformPeaks (wc->getCurrentSourceFile());
-                    if (! peaks.empty())
-                    {
-                        const auto outerWaveCol = tCol.brighter (0.16f).withAlpha (0.86f);
-                        const auto innerCoreCol = tCol.brighter (0.52f).withAlpha (0.74f);
-                        const auto crestGlowCol = tCol.brighter (0.72f).withAlpha (0.45f);
-
-                        for (int col = 0; col < numCols; ++col)
-                        {
-                            const size_t idx = juce::jmin (peaks.size() - 1,
-                                                           static_cast<size_t> ((static_cast<double> (col) / static_cast<double> (numCols))
-                                                                                * static_cast<double> (peaks.size())));
-                            const float scaled = juce::jlimit (0.04f, 1.0f, peaks[idx] * gainLin);
-                            const float amp = scaled * halfH;
-                            const float cx = body.getX() + static_cast<float> (col);
-
-                            // Outer saturated peak silhouette
-                            g.setColour (outerWaveCol);
-                            g.fillRect (cx, midY - amp, 1.25f, amp * 2.0f);
-
-                            // Bright luminous RMS inner spine
-                            const float coreAmp = amp * 0.54f;
-                            if (coreAmp >= 1.2f)
-                            {
-                                g.setColour (innerCoreCol);
-                                g.fillRect (cx, midY - coreAmp, 1.2f, coreAmp * 2.0f);
-                            }
-
-                            // Subtle shimmering crest tips on prominent transients
-                            if (amp >= 4.0f)
-                            {
-                                g.setColour (crestGlowCol);
-                                g.fillRect (cx, midY - amp, 1.2f, 1.2f);
-                                g.fillRect (cx, midY + amp - 1.2f, 1.2f, 1.2f);
-                            }
-                        }
-                    }
+                    // Authentic Logic Pro luminous silver-white waveform on rich colored region!
+                    const auto waveOuter = juce::Colour (0xfff2f6f8).withAlpha (0.84f);
+                    const auto waveInner = juce::Colours::white.withAlpha (0.30f);
+                    drawHdWaveSlice (getWaveformData (wc->getCurrentSourceFile()),
+                                     body.getX(), body.getRight(), clipOff, clipDur,
+                                     waveOuter, waveInner);
                 }
 
                 // Draw Flex Transient Ticks & Option 3 Glowing Dual-Diamond Warp Marker Pins when Flex View is ON!
@@ -4339,20 +4433,47 @@ void TimelineView::paint (juce::Graphics& g)
                         if (! peaks.empty())
                         {
                             const float midY = tr.getCentreY() + 2.0f;
-                            const float maxH = (tr.getHeight() - 12.0f) * 0.46f;
+                            const float maxH = (tr.getHeight() - 12.0f) * 0.45f;
                             const int nBins = static_cast<int> (peaks.size());
-                            const float bw = tr.getWidth() / static_cast<float> (nBins);
-                            for (int b = 0; b < nBins; ++b)
-                            {
-                                const float bx = tr.getX() + static_cast<float> (b) * bw;
-                                bool inActiveSpan = false;
-                                for (const auto& sp : activeSpans)
-                                    if (bx >= sp.first && bx <= sp.second) { inActiveSpan = true; break; }
+                            const int numPts = juce::jlimit (2, 1200, static_cast<int> (std::ceil (tr.getWidth())));
+                            const float stepX = tr.getWidth() / static_cast<float> (juce::jmax (1, numPts - 1));
 
-                                const float bh = juce::jmax (1.0f, peaks[static_cast<size_t> (b)] * maxH);
-                                g.setColour (inActiveSpan ? TabLogicTheme::kCreamText.withAlpha (0.94f)
-                                                          : TabLogicTheme::kMutedCream.withAlpha (0.30f));
-                                g.fillRect (bx, midY - bh, juce::jmax (1.1f, bw * 0.84f), bh * 2.0f);
+                            g.setColour (juce::Colours::white.withAlpha (0.20f));
+                            g.drawLine (tr.getX(), midY, tr.getRight(), midY, 0.7f);
+
+                            juce::Path fullWave;
+                            fullWave.startNewSubPath (tr.getX(), midY);
+                            for (int p = 0; p < numPts; ++p)
+                            {
+                                const int b0 = juce::jlimit (0, nBins - 1, static_cast<int> (static_cast<int64_t> (p) * nBins / numPts));
+                                const int b1 = juce::jlimit (b0 + 1, nBins, static_cast<int> (static_cast<int64_t> (p + 1) * nBins / numPts));
+                                float mx = 0.0f;
+                                for (int b = b0; b < b1; ++b) mx = juce::jmax (mx, peaks[static_cast<size_t> (b)]);
+                                fullWave.lineTo (tr.getX() + static_cast<float> (p) * stepX, midY - mx * maxH);
+                            }
+                            for (int p = numPts - 1; p >= 0; --p)
+                            {
+                                const int b0 = juce::jlimit (0, nBins - 1, static_cast<int> (static_cast<int64_t> (p) * nBins / numPts));
+                                const int b1 = juce::jlimit (b0 + 1, nBins, static_cast<int> (static_cast<int64_t> (p + 1) * nBins / numPts));
+                                float mx = 0.0f;
+                                for (int b = b0; b < b1; ++b) mx = juce::jmax (mx, peaks[static_cast<size_t> (b)]);
+                                fullWave.lineTo (tr.getX() + static_cast<float> (p) * stepX, midY + mx * maxH);
+                            }
+                            fullWave.closeSubPath();
+
+                            // Dimmed inactive waveform underneath
+                            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.28f));
+                            g.fillPath (fullWave);
+
+                            // Crisp bright silver-white waveform clipped cleanly to active Quick-Swipe spans!
+                            for (const auto& sp : activeSpans)
+                            {
+                                juce::Graphics::ScopedSaveState spanSs (g);
+                                g.reduceClipRegion (static_cast<int> (sp.first), static_cast<int> (tr.getY()),
+                                                    juce::jmax (1, static_cast<int> (std::ceil (sp.second - sp.first))),
+                                                    static_cast<int> (tr.getHeight()));
+                                g.setColour (juce::Colour (0xfff2f6f8).withAlpha (0.90f));
+                                g.fillPath (fullWave);
                             }
                         }
                     }
@@ -4598,18 +4719,80 @@ void TimelineView::showViewLocalMenu()
     });
 }
 
+void TimelineView::setNoOverlapDragEnabled (bool enabled)
+{
+    noOverlapDrag = enabled;
+    dragModeBtn.setButtonText (noOverlapDrag ? "No Overlap" : "Overlap");
+    dragModeBtn.repaint();
+}
+
+void TimelineView::showDragModeMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("DRAG MODE (LOGIC PRO)");
+    m.addItem (1, "No Overlap  (Auto-trim overlapped regions)", true, noOverlapDrag);
+    m.addItem (2, "Overlap  (Allow stacked regions)", true, ! noOverlapDrag);
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&dragModeBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        safeThis->setNoOverlapDragEnabled (id == 1);
+        if (safeThis->onStatusMessage)
+            safeThis->onStatusMessage (id == 1 ? "Drag Mode: No Overlap (regions trim cleanly without piling up)"
+                                               : "Drag Mode: Overlap");
+    });
+}
+
+void TimelineView::enforceNoOverlapForClip (te::AudioTrack& track, te::Clip& movedClip)
+{
+    if (! noOverlapDrag) return;
+    const double mStart = movedClip.getPosition().getStart().inSeconds();
+    const double mEnd   = movedClip.getPosition().getEnd().inSeconds();
+    if (mEnd <= mStart + 0.01) return;
+
+    std::vector<te::Clip*> toDelete;
+    for (auto* other : track.getClips())
+    {
+        if (other == nullptr || other == &movedClip) continue;
+        if (TabLogicTrackFreeze::isFreezeClip (*other)) continue;
+        const double oStart = other->getPosition().getStart().inSeconds();
+        const double oEnd   = other->getPosition().getEnd().inSeconds();
+        if (oEnd <= mStart + 0.005 || oStart >= mEnd - 0.005) continue;
+
+        if (oStart >= mStart - 0.005 && oEnd <= mEnd + 0.005)
+        {
+            toDelete.push_back (other);
+        }
+        else if (oStart < mStart && oEnd > mStart)
+        {
+            other->setLength (te::TimeDuration::fromSeconds (juce::jmax (0.05, mStart - oStart)), true);
+        }
+        else if (oStart < mEnd && oEnd > mEnd)
+        {
+            const double trimAmt = mEnd - oStart;
+            const auto pos = other->getPosition();
+            other->setPosition ({ te::TimeRange (te::TimePosition::fromSeconds (mEnd),
+                                                 te::TimePosition::fromSeconds (oEnd)),
+                                  pos.getOffset() + te::TimeDuration::fromSeconds (trimAmt) });
+        }
+    }
+    for (auto* c : toDelete)
+        c->removeFromParent();
+}
+
 void TimelineView::resized()
 {
     auto bar = getLocalBounds().removeFromTop (static_cast<int> (kToolBarH)).reduced (8, 4);
 
-    // Clean Logic Pro Tracks Local Menu Bar: + | Edit v | Functions v | View v | [Auto] [Flex] [Global]
+    // Clean Logic Pro Tracks Local Menu Bar: + | Edit | Functions | View | [Auto] [Flex] [Global]
     addTrackBtn.setBounds (bar.removeFromLeft (26));
     bar.removeFromLeft (6);
-    editMenuBtn.setBounds (bar.removeFromLeft (50));
+    editMenuBtn.setBounds (bar.removeFromLeft (46));
     bar.removeFromLeft (4);
-    functionsMenuBtn.setBounds (bar.removeFromLeft (78));
+    functionsMenuBtn.setBounds (bar.removeFromLeft (76));
     bar.removeFromLeft (4);
-    viewMenuBtn.setBounds (bar.removeFromLeft (52));
+    viewMenuBtn.setBounds (bar.removeFromLeft (48));
     bar.removeFromLeft (8);
 
     autoIconBtn.setBounds (bar.removeFromLeft (26));
@@ -4620,18 +4803,20 @@ void TimelineView::resized()
 
     // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
     const int toolW = 84;
-    const int toolX = juce::jmax (bar.getX() + 10, (getWidth() - toolW) / 2);
+    const int toolX = juce::jmax (bar.getX() + 10, (getWidth() - toolW) / 2 - 20);
     toolSelector.setBounds (toolX, bar.getY(), toolW, bar.getHeight());
 
-    // Right side: Snap icon | Bars readout | H-Zoom | V-Zoom
-    vZoomSlider.setBounds (bar.removeFromRight (66));
-    vZoomLabel.setBounds (bar.removeFromRight (14));
-    bar.removeFromRight (8);
-    hZoomSlider.setBounds (bar.removeFromRight (78));
-    hZoomLabel.setBounds (bar.removeFromRight (14));
+    // Right side: Snap icon | Drag Mode | Bars readout | V-Zoom | H-Zoom
+    hZoomSlider.setBounds (bar.removeFromRight (72));
+    hZoomIcon.setBounds   (bar.removeFromRight (18));
     bar.removeFromRight (6);
-    zoomLabel.setBounds (bar.removeFromRight (50));
+    vZoomSlider.setBounds (bar.removeFromRight (62));
+    vZoomIcon.setBounds   (bar.removeFromRight (16));
     bar.removeFromRight (6);
+    zoomLabel.setBounds (bar.removeFromRight (46));
+    bar.removeFromRight (6);
+    dragModeBtn.setBounds (bar.removeFromRight (84));
+    bar.removeFromRight (4);
     snapIconBtn.setBounds (bar.removeFromRight (28));
 }
 
@@ -5159,12 +5344,11 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 const float volW = juce::jmax (38.0f, kHeaderW - volX - 46.0f);
                 if (e.position.x >= volX - 4.0f && e.position.x <= volX + volW + 6.0f)
                 {
+                    // Start smooth relative weighted drag (no sudden volume jump on click!)
                     dragMode = DragMode::HeaderVolume;
                     draggedTrackIdx = ti;
-                    const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - volX) / volW);
-                    if (auto* vp = track->getVolumePlugin())
-                        vp->setVolumeDb (-60.0f + norm * 66.0f);
-                    if (onMixChanged) onMixChanged();
+                    headerVolStartX = e.position.x;
+                    headerVolOrigDb = (track->getVolumePlugin() != nullptr) ? track->getVolumePlugin()->getVolumeDb() : 0.0f;
                     repaint();
                     return;
                 }
@@ -5714,9 +5898,9 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         if (draggedTrackIdx < tracks.size())
         {
             const float delta = static_cast<float> ((headerPanStartY - e.y) + (e.x - headerPanStartX));
-            const float sens = e.mods.isShiftDown() ? 0.004f : 0.011f;
+            const float sens = e.mods.isShiftDown() ? 0.0018f : 0.0052f;
             float next = juce::jlimit (-1.0f, 1.0f, headerPanOrig + delta * sens);
-            if (std::abs (next) < 0.03f) next = 0.0f;
+            if (std::abs (next) < 0.04f) next = 0.0f;
             if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
             {
                 vp->setPan (next);
@@ -5733,13 +5917,13 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
         auto tracks = TrackSendsState::getMusicalTracks (edit);
         if (draggedTrackIdx < tracks.size())
         {
-            const float volX = 112.0f;
-            const float volW = juce::jmax (38.0f, kHeaderW - volX - 46.0f);
-            const float norm = juce::jlimit (0.0f, 1.0f, (e.position.x - volX) / volW);
+            // Slowed, weighted relative horizontal drag (0.22 dB/px normal, 0.06 dB/px Shift + magnetic 0 dB detent!)
+            const float dx = e.position.x - headerVolStartX;
+            const double sens = e.mods.isShiftDown() ? 0.06 : 0.22;
+            const double rawDb = juce::jlimit (-60.0, 6.0, static_cast<double> (headerVolOrigDb) + static_cast<double> (dx) * sens);
             if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
             {
-                const float db = static_cast<float> (TabLogicFaderDetent::applyUnityDetent (
-                    -60.0 + static_cast<double> (norm) * 66.0, e.mods.isShiftDown()));
+                const float db = static_cast<float> (TabLogicFaderDetent::applyUnityDetent (rawDb, e.mods.isShiftDown()));
                 vp->setVolumeDb (db);
                 if (getAutoWriteModeForTrack (*tracks[draggedTrackIdx]) > 0 && edit.getTransport().isPlaying() && vp->volParam != nullptr)
                     vp->volParam->getCurve().addPoint (edit.getTransport().getPosition(), vp->volParam->getCurrentValue(), 0.0f, nullptr);
@@ -5840,7 +6024,11 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
     if ((dragMode == DragMode::MoveClip || dragMode == DragMode::ResizeClip) && draggedClip != nullptr)
     {
         if (auto* tr = dynamic_cast<te::AudioTrack*> (draggedClip->getTrack()))
+        {
+            if (dragMode == DragMode::MoveClip)
+                enforceNoOverlapForClip (*tr, *draggedClip);
             ProsodyAutoCrossfade::applyMicroFadesOnTrack (*tr, 0.008);
+        }
     }
 
     if (dragMode == DragMode::SlideCompBoundary)

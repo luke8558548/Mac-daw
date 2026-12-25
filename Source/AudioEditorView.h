@@ -107,6 +107,9 @@ public:
         zoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         zoomSlider.setRange (24.0, 260.0, 1.0);
         zoomSlider.setSkewFactorFromMidPoint (76.0);
+        zoomSlider.setSliderSnapsToMousePosition (false);
+        zoomSlider.setVelocityBasedMode (true);
+        zoomSlider.setVelocityModeParameters (0.48, 1, 0.08, false);
         zoomSlider.setValue (pixelsPerBeat, juce::dontSendNotification);
         zoomSlider.setTooltip ("Horizontal Zoom (Pinch-to-Zoom or Option+Scroll)");
         zoomSlider.onValueChange = [this]
@@ -137,6 +140,10 @@ public:
         gainSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         gainSlider.setRange (-24.0, 12.0, 0.1);
         gainSlider.setDoubleClickReturnValue (true, 0.0);
+        gainSlider.setSliderSnapsToMousePosition (false);
+        gainSlider.setVelocityBasedMode (true);
+        gainSlider.setVelocityModeParameters (0.45, 1, 0.08, false);
+        gainSlider.setMouseDragSensitivity (260);
         gainSlider.setTooltip ("Pre-FX Audio Clip Gain (-24 dB to +12 dB, double-click for 0 dB)");
         gainSlider.onValueChange = [this]
         {
@@ -1423,51 +1430,70 @@ private:
             }
         }
 
-        // Stereo Waveform inside Region Body
+        // Crisp HD Logic-Style Anti-Aliased Stereo Waveform (Peak + RMS Core) inside Region Body
         const float midY  = regionBodyRect.getCentreY();
-        const float halfH = regionBodyRect.getHeight() * 0.43f;
+        const float halfH = regionBodyRect.getHeight() * 0.44f;
         const float gainLin = juce::Decibels::decibelsToGain (wc.getGainDB());
         const double fadeInSec  = wc.getFadeIn().inSeconds();
         const double fadeOutSec = wc.getFadeOut().inSeconds();
 
-        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.35f));
+        g.setColour (juce::Colours::white.withAlpha (0.20f));
         g.drawHorizontalLine (static_cast<int> (midY), regionBodyRect.getX(), regionBodyRect.getRight());
 
         if (! peaksL.empty())
         {
             const int nBins = static_cast<int> (peaksL.size());
-            juce::Path wavePath;
-            wavePath.startNewSubPath (regionBodyRect.getX(), midY);
-            for (int i = 0; i < nBins; ++i)
-            {
-                const float frac = static_cast<float> (i) / static_cast<float> (juce::jmax (1, nBins - 1));
-                const float x = regionBodyRect.getX() + frac * regionBodyRect.getWidth();
-                const double tSec = static_cast<double> (frac) * clipLenSec;
-                float fEnv = 1.0f;
-                if (fadeInSec > 0.001 && tSec < fadeInSec) fEnv *= static_cast<float> (tSec / fadeInSec);
-                if (fadeOutSec > 0.001 && (clipLenSec - tSec) < fadeOutSec) fEnv *= static_cast<float> ((clipLenSec - tSec) / fadeOutSec);
-                const float amp = juce::jlimit (0.0f, 1.0f, peaksL[static_cast<size_t> (i)] * gainLin * fEnv);
-                wavePath.lineTo (x, midY - amp * halfH);
-            }
-            for (int i = nBins - 1; i >= 0; --i)
-            {
-                const float frac = static_cast<float> (i) / static_cast<float> (juce::jmax (1, nBins - 1));
-                const float x = regionBodyRect.getX() + frac * regionBodyRect.getWidth();
-                const double tSec = static_cast<double> (frac) * clipLenSec;
-                float fEnv = 1.0f;
-                if (fadeInSec > 0.001 && tSec < fadeInSec) fEnv *= static_cast<float> (tSec / fadeInSec);
-                if (fadeOutSec > 0.001 && (clipLenSec - tSec) < fadeOutSec) fEnv *= static_cast<float> ((clipLenSec - tSec) / fadeOutSec);
-                const float amp = juce::jlimit (0.0f, 1.0f, peaksR[static_cast<size_t> (i)] * gainLin * fEnv);
-                wavePath.lineTo (x, midY + amp * halfH);
-            }
-            wavePath.closeSubPath();
+            const int stepPx = juce::jmax (1, static_cast<int> (std::ceil (regionBodyRect.getWidth())));
+            const int numPts = juce::jlimit (64, 1600, stepPx);
 
-            juce::ColourGradient wg (accent.withAlpha (0.85f), regionBodyRect.getX(), regionBodyRect.getY(),
-                                     accent.darker (0.22f).withAlpha (0.72f), regionBodyRect.getX(), regionBodyRect.getBottom(), false);
-            g.setGradientFill (wg);
-            g.fillPath (wavePath);
-            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.48f));
-            g.strokePath (wavePath, juce::PathStrokeType (1.0f));
+            juce::Path peakPath, rmsPath;
+            peakPath.startNewSubPath (regionBodyRect.getX(), midY);
+            rmsPath.startNewSubPath  (regionBodyRect.getX(), midY);
+
+            auto sampleWindow = [&] (const std::vector<float>& arr, int ptIdx) -> float
+            {
+                const int b0 = juce::jlimit (0, nBins - 1, static_cast<int> (static_cast<int64_t> (ptIdx) * nBins / numPts));
+                const int b1 = juce::jlimit (b0 + 1, nBins, static_cast<int> (static_cast<int64_t> (ptIdx + 1) * nBins / numPts));
+                float mx = 0.0f;
+                for (int b = b0; b < b1; ++b) mx = juce::jmax (mx, arr[static_cast<size_t> (b)]);
+                return mx;
+            };
+
+            for (int i = 0; i < numPts; ++i)
+            {
+                const float frac = static_cast<float> (i) / static_cast<float> (juce::jmax (1, numPts - 1));
+                const float x = regionBodyRect.getX() + frac * regionBodyRect.getWidth();
+                const double tSec = static_cast<double> (frac) * clipLenSec;
+                float fEnv = 1.0f;
+                if (fadeInSec > 0.001 && tSec < fadeInSec) fEnv *= static_cast<float> (tSec / fadeInSec);
+                if (fadeOutSec > 0.001 && (clipLenSec - tSec) < fadeOutSec) fEnv *= static_cast<float> ((clipLenSec - tSec) / fadeOutSec);
+                const float amp = juce::jlimit (0.0f, 1.0f, sampleWindow (peaksL, i) * gainLin * fEnv);
+                const float rAmp = (! rmsL.empty()) ? juce::jlimit (0.0f, 1.0f, sampleWindow (rmsL, i) * gainLin * fEnv) : amp * 0.55f;
+                peakPath.lineTo (x, midY - amp * halfH);
+                rmsPath.lineTo  (x, midY - rAmp * halfH);
+            }
+            for (int i = numPts - 1; i >= 0; --i)
+            {
+                const float frac = static_cast<float> (i) / static_cast<float> (juce::jmax (1, numPts - 1));
+                const float x = regionBodyRect.getX() + frac * regionBodyRect.getWidth();
+                const double tSec = static_cast<double> (frac) * clipLenSec;
+                float fEnv = 1.0f;
+                if (fadeInSec > 0.001 && tSec < fadeInSec) fEnv *= static_cast<float> (tSec / fadeInSec);
+                if (fadeOutSec > 0.001 && (clipLenSec - tSec) < fadeOutSec) fEnv *= static_cast<float> ((clipLenSec - tSec) / fadeOutSec);
+                const float amp = juce::jlimit (0.0f, 1.0f, sampleWindow (peaksR, i) * gainLin * fEnv);
+                const float rAmp = (! rmsR.empty()) ? juce::jlimit (0.0f, 1.0f, sampleWindow (rmsR, i) * gainLin * fEnv) : amp * 0.55f;
+                peakPath.lineTo (x, midY + amp * halfH);
+                rmsPath.lineTo  (x, midY + rAmp * halfH);
+            }
+            peakPath.closeSubPath();
+            rmsPath.closeSubPath();
+
+            g.setColour (juce::Colours::white.withAlpha (0.76f));
+            g.fillPath (peakPath);
+            g.setColour (juce::Colours::white.withAlpha (0.28f));
+            g.fillPath (rmsPath);
+            g.setColour (accent.brighter (0.55f).withAlpha (0.52f));
+            g.strokePath (peakPath, juce::PathStrokeType (0.85f));
         }
 
         // Transient Guides & Interactive Flex Time Warp Marker Pins!
@@ -1853,6 +1879,8 @@ private:
     {
         peaksL.clear();
         peaksR.clear();
+        rmsL.clear();
+        rmsR.clear();
         auto* wc = getActiveWaveClip();
         if (wc == nullptr) return;
 
@@ -1862,9 +1890,11 @@ private:
             return;
 
         const int N = buf.getNumSamples();
-        const int bins = 512;
+        const int bins = 2048;
         peaksL.assign (static_cast<size_t> (bins), 0.0f);
         peaksR.assign (static_cast<size_t> (bins), 0.0f);
+        rmsL.assign   (static_cast<size_t> (bins), 0.0f);
+        rmsR.assign   (static_cast<size_t> (bins), 0.0f);
         const float* c0 = buf.getReadPointer (0);
         const float* c1 = buf.getNumChannels() > 1 ? buf.getReadPointer (1) : c0;
 
@@ -1873,13 +1903,21 @@ private:
             const int s0 = static_cast<int> (static_cast<int64_t> (b) * N / bins);
             const int s1 = juce::jmin (N, static_cast<int> (static_cast<int64_t> (b + 1) * N / bins));
             float pL = 0.0f, pR = 0.0f;
+            double sumL = 0.0, sumR = 0.0;
+            const int cnt = juce::jmax (1, s1 - s0);
             for (int i = s0; i < s1; ++i)
             {
-                pL = juce::jmax (pL, std::abs (c0[i]));
-                pR = juce::jmax (pR, std::abs (c1[i]));
+                const float v0 = std::abs (c0[i]);
+                const float v1 = std::abs (c1[i]);
+                pL = juce::jmax (pL, v0);
+                pR = juce::jmax (pR, v1);
+                sumL += static_cast<double> (v0) * static_cast<double> (v0);
+                sumR += static_cast<double> (v1) * static_cast<double> (v1);
             }
             peaksL[static_cast<size_t> (b)] = pL;
             peaksR[static_cast<size_t> (b)] = pR;
+            rmsL[static_cast<size_t> (b)]   = static_cast<float> (std::sqrt (sumL / static_cast<double> (cnt)));
+            rmsR[static_cast<size_t> (b)]   = static_cast<float> (std::sqrt (sumR / static_cast<double> (cnt)));
         }
     }
 
@@ -1967,6 +2005,6 @@ private:
     juce::Rectangle<int>   inspectorBounds, canvasBounds, rulerBounds, editorBounds;
     juce::Rectangle<float> regionHeaderRect, regionBodyRect, regionLeftEdgeRect, regionRightEdgeRect;
     juce::Rectangle<float> fadeInHandleRect, fadeOutHandleRect;
-    std::vector<float>     peaksL, peaksR;
+    std::vector<float>     peaksL, peaksR, rmsL, rmsR;
     std::vector<double>    transientSrcSec;
 };

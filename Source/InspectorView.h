@@ -50,6 +50,7 @@ public:
     std::function<void (te::Clip&)>                                    onReverseClip;
     std::function<void ()>                                             onDeleteClip;
     std::function<void (int actionId)>                                 onOpenMasteringAssistant;
+    std::function<void ()>                                             onBounceMix;
     std::function<void (const juce::String&)>                          onStatusMessage;
 
     bool hasMasterAssistButton() const noexcept { return masterAssistBtn.isVisible(); }
@@ -67,6 +68,8 @@ private:
     int visibleFxSlots = 1;
     bool isSyncingControls = false;
     float smoothedMasterLufs = -60.0f;
+    float trackPeakHoldDb    = -60.0f;
+    float masterPeakHoldDb   = -60.0f;
 
     juce::Label headerTitle;
     juce::TextButton settingBtn { "Setting" };
@@ -99,6 +102,7 @@ private:
     ProsodyVolumeSlider trackFader;
     LevelMeterBar trackMeter { true };
     juce::Label trackDbLabel;
+    juce::TextButton trackPeakBtn { "-inf" };
     juce::TextButton muteBtn { "M" };
     juce::TextButton soloBtn { "S" };
     juce::TextButton armBtn  { "R" };
@@ -114,6 +118,8 @@ private:
     ProsodyVolumeSlider masterFader;
     LevelMeterBar masterMeter { true };
     juce::Label masterDbLabel;
+    juce::TextButton masterPeakBtn { "-inf" };
+    juce::TextButton masterBncBtn  { "Bnc" };
     juce::TextButton auxMuteBtn { "M" };
     juce::TextButton auxSoloBtn { "S*" };
     juce::Rectangle<int> rightStripBounds;

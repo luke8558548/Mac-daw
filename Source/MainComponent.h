@@ -153,10 +153,18 @@ private:
                 }
                 case Icon::PianoRoll:
                 {
+                    // Unmistakable Logic-style Piano Keys + MIDI Notes icon!
                     g.setColour (fg);
-                    g.drawRoundedRectangle (cx - 8.0f, cy - 5.5f, 16.0f, 11.0f, 2.0f, 1.2f);
-                    g.fillRect (cx - 5.5f, cy - 2.5f, 5.0f, 2.0f);
-                    g.fillRect (cx - 1.0f, cy + 1.0f, 6.5f, 2.0f);
+                    g.drawRoundedRectangle (cx - 8.0f, cy - 5.5f, 16.0f, 11.0f, 2.0f, 1.25f);
+                    // Mini vertical piano keyboard strip on left
+                    g.fillRect (cx - 8.0f, cy - 5.5f, 4.2f, 11.0f);
+                    g.setColour (bg);
+                    g.fillRect (cx - 8.0f, cy - 2.6f, 2.5f, 1.4f);
+                    g.fillRect (cx - 8.0f, cy + 1.0f, 2.5f, 1.4f);
+                    // Crisp horizontal MIDI note bars on right
+                    g.setColour (fg);
+                    g.fillRoundedRectangle (cx - 2.4f, cy - 3.0f, 5.2f, 2.2f, 0.8f);
+                    g.fillRoundedRectangle (cx + 1.0f, cy + 0.8f, 5.5f, 2.2f, 0.8f);
                     break;
                 }
                 case Icon::SmartControls:
@@ -248,13 +256,21 @@ private:
                 }
                 case Icon::Cycle:
                 {
+                    // Clean Logic Pro double-arrow Cycle Loop symbol
                     g.setColour (active ? TabLogicTheme::kForestBg.darker (0.2f) : TabLogicTheme::kAmberTape);
                     juce::Path p;
-                    p.addRoundedRectangle (cx - 6.5f, cy - 3.5f, 13.0f, 7.0f, 3.0f);
-                    g.strokePath (p, juce::PathStrokeType (1.6f));
-                    juce::Path arr;
-                    arr.addTriangle (cx + 2.5f, cy - 5.8f, cx + 6.5f, cy - 3.5f, cx + 2.5f, cy - 1.2f);
-                    g.fillPath (arr);
+                    p.startNewSubPath (cx - 6.0f, cy + 0.5f);
+                    p.lineTo (cx - 6.0f, cy - 3.2f);
+                    p.lineTo (cx + 4.2f, cy - 3.2f);
+                    p.startNewSubPath (cx + 6.0f, cy - 0.5f);
+                    p.lineTo (cx + 6.0f, cy + 3.2f);
+                    p.lineTo (cx - 4.2f, cy + 3.2f);
+                    g.strokePath (p, juce::PathStrokeType (1.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    juce::Path a1, a2;
+                    a1.addTriangle (cx + 3.0f, cy - 5.8f, cx + 7.2f, cy - 3.2f, cx + 3.0f, cy - 0.6f);
+                    a2.addTriangle (cx - 3.0f, cy + 0.6f, cx - 7.2f, cy + 3.2f, cx - 3.0f, cy + 5.8f);
+                    g.fillPath (a1);
+                    g.fillPath (a2);
                     break;
                 }
                 case Icon::CaptureMidi:

@@ -70,15 +70,9 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
 {
     setWantsKeyboardFocus (true);
 
-    auto styleDropBtn = [] (juce::TextButton& b, const juce::String& tip)
-    {
-        b.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark.brighter (0.04f));
-        b.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText.withAlpha (0.88f));
-        b.setTooltip (tip);
-    };
-    styleDropBtn (editMenuBtn,      "Piano Roll Edit (Undo, Select All, Split, Glue, Transpose)");
-    styleDropBtn (functionsMenuBtn, "MIDI Functions (Quantize, Legato, Humanize, Strum, Fixed Vel, Speed, Reverse, Invert, Melodyne)");
-    styleDropBtn (viewMenuBtn,      "Editor View (Inspector, Velocity/CC Lane, Ghost Notes, Collapse Mode, Catch, Live Write Auto)");
+    editMenuBtn.setTooltip      ("Piano Roll Edit (Undo, Select All, Split, Glue, Transpose)");
+    functionsMenuBtn.setTooltip ("MIDI Functions (Quantize, Legato, Humanize, Strum, Fixed Vel, Speed, Reverse, Invert, Melodyne)");
+    viewMenuBtn.setTooltip      ("Editor View (Inspector, Velocity/CC Lane, Ghost Notes, Collapse Mode, Catch, Live Write Auto)");
     editMenuBtn.onClick      = [this] { showEditLocalMenu(); };
     functionsMenuBtn.onClick = [this] { showFunctionsLocalMenu(); };
     viewMenuBtn.onClick      = [this] { showViewLocalMenu(); };
@@ -207,22 +201,25 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     };
     addChildComponent (humanBtn);
 
-    // Top-right Horizontal & Vertical Zoom Sliders (Logic Pro style)
-    auto styleZoomLabel = [] (juce::Label& l)
+    // Top-right Horizontal & Vertical Zoom Sliders with crisp Logic Pro arrow icons + slowed weighted drag!
+    addChildComponent (hZoomLabel);
+    addChildComponent (vZoomLabel);
+    addAndMakeVisible (hZoomIcon);
+    addAndMakeVisible (vZoomIcon);
+
+    auto configureSmoothSlider = [] (juce::Slider& s)
     {
-        l.setFont (TabLogicTheme::lcdFont (10.0f));
-        l.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
-        l.setJustificationType (juce::Justification::centredRight);
+        s.setSliderSnapsToMousePosition (false);
+        s.setVelocityBasedMode (true);
+        s.setVelocityModeParameters (0.48, 1, 0.08, false);
+        s.setMouseDragSensitivity (260);
     };
-    styleZoomLabel (hZoomLabel);
-    styleZoomLabel (vZoomLabel);
-    addAndMakeVisible (hZoomLabel);
-    addAndMakeVisible (vZoomLabel);
 
     hZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     hZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     hZoomSlider.setRange (20.0, 220.0, 1.0);
     hZoomSlider.setSkewFactorFromMidPoint (65.0);
+    configureSmoothSlider (hZoomSlider);
     hZoomSlider.setValue (pixelsPerBeat, juce::dontSendNotification);
     hZoomSlider.setTooltip ("Horizontal Zoom (Cmd + Left/Right or Cmd + Scroll)");
     hZoomSlider.onValueChange = [this] { setHorizontalZoom (hZoomSlider.getValue()); };
@@ -231,6 +228,7 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     vZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     vZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     vZoomSlider.setRange (10.0, 34.0, 0.5);
+    configureSmoothSlider (vZoomSlider);
     vZoomSlider.setValue (rowHeightPx, juce::dontSendNotification);
     vZoomSlider.setTooltip ("Vertical Zoom (Cmd + Up/Down)");
     vZoomSlider.onValueChange = [this] { setVerticalZoom (static_cast<float> (vZoomSlider.getValue())); };
@@ -283,6 +281,7 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     qStrengthSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     qStrengthSlider.setRange (0.0, 100.0, 1.0);
     qStrengthSlider.setDoubleClickReturnValue (true, 100.0);
+    configureSmoothSlider (qStrengthSlider);
     qStrengthSlider.setValue (100.0, juce::dontSendNotification);
     qStrengthSlider.setTooltip ("Quantize Strength (0-100%, double-click for 100%)");
     qStrengthSlider.onValueChange = [this]
@@ -305,6 +304,7 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     qSwingSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     qSwingSlider.setRange (0.0, 100.0, 1.0);
     qSwingSlider.setDoubleClickReturnValue (true, 50.0);
+    configureSmoothSlider (qSwingSlider);
     qSwingSlider.setValue (50.0, juce::dontSendNotification);
     qSwingSlider.setTooltip ("Quantize Swing (50% = straight, 66% = triplet feel, double-click for 50%)");
     qSwingSlider.onValueChange = [this]
@@ -373,6 +373,7 @@ PianoRollView::PianoRollView (te::Edit& editToUse)
     velSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     velSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     velSlider.setRange (1.0, 127.0, 1.0);
+    configureSmoothSlider (velSlider);
     velSlider.setDoubleClickReturnValue (true, 96.0);
     velSlider.setValue (96.0, juce::dontSendNotification);
     velSlider.setTooltip ("Selected Note(s) Velocity (1-127) - or Ctrl+Cmd+Drag directly on any note!");
@@ -2044,12 +2045,12 @@ void PianoRollView::resized()
     toolSelector.setBounds (toolX, bar.getY(), toolW, bar.getHeight());
     toolbarNoteLcd.setBounds (toolX + toolW + 8, bar.getY(), 92, bar.getHeight());
 
-    // Top-right Logic Pro H & V Zoom sliders
+    // Top-right Logic Pro H & V Zoom pill sliders with crisp double-headed arrow icons
+    hZoomSlider.setBounds (bar.removeFromRight (76));
+    hZoomIcon.setBounds   (bar.removeFromRight (18));
+    bar.removeFromRight (6);
     vZoomSlider.setBounds (bar.removeFromRight (68));
-    vZoomLabel.setBounds (bar.removeFromRight (14));
-    bar.removeFromRight (8);
-    hZoomSlider.setBounds (bar.removeFromRight (80));
-    hZoomLabel.setBounds (bar.removeFromRight (14));
+    vZoomIcon.setBounds   (bar.removeFromRight (16));
 
     // Left Editor Inspector: Calm & Logic-Clean (Time Quantize + Direct Velocity; advanced tools live in Functions v!)
     for (auto* c : std::initializer_list<juce::Component*> {

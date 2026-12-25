@@ -886,8 +886,8 @@ namespace TabLogicSelfTest
                                  && std::abs (wc->getGainDB() + 3.5f) < 0.05f
                                  && wc->isLooping() && dupOk);
             }
-            r.check (imported && bins == 256 && fadeAndLoopOk,
-                     "Timeline Audio WAV import, 256-bin waveform, Clip Gain (-3.5dB), Fades, Loop & Duplicate verified",
+            r.check (imported && bins >= 2048 && fadeAndLoopOk,
+                     "Timeline Audio WAV import, HD 2048-bin waveform, Clip Gain (-3.5dB), Fades, Loop & Duplicate verified",
                      "imported=" + juce::String (imported ? "yes" : "no") + ", bins=" + juce::String (bins));
 
             // Verify Cmd+U Set Cycle to Selected Clip & Grid Left/Right Click Tool Selectors
@@ -2185,6 +2185,51 @@ namespace TabLogicSelfTest
                             r.check (jsonOk && cmdOk,
                                      "Prosody Studio DAW Remote Server (Mixer + MIDI Piano Roll JSON & Command Protocol)",
                                      "json=" + juce::String (jsonOk ? 1 : 0) + ", cmd=" + juce::String (cmdOk ? 1 : 0));
+                        }
+
+                        // 4X. Logic Pro Import Audio Playability + HD 2048-Bin Waveform Cache + Weighted Sliders + No-Overlap Drag
+                        {
+                            auto impDir = tmpDir.getChildFile ("LogicIdeaTest.logicx");
+                            auto mediaDir = impDir.getChildFile ("Media/Audio Files");
+                            mediaDir.createDirectory();
+                            auto stemWav = mediaDir.getChildFile ("Guitar_Mesa#01.wav");
+                            fpWav.copyFileTo (stemWav);
+
+                            auto impEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("imp_test.tracktionedit"));
+                            juce::AudioFormatManager fm;
+                            fm.registerBasicFormats();
+                            const auto impRes = LogicProjectImporter::importIntoEdit (*impEdit, impDir, fm, true);
+                            auto impTracks = TrackSendsState::getMusicalTracks (*impEdit);
+                            bool playableOk = false;
+                            if (impRes.ok && ! impTracks.isEmpty())
+                            {
+                                auto* gt = impTracks.getLast();
+                                if (! gt->getClips().isEmpty())
+                                    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (gt->getClips()[0]))
+                                        playableOk = (! gt->isMuted (false)
+                                                      && ! wc->isMuted()
+                                                      && te::AudioFile (eng2, wc->getCurrentSourceFile()).isValid()
+                                                      && wc->getPosition().getStart().inSeconds() <= 0.1);
+                            }
+
+                            TimelineView hdTl (*impEdit);
+                            hdTl.setSize (1000, 420);
+                            const int hdBins = hdTl.getCachedWaveformBinsForFile (stemWav);
+                            const bool dragToggleOk = (hdTl.isNoOverlapDragEnabled()
+                                                       && (hdTl.setNoOverlapDragEnabled (false), ! hdTl.isNoOverlapDragEnabled())
+                                                       && (hdTl.setNoOverlapDragEnabled (true), hdTl.isNoOverlapDragEnabled()));
+
+                            ProsodyVolumeSlider weightedFader;
+                            const bool faderFeelOk = (! weightedFader.getSliderSnapsToMousePosition()
+                                                      && weightedFader.getVelocityBasedMode());
+
+                            r.check (impRes.ok && playableOk && hdBins == 2048 && dragToggleOk && faderFeelOk,
+                                     "Logic Import Playability, HD 2048-Bin Waveforms, Weighted Faders & Logic No-Overlap Drag",
+                                     "imp=" + juce::String (impRes.ok ? 1 : 0)
+                                     + ", play=" + juce::String (playableOk ? 1 : 0)
+                                     + ", bins=" + juce::String (hdBins)
+                                     + ", noOverlap=" + juce::String (dragToggleOk ? 1 : 0)
+                                     + ", weighted=" + juce::String (faderFeelOk ? 1 : 0));
                         }
                     }
                 }

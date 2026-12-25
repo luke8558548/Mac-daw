@@ -236,15 +236,17 @@ private:
         }
     };
 
-    // Logic Pro clean local toolbar: Edit v | Functions v | View v | [Insp] [Lane] [Catch] [Snap] | Dual-Tool | Zoom
-    juce::TextButton  editMenuBtn      { "Edit v" };
-    juce::TextButton  functionsMenuBtn { "Functions v" };
-    juce::TextButton  viewMenuBtn      { "View v" };
-    EditorIconToggle  inspIconBtn      { "Show / Hide Editor Inspector", EditorIconToggle::Kind::Inspector, TabLogicTheme::kMenuActive };
-    EditorIconToggle  laneIconBtn      { "Show / Hide Velocity & CC Lane", EditorIconToggle::Kind::VelocityLane, TabLogicTheme::kForestAccent };
-    EditorIconToggle  catchIconBtn     { "Catch Playhead", EditorIconToggle::Kind::Catch, TabLogicTheme::kAmberTape.darker (0.25f) };
-    EditorIconToggle  snapIconBtn      { "Snap to Grid (Cmd+Shift+G)", EditorIconToggle::Kind::Snap, juce::Colour (0xff275d73) };
-    juce::Label       toolbarNoteLcd;
+    // Logic Pro clean local toolbar: Edit | Functions | View (with vector chevrons!) | [Insp] [Lane] [Catch] [Snap] | Dual-Tool | Zoom
+    LogicDropdownButton editMenuBtn      { "Edit" };
+    LogicDropdownButton functionsMenuBtn { "Functions" };
+    LogicDropdownButton viewMenuBtn      { "View" };
+    EditorIconToggle    inspIconBtn      { "Show / Hide Editor Inspector", EditorIconToggle::Kind::Inspector, TabLogicTheme::kMenuActive };
+    EditorIconToggle    laneIconBtn      { "Show / Hide Velocity & CC Lane", EditorIconToggle::Kind::VelocityLane, TabLogicTheme::kForestAccent };
+    EditorIconToggle    catchIconBtn     { "Catch Playhead", EditorIconToggle::Kind::Catch, TabLogicTheme::kAmberTape.darker (0.25f) };
+    EditorIconToggle    snapIconBtn      { "Snap to Grid (Cmd+Shift+G)", EditorIconToggle::Kind::Snap, juce::Colour (0xff275d73) };
+    juce::Label         toolbarNoteLcd;
+    LogicZoomIcon       hZoomIcon        { true };
+    LogicZoomIcon       vZoomIcon        { false };
     juce::TextButton  localInspBtn  { "Insp" };
     juce::TextButton  catchBtn      { "Catch" };
     juce::TextButton  snapBtn       { "Snap" };

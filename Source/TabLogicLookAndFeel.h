@@ -530,6 +530,44 @@ public:
         if (style == juce::Slider::LinearHorizontal)
         {
             const bool isDbSlider = (slider.getMinimum() <= -55.0 && slider.getMaximum() >= 5.0);
+            const bool compactPill = (! isDbSlider && height <= 21);
+
+            if (compactPill)
+            {
+                // Sleek Logic Pro compact horizontal pill slider (Zoom, Quantize Strength/Swing, Velocity, Region Gain)
+                const float knobD  = juce::jlimit (10.0f, 13.0f, static_cast<float> (height) - 4.0f);
+                const float leftX  = static_cast<float> (x) + knobD * 0.5f + 2.0f;
+                const float rightX = static_cast<float> (x + width) - knobD * 0.5f - 2.0f;
+                const float trackW = juce::jmax (10.0f, rightX - leftX);
+                const float cy     = static_cast<float> (y) + static_cast<float> (height) * 0.5f;
+                const float grooveH = 4.0f;
+
+                g.setColour (juce::Colour (0xff0b0f0d));
+                g.fillRoundedRectangle (leftX, cy - grooveH * 0.5f, trackW, grooveH, 2.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                g.drawRoundedRectangle (leftX, cy - grooveH * 0.5f, trackW, grooveH, 2.0f, 0.7f);
+
+                const float prop = static_cast<float> (slider.valueToProportionOfLength (slider.getValue()));
+                const float thumbX = leftX + juce::jlimit (0.0f, 1.0f, prop) * trackW;
+
+                if (thumbX > leftX + 1.0f)
+                {
+                    g.setColour (juce::Colour (0xff499be8).withAlpha (0.88f));
+                    g.fillRoundedRectangle (leftX, cy - grooveH * 0.5f, thumbX - leftX, grooveH, 2.0f);
+                }
+
+                juce::Rectangle<float> knob (thumbX - knobD * 0.5f, cy - knobD * 0.5f, knobD, knobD);
+                g.setColour (juce::Colours::black.withAlpha (0.42f));
+                g.fillEllipse (knob.translated (0.0f, 1.0f));
+                juce::ColourGradient kg (juce::Colour (0xfff0eee8), knob.getX(), knob.getY(),
+                                         juce::Colour (0xffc2bfb6), knob.getX(), knob.getBottom(), false);
+                g.setGradientFill (kg);
+                g.fillEllipse (knob);
+                g.setColour (slider.isMouseOverOrDragging() ? TabLogicTheme::kLcdText : juce::Colours::white.withAlpha (0.45f));
+                g.drawEllipse (knob, 0.85f);
+                return;
+            }
+
             const float capW = 14.0f;
             const float capH = juce::jlimit (12.0f, 18.0f, static_cast<float> (height) - 3.0f);
             const float leftX  = static_cast<float> (x) + capW * 0.5f + 2.0f;
@@ -610,9 +648,26 @@ namespace TabLogicFaderDetent
 struct ProsodyVolumeSlider : public juce::Slider,
                              private juce::Timer
 {
-    using juce::Slider::Slider;
+    ProsodyVolumeSlider()
+    {
+        configureWeightedFeel();
+    }
+
+    explicit ProsodyVolumeSlider (const juce::String& name) : juce::Slider (name)
+    {
+        configureWeightedFeel();
+    }
 
     ~ProsodyVolumeSlider() override { stopTimer(); }
+
+    void configureWeightedFeel()
+    {
+        // Slowed, weighted console fader response (no jarring click-jumps; silky precision; Shift for ultra-fine!)
+        setSliderSnapsToMousePosition (false);
+        setVelocityBasedMode (true);
+        setVelocityModeParameters (0.45, 1, 0.08, false);
+        setMouseDragSensitivity (320);
+    }
 
     double snapValue (double attemptedValue, DragMode dragMode) override
     {
@@ -670,5 +725,74 @@ struct TabLogicRightClickButton : public juce::TextButton
             return;
         }
         juce::TextButton::mouseDown (e);
+    }
+};
+
+/**
+ * Clean Logic Pro Local Menu Dropdown Button ("Edit", "Functions", "View") with crisp vector chevron
+ * and calm frameless-until-hovered studio appearance (no ugly ASCII "v" characters!).
+ */
+struct LogicDropdownButton : public juce::Button
+{
+    explicit LogicDropdownButton (const juce::String& labelText) : juce::Button (labelText) {}
+
+    void paintButton (juce::Graphics& g, bool hl, bool down) override
+    {
+        auto b = getLocalBounds().toFloat().reduced (0.5f);
+        if (down || hl)
+        {
+            g.setColour (down ? TabLogicTheme::kHeaderBg.brighter (0.14f)
+                              : TabLogicTheme::kHeaderBg.withAlpha (0.85f));
+            g.fillRoundedRectangle (b, 4.5f);
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.16f));
+            g.drawRoundedRectangle (b, 4.5f, 0.8f);
+        }
+
+        auto textArea = b.withTrimmedLeft (6.0f).withTrimmedRight (14.0f);
+        g.setColour (hl || down ? TabLogicTheme::kCreamText : TabLogicTheme::kCreamText.withAlpha (0.84f));
+        g.setFont (TabLogicTheme::uiFont (11.0f, false));
+        g.drawText (getButtonText(), textArea.toNearestInt(), juce::Justification::centredLeft, false);
+
+        // Crisp vector downward chevron
+        const float cx = b.getRight() - 8.5f;
+        const float cy = b.getCentreY() - 1.2f;
+        juce::Path chev;
+        chev.startNewSubPath (cx - 3.0f, cy);
+        chev.lineTo (cx, cy + 3.2f);
+        chev.lineTo (cx + 3.0f, cy);
+        g.setColour (hl || down ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.72f));
+        g.strokePath (chev, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+};
+
+/** Crisp Logic Pro Double-Headed Zoom Axis Icon (Vertical <-> or Horizontal <->) beside compact pill sliders. */
+struct LogicZoomIcon : public juce::Component
+{
+    bool horizontal = true;
+    explicit LogicZoomIcon (bool isHorizontal) : horizontal (isHorizontal) { setInterceptsMouseClicks (false, false); }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat();
+        const float cx = b.getCentreX(), cy = b.getCentreY();
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.75f));
+        if (horizontal)
+        {
+            g.drawLine (cx - 5.0f, cy, cx + 5.0f, cy, 1.2f);
+            juce::Path l, r;
+            l.addTriangle (cx - 6.2f, cy, cx - 3.2f, cy - 2.6f, cx - 3.2f, cy + 2.6f);
+            r.addTriangle (cx + 6.2f, cy, cx + 3.2f, cy - 2.6f, cx + 3.2f, cy + 2.6f);
+            g.fillPath (l);
+            g.fillPath (r);
+        }
+        else
+        {
+            g.drawLine (cx, cy - 5.0f, cx, cy + 5.0f, 1.2f);
+            juce::Path u, d;
+            u.addTriangle (cx, cy - 6.2f, cx - 2.6f, cy - 3.2f, cx + 2.6f, cy - 3.2f);
+            d.addTriangle (cx, cy + 6.2f, cx - 2.6f, cy + 3.2f, cx + 2.6f, cy + 3.2f);
+            g.fillPath (u);
+            g.fillPath (d);
+        }
     }
 };
