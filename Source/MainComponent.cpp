@@ -1720,13 +1720,15 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputC
 
 void MainComponent::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
 {
-    if (message.isNoteOn())
+    if (message.isNoteOnOrOff())
     {
+        const bool isOn = message.isNoteOn() && message.getVelocity() > 0;
         const juce::SpinLock::ScopedLockType sl (hwCaptureLock);
         hwCapturePending.push_back ({ message.getNoteNumber(),
-                                      juce::jlimit (1, 127, static_cast<int> (message.getVelocity())),
-                                      juce::Time::getMillisecondCounterHiRes() * 0.001 });
-        if (hwCapturePending.size() > 256)
+                                      isOn ? juce::jlimit (1, 127, static_cast<int> (message.getVelocity())) : 0,
+                                      juce::Time::getMillisecondCounterHiRes() * 0.001,
+                                      isOn });
+        if (hwCapturePending.size() > 512)
             hwCapturePending.erase (hwCapturePending.begin());
     }
 }
@@ -2099,13 +2101,18 @@ void MainComponent::openCommandPalette()
 
 void MainComponent::timerCallback()
 {
-    // Drain always-on background hardware MIDI notes into recentLiveNotes (keeping last 60 seconds!)
+    // Drain always-on background hardware MIDI notes into recentLiveNotes & live MIDI recording preview!
     {
         const juce::SpinLock::ScopedLockType sl (hwCaptureLock);
         if (! hwCapturePending.empty())
         {
             for (const auto& n : hwCapturePending)
-                recentLiveNotes.push_back (n);
+            {
+                if (n.isNoteOn)
+                    recentLiveNotes.push_back (n);
+                if (timelineView != nullptr)
+                    timelineView->pushLiveMidiEvent (n.note, n.isNoteOn, n.velocity);
+            }
             hwCapturePending.clear();
             while (recentLiveNotes.size() > 256)
                 recentLiveNotes.erase (recentLiveNotes.begin());
@@ -2214,9 +2221,11 @@ void MainComponent::toggleMusicalTyping()
                     tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
                         ->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, midiNote, static_cast<juce::uint8> (velocity)),
                                                  typingMidiSourceId);
-                    recentLiveNotes.push_back ({ midiNote, velocity, juce::Time::getMillisecondCounterHiRes() * 0.001 });
+                    recentLiveNotes.push_back ({ midiNote, velocity, juce::Time::getMillisecondCounterHiRes() * 0.001, true });
                     if (recentLiveNotes.size() > 256)
                         recentLiveNotes.erase (recentLiveNotes.begin());
+                    if (timelineView != nullptr)
+                        timelineView->pushLiveMidiEvent (midiNote, true, velocity);
                 }
             };
             tc.onNoteOff = [this] (int midiNote)
@@ -2225,6 +2234,8 @@ void MainComponent::toggleMusicalTyping()
                 if (! tracks.isEmpty())
                     tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)]
                         ->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, midiNote), typingMidiSourceId);
+                if (timelineView != nullptr)
+                    timelineView->pushLiveMidiEvent (midiNote, false, 0);
             };
             tc.onSendCC = [this] (int ccNumber, int value)
             {

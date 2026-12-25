@@ -71,6 +71,7 @@ public:
     int  selectRegionBox (double startSec, double endSec, int firstTrackIdx, int lastTrackIdx);
     te::MidiClip* createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars = 4.0);
     void pushLiveRecordPeak (float peak01) noexcept;
+    void pushLiveMidiEvent (int midiNote, bool isNoteOn, int velocity);
     void selectClip (te::Clip* clip) { selectedClip = clip; if (onClipSelected) onClipSelected (clip); repaint(); }
     bool setCycleToSelectedClip();
     int  getCachedWaveformBinsForFile (const juce::File& file);
@@ -227,10 +228,19 @@ private:
     // Live recording preview tracking (scrolling real-time waveform + Cycle pass counter!)
     bool wasRecording = false;
     double recordStartSec = 0.0;
+    struct LiveRecordedMidiNote
+    {
+        int note = 60;
+        int velocity = 100;
+        double startSec = 0.0;
+        double endSec = -1.0; // < 0 means key is currently held down!
+    };
+
     double lastRecPlayheadSec = 0.0;
     int liveRecordPass = 1;
     std::atomic<float> pendingLiveRecPeak { 0.0f };
     std::vector<float> liveRecordPeaks;
+    std::vector<LiveRecordedMidiNote> liveRecordMidiNotes;
 
     // Drag-and-drop highlight state
     bool isFileDragActive = false;

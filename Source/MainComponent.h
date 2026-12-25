@@ -438,7 +438,7 @@ private:
     std::vector<juce::File>            cachedRecentSessions;
 
     // Musical Typing & Always-On Hardware Capture Recording state (Logic Pro Cmd+K & Shift+R)
-    struct CapturedMidiNote { int note; int velocity; double timeSec; };
+    struct CapturedMidiNote { int note; int velocity; double timeSec; bool isNoteOn = true; };
     bool musicalTypingEnabled = false;
     int  musicalTypingOctave = 4; // C4 = MIDI 60
     int  musicalTypingVelocity = 104;

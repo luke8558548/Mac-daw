@@ -1313,6 +1313,36 @@ void TimelineView::pushLiveRecordPeak (float peak01) noexcept
     {}
 }
 
+void TimelineView::pushLiveMidiEvent (int midiNote, bool isNoteOn, int velocity)
+{
+    if (! edit.getTransport().isRecording())
+        return;
+
+    const double nowSec = edit.getTransport().getPosition().inSeconds();
+    if (isNoteOn && velocity > 0)
+    {
+        // Close any stale open bar of the same pitch first
+        for (auto& n : liveRecordMidiNotes)
+            if (n.note == midiNote && n.endSec < 0.0)
+                n.endSec = juce::jmax (n.startSec + 0.04, nowSec);
+
+        liveRecordMidiNotes.push_back ({ midiNote, juce::jlimit (1, 127, velocity), nowSec, -1.0 });
+        if (liveRecordMidiNotes.size() > 512)
+            liveRecordMidiNotes.erase (liveRecordMidiNotes.begin());
+    }
+    else
+    {
+        for (auto it = liveRecordMidiNotes.rbegin(); it != liveRecordMidiNotes.rend(); ++it)
+        {
+            if (it->note == midiNote && it->endSec < 0.0)
+            {
+                it->endSec = juce::jmax (it->startSec + 0.04, nowSec);
+                break;
+            }
+        }
+    }
+}
+
 void TimelineView::showEmptyGridContextMenu (int trackIdx, double clickSec)
 {
     auto tracks = TrackSendsState::getMusicalTracks (edit);
@@ -1744,6 +1774,7 @@ void TimelineView::timerCallback()
         lastRecPlayheadSec = curSec;
         liveRecordPass = 1;
         liveRecordPeaks.clear();
+        liveRecordMidiNotes.clear();
         pendingLiveRecPeak.store (0.0f, std::memory_order_relaxed);
     }
     else if (recNow)
@@ -1754,6 +1785,7 @@ void TimelineView::timerCallback()
             ++liveRecordPass;
             recordStartSec = edit.getTransport().getLoopRange().getStart().inSeconds();
             liveRecordPeaks.clear();
+            liveRecordMidiNotes.clear();
         }
         lastRecPlayheadSec = curSec;
         const float pk = pendingLiveRecPeak.exchange (0.0f, std::memory_order_relaxed);
@@ -1764,6 +1796,7 @@ void TimelineView::timerCallback()
     else if (wasRecording)
     {
         liveRecordPeaks.clear();
+        liveRecordMidiNotes.clear();
         liveRecordPass = 1;
         // Watch for up to 1.8s while Tracktion's async RecordStopper flushes newly recorded WAV clips onto tracks!
         postRecordWatchTicks = 55;
@@ -3080,9 +3113,10 @@ void TimelineView::paint (juce::Graphics& g)
         const bool isMonOn = static_cast<bool> (track->state.getProperty ("inputMonitoring", false));
         const bool isFrozen = TabLogicTrackFreeze::isTrackFrozen (*track);
 
+        const bool isAudTrack = TabLogicPluginSlots::isAudioTrack (*track);
         drawMiniBtn (10.0f, btnY, btnW, btnH, "M", track->isMuted (false), TabLogicTheme::kAmberTape.darker (0.2f));
         drawMiniBtn (30.0f, btnY, btnW, btnH, "S", track->isSolo (false),  TabLogicTheme::kPurplePlay);
-        drawMiniBtn (50.0f, btnY, btnW, btnH, "R", isArmed,                TabLogicTheme::kRecordRed);
+        drawMiniBtn (50.0f, btnY, btnW, btnH, "R", isArmed,                isAudTrack ? TabLogicTheme::kRecordRed : juce::Colour (0xff279c70));
         drawMiniBtn (70.0f, btnY, btnW, btnH, "I", isMonOn,                juce::Colour (0xffd97b29));
 
         // Crisp 6-Branch Crystalline Frost / Snowflake Freeze Button (Logic Pro style!)
@@ -3644,7 +3678,9 @@ void TimelineView::paint (juce::Graphics& g)
             g.drawRoundedRectangle (r, 5.5f, isClipSel ? 1.8f : 1.0f);
         }
 
-        // Live Red Recording Region with scrolling real-time audio waveform + Cycle Pass badge!
+        // Distinct Live Recording Regions:
+        //  - Audio Tracks: Crimson Red with real-time scrolling audio waveform
+        //  - Software Instrument (MIDI) Tracks: Luminous Emerald-Teal with live piano-roll MIDI note bars (never an audio waveform!)
         if (transport.isRecording() && isArmed)
         {
             const double curSec = transport.getPosition().inSeconds();
@@ -3652,35 +3688,116 @@ void TimelineView::paint (juce::Graphics& g)
             {
                 const float rx1 = timeToX (recordStartSec, gridX, gridW);
                 const float rx2 = timeToX (curSec, gridX, gridW);
-                juce::Rectangle<float> recRect (rx1, y + 5.0f, juce::jmax (8.0f, rx2 - rx1), trackHeight - 10.0f);
-                g.setColour (TabLogicTheme::kRecordRed.darker (0.20f).withAlpha (0.76f));
-                g.fillRoundedRectangle (recRect, 5.0f);
+                juce::Rectangle<float> recRect (rx1, y + 5.0f, juce::jmax (10.0f, rx2 - rx1), trackHeight - 10.0f);
+                const float pulse = 0.65f + 0.35f * static_cast<float> (std::sin (juce::Time::getMillisecondCounterHiRes() * 0.008));
 
-                // Real-time scrolling waveform peak bars inside the recording region!
-                if (! liveRecordPeaks.empty() && recRect.getWidth() > 14.0f)
+                if (isAudTrack)
                 {
-                    auto wb = recRect.withTrimmedTop (15.0f).reduced (2.0f, 2.0f);
-                    const float midY = wb.getCentreY();
-                    const float maxH = wb.getHeight() * 0.46f;
-                    const int nPk = static_cast<int> (liveRecordPeaks.size());
-                    const float stepX = wb.getWidth() / static_cast<float> (juce::jmax (1, nPk));
-                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.85f));
-                    for (int k = 0; k < nPk; ++k)
-                    {
-                        const float amp = juce::jlimit (0.04f, 1.0f, std::sqrt (liveRecordPeaks[static_cast<size_t> (k)]));
-                        const float barH = amp * maxH;
-                        g.fillRect (wb.getX() + static_cast<float> (k) * stepX, midY - barH,
-                                    juce::jmax (1.2f, stepX * 0.8f), juce::jmax (1.5f, barH * 2.0f));
-                    }
-                }
+                    // LIVE AUDIO RECORDING — Crimson Red + Real-Time Scrolling Audio Waveform!
+                    g.setColour (TabLogicTheme::kRecordRed.darker (0.22f).withAlpha (0.80f));
+                    g.fillRoundedRectangle (recRect, 5.0f);
+                    g.setColour (TabLogicTheme::kRecordRed.withAlpha (0.88f));
+                    g.fillRoundedRectangle (recRect.withHeight (15.0f), 4.5f);
 
-                g.setColour (TabLogicTheme::kCreamText);
-                g.drawRoundedRectangle (recRect, 5.0f, 1.4f);
-                g.setFont (TabLogicTheme::uiFont (9.8f, true));
-                const juce::String recLbl = (transport.looping.get() || liveRecordPass > 1)
-                    ? ("REC  -  Take " + juce::String (liveRecordPass))
-                    : "REC...";
-                g.drawText (recLbl, recRect.toNearestInt().reduced (6, 2), juce::Justification::topLeft);
+                    auto wb = recRect.withTrimmedTop (16.0f).reduced (2.0f, 2.0f);
+                    const float midY = wb.getCentreY();
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.18f));
+                    g.drawHorizontalLine (static_cast<int> (midY), wb.getX(), wb.getRight());
+
+                    if (! liveRecordPeaks.empty() && recRect.getWidth() > 14.0f)
+                    {
+                        const float maxH = wb.getHeight() * 0.46f;
+                        const int nPk = static_cast<int> (liveRecordPeaks.size());
+                        const float stepX = wb.getWidth() / static_cast<float> (juce::jmax (1, nPk));
+                        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.88f));
+                        for (int k = 0; k < nPk; ++k)
+                        {
+                            const float amp = juce::jlimit (0.04f, 1.0f, std::sqrt (liveRecordPeaks[static_cast<size_t> (k)]));
+                            const float barH = amp * maxH;
+                            g.fillRect (wb.getX() + static_cast<float> (k) * stepX, midY - barH,
+                                        juce::jmax (1.2f, stepX * 0.8f), juce::jmax (1.5f, barH * 2.0f));
+                        }
+                    }
+
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.75f + 0.25f * pulse));
+                    g.drawRoundedRectangle (recRect, 5.0f, 1.5f);
+
+                    // Pulsing red record LED dot + clear AUDIO label
+                    g.setColour (juce::Colours::white.withAlpha (pulse));
+                    g.fillEllipse (recRect.getX() + 6.0f, recRect.getY() + 4.5f, 6.0f, 6.0f);
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.setFont (TabLogicTheme::uiFont (9.4f, true));
+                    const juce::String recLbl = (transport.looping.get() || liveRecordPass > 1)
+                        ? ("REC AUDIO  -  Take " + juce::String (liveRecordPass))
+                        : "REC AUDIO";
+                    g.drawText (recLbl, recRect.withTrimmedLeft (15.0f).withHeight (15.0f).toNearestInt(), juce::Justification::centredLeft, true);
+                }
+                else
+                {
+                    // LIVE SOFTWARE INSTRUMENT (MIDI) RECORDING — Luminous Emerald-Teal + Live Piano-Roll Note Bars!
+                    const juce::Colour midiBody (0xff155441);
+                    const juce::Colour midiHdr  (0xff208062);
+                    const juce::Colour midiEdge (0xff52e0a8);
+
+                    g.setColour (midiBody.withAlpha (0.84f));
+                    g.fillRoundedRectangle (recRect, 5.0f);
+                    g.setColour (midiHdr.withAlpha (0.94f));
+                    g.fillRoundedRectangle (recRect.withHeight (15.0f), 4.5f);
+
+                    // Subtle horizontal piano-roll staff guides (NO audio waveform!)
+                    auto mb = recRect.withTrimmedTop (16.0f).reduced (2.0f, 2.0f);
+                    g.setColour (midiEdge.withAlpha (0.12f));
+                    for (int row = 1; row <= 4; ++row)
+                    {
+                        const float gy = mb.getY() + mb.getHeight() * (static_cast<float> (row) / 5.0f);
+                        g.drawHorizontalLine (static_cast<int> (gy), mb.getX(), mb.getRight());
+                    }
+
+                    // Draw real-time played MIDI note bars stretching live up to the playhead!
+                    if (! liveRecordMidiNotes.empty() && mb.getWidth() > 4.0f)
+                    {
+                        int minN = 48, maxN = 84;
+                        for (const auto& n : liveRecordMidiNotes)
+                        {
+                            minN = juce::jmin (minN, n.note - 2);
+                            maxN = juce::jmax (maxN, n.note + 2);
+                        }
+                        const float span = static_cast<float> (juce::jmax (12, maxN - minN));
+                        const float noteH = juce::jlimit (2.4f, 6.0f, mb.getHeight() / juce::jmax (8.0f, span * 0.45f));
+
+                        for (const auto& n : liveRecordMidiNotes)
+                        {
+                            const double nStart = juce::jmax (recordStartSec, n.startSec);
+                            const double nEnd   = (n.endSec < 0.0) ? curSec : juce::jmin (curSec, n.endSec);
+                            if (nEnd < recordStartSec) continue;
+
+                            const float nx1 = juce::jlimit (mb.getX(), mb.getRight(), timeToX (nStart, gridX, gridW));
+                            const float nx2 = juce::jlimit (nx1 + 3.0f, mb.getRight(), timeToX (nEnd, gridX, gridW));
+                            const float normPitch = static_cast<float> (n.note - minN) / span;
+                            const float ny = mb.getBottom() - noteH - normPitch * juce::jmax (1.0f, mb.getHeight() - noteH);
+
+                            const float vel01 = static_cast<float> (n.velocity) / 127.0f;
+                            const auto barCol = (n.endSec < 0.0)
+                                ? TabLogicTheme::kLcdText
+                                : midiEdge.interpolatedWith (TabLogicTheme::kAmberTape, vel01 * 0.65f);
+                            g.setColour (barCol.withAlpha (0.92f));
+                            g.fillRoundedRectangle (nx1, ny, juce::jmax (3.0f, nx2 - nx1), noteH, 1.5f);
+                        }
+                    }
+
+                    g.setColour (midiEdge.withAlpha (0.72f + 0.28f * pulse));
+                    g.drawRoundedRectangle (recRect, 5.0f, 1.5f);
+
+                    // Pulsing mint MIDI indicator dot + clear MIDI label
+                    g.setColour (TabLogicTheme::kLcdText.withAlpha (pulse));
+                    g.fillEllipse (recRect.getX() + 6.0f, recRect.getY() + 4.5f, 6.0f, 6.0f);
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.setFont (TabLogicTheme::uiFont (9.4f, true));
+                    const juce::String recLbl = (transport.looping.get() || liveRecordPass > 1)
+                        ? ("REC MIDI  -  Pass " + juce::String (liveRecordPass))
+                        : "REC MIDI";
+                    g.drawText (recLbl, recRect.withTrimmedLeft (15.0f).withHeight (15.0f).toNearestInt(), juce::Justification::centredLeft, true);
+                }
             }
         }
 
