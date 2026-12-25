@@ -3452,7 +3452,8 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kCreamText.withAlpha (0.85f));
         g.drawEllipse (knob, 1.0f);
 
-        // Crisp live dB count right beside slider!
+        // Crisp live dB count right beside slider (prevent ugly "-0.0dB"!)
+        if (std::abs (db) < 0.05) db = 0.0;
         const juce::String dbTxt = (db <= -59.5) ? "-inf"
                                                  : ((db > 0.05 ? "+" : "") + juce::String (db, 1));
         g.setColour (db > 0.05 ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);

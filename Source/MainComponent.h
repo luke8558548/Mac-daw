@@ -78,6 +78,7 @@ public:
     void sendMidiPanic();
     bool captureRecentMidiNotes();
     void newProject (const juce::String& name = {});
+    void loadVisualAuditSession();
     void createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl);
     void openWelcomeHub();
     void showWelcomeHubIfEnabled();

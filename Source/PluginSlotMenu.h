@@ -118,10 +118,16 @@ namespace TabLogicPluginSlots
                 if (hasPlugin) g.fillEllipse (jx - 1.8f, jy - 1.8f, 3.6f, 3.6f);
                 textArea.removeFromLeft (12);
 
-                auto arrowArea = textArea.removeFromRight (14);
-                g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.96f : 0.65f));
-                g.setFont (TabLogicTheme::uiFont (8.2f, true));
-                g.drawText ("v", arrowArea, juce::Justification::centred);
+                auto arrowArea = textArea.removeFromRight (14).toFloat();
+                {
+                    const float ax = arrowArea.getCentreX(), ay = arrowArea.getCentreY() - 1.2f;
+                    juce::Path chev;
+                    chev.startNewSubPath (ax - 2.8f, ay);
+                    chev.lineTo (ax, ay + 3.0f);
+                    chev.lineTo (ax + 2.8f, ay);
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.96f : 0.65f));
+                    g.strokePath (chev, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
 
                 g.setColour (TabLogicTheme::kCreamText);
                 g.setFont (TabLogicTheme::uiFont (9.8f, true));
@@ -180,10 +186,24 @@ namespace TabLogicPluginSlots
                     textArea.removeFromLeft (15);
                 }
 
-                auto arrowArea = textArea.removeFromRight (14);
-                g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.96f : 0.65f));
-                g.setFont (TabLogicTheme::uiFont (8.2f, true));
-                g.drawText (isHovered && hasPlugin ? "<>" : "v", arrowArea, juce::Justification::centred);
+                auto arrowArea = textArea.removeFromRight (14).toFloat();
+                {
+                    const float ax = arrowArea.getCentreX(), ay = arrowArea.getCentreY();
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.96f : 0.65f));
+                    if (isHovered && hasPlugin)
+                    {
+                        juce::Path upDn;
+                        upDn.startNewSubPath (ax - 2.4f, ay - 1.6f); upDn.lineTo (ax, ay - 4.0f); upDn.lineTo (ax + 2.4f, ay - 1.6f);
+                        upDn.startNewSubPath (ax - 2.4f, ay + 1.6f); upDn.lineTo (ax, ay + 4.0f); upDn.lineTo (ax + 2.4f, ay + 1.6f);
+                        g.strokePath (upDn, juce::PathStrokeType (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    }
+                    else
+                    {
+                        juce::Path chev;
+                        chev.startNewSubPath (ax - 2.8f, ay - 1.2f); chev.lineTo (ax, ay + 1.8f); chev.lineTo (ax + 2.8f, ay - 1.2f);
+                        g.strokePath (chev, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    }
+                }
 
                 g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.55f)
                                         : TabLogicTheme::kCreamText);
@@ -302,10 +322,24 @@ namespace TabLogicPluginSlots
                 }
             }
 
-            auto arrowArea = textArea.removeFromRight (14);
-            g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.92f : 0.42f));
-            g.setFont (TabLogicTheme::uiFont (8.0f, true));
-            g.drawText (isHovered && hasPlugin ? "<>" : "v", arrowArea, juce::Justification::centred);
+            auto arrowArea = textArea.removeFromRight (14).toFloat();
+            {
+                const float ax = arrowArea.getCentreX(), ay = arrowArea.getCentreY();
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (isHovered ? 0.92f : 0.45f));
+                if (isHovered && hasPlugin)
+                {
+                    juce::Path upDn;
+                    upDn.startNewSubPath (ax - 2.4f, ay - 1.6f); upDn.lineTo (ax, ay - 4.0f); upDn.lineTo (ax + 2.4f, ay - 1.6f);
+                    upDn.startNewSubPath (ax - 2.4f, ay + 1.6f); upDn.lineTo (ax, ay + 4.0f); upDn.lineTo (ax + 2.4f, ay + 1.6f);
+                    g.strokePath (upDn, juce::PathStrokeType (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
+                else
+                {
+                    juce::Path chev;
+                    chev.startNewSubPath (ax - 2.6f, ay - 1.2f); chev.lineTo (ax, ay + 1.6f); chev.lineTo (ax + 2.6f, ay - 1.2f);
+                    g.strokePath (chev, juce::PathStrokeType (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
+            }
 
             g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.55f)
                                     : (hasPlugin ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream));

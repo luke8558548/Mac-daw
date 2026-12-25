@@ -530,7 +530,7 @@ public:
         if (style == juce::Slider::LinearHorizontal)
         {
             const bool isDbSlider = (slider.getMinimum() <= -55.0 && slider.getMaximum() >= 5.0);
-            const bool compactPill = (! isDbSlider && height <= 21);
+            const bool compactPill = (! isDbSlider && height <= 28);
 
             if (compactPill)
             {

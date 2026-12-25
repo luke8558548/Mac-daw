@@ -73,6 +73,31 @@ public:
             std::_Exit (rc);
         }
 
+        if (args.size() >= 2 && args[0] == "--render-audit")
+        {
+            juce::File outDir (args[1]);
+            outDir.createDirectory();
+            auto mc = std::make_unique<MainComponent>();
+            mc->setSize (1440, 900);
+            mc->loadVisualAuditSession();
+            mc->resized();
+            auto savePng = [&] (const juce::String& name)
+            {
+                auto img = mc->createComponentSnapshot (mc->getLocalBounds(), true, 1.5f);
+                juce::PNGImageFormat png;
+                auto f = outDir.getChildFile (name);
+                f.deleteFile();
+                if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                    png.writeImageToStream (img, *os);
+            };
+            savePng ("audit_studio_pianoroll.png");
+            mc->setBottomPane (MainComponent::BottomPane::None);
+            mc->resized();
+            savePng ("audit_studio_tracks.png");
+            mc.reset();
+            std::_Exit (0);
+        }
+
         if (args.size() >= 4 && args[0] == "--scan-plugin")
         {
             const int rc = runOutOfProcessPluginScan (args[1], args[2], args[3]);

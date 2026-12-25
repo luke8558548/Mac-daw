@@ -11,6 +11,7 @@ namespace
     juce::String formatDb (double db)
     {
         if (db <= -59.5) return "-inf";
+        if (std::abs (db) < 0.05) db = 0.0;
         return (db > 0.05 ? "+" : "") + juce::String (db, 1);
     }
 }

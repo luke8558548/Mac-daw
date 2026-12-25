@@ -1486,7 +1486,7 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.setColour (TabLogicTheme::kForestBg);
             g.fillRect (grid.getX(), y, grid.getWidth(), rowHeightPx);
 
-            // Beveled 3D Ivory / Ebony Piano Key column
+            // Clean Logic Pro Realistic Piano Keyboard Column (crisp ivory + inset ebony keys + clean C-octave labels!)
             const bool hovered = (n == hoveredKeyNote);
             juce::Rectangle<float> keyRect (kb.getX(), y, kb.getWidth() - 1.0f, rowHeightPx);
             if (hovered)
@@ -1496,19 +1496,22 @@ void PianoRollView::paint (juce::Graphics& g)
             }
             else if (isBlack)
             {
-                // Raised ebony key with subtle horizontal sheen
-                juce::ColourGradient ebGrad (TabLogicTheme::kPanelDark.brighter (0.12f), keyRect.getX(), y,
-                                             TabLogicTheme::kForestBg.darker (0.28f), keyRect.getRight(), y, false);
-                g.setGradientFill (ebGrad);
+                // White ivory backing on right third + raised dark ebony black key on left 64% (just like Logic Pro!)
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (0.86f));
                 g.fillRect (keyRect);
-                g.setColour (juce::Colours::white.withAlpha (0.07f));
-                g.drawHorizontalLine (static_cast<int> (y), keyRect.getX(), keyRect.getRight() - 4.0f);
+                auto blackKeyR = keyRect.withWidth (keyRect.getWidth() * 0.64f);
+                juce::ColourGradient ebGrad (TabLogicTheme::kPanelDark.brighter (0.14f), blackKeyR.getX(), y,
+                                             TabLogicTheme::kForestBg.darker (0.35f), blackKeyR.getRight(), y, false);
+                g.setGradientFill (ebGrad);
+                g.fillRoundedRectangle (blackKeyR.withTrimmedTop (0.5f).withTrimmedBottom (0.5f), 2.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.45f));
+                g.drawRoundedRectangle (blackKeyR.withTrimmedTop (0.5f).withTrimmedBottom (0.5f), 2.0f, 0.8f);
             }
             else
             {
                 // Warm ivory key gradient
-                juce::ColourGradient ivGrad (TabLogicTheme::kCreamText.withAlpha (0.94f), keyRect.getX(), y,
-                                             TabLogicTheme::kMutedCream.withAlpha (0.86f), keyRect.getRight(), y, false);
+                juce::ColourGradient ivGrad (TabLogicTheme::kCreamText.withAlpha (0.95f), keyRect.getX(), y,
+                                             TabLogicTheme::kMutedCream.withAlpha (0.88f), keyRect.getRight(), y, false);
                 g.setGradientFill (ivGrad);
                 g.fillRect (keyRect);
             }
@@ -1520,17 +1523,16 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.fillEllipse (kb.getX() + 4.0f, y + rowHeightPx * 0.5f - 2.0f, 4.0f, 4.0f);
             }
 
-            g.setColour (TabLogicTheme::kForestBg.withAlpha (0.35f));
+            g.setColour (TabLogicTheme::kForestBg.withAlpha (pc == 0 || pc == 5 ? 0.55f : 0.25f));
             g.drawHorizontalLine (static_cast<int> (y + rowHeightPx), kb.getX(), grid.getRight());
 
-            if (pc == 0 || rowHeightPx >= 14.0f)
+            // Logic Pro clean octave markers: label ONLY C notes (C2, C3, C4, C5...) or hovered key!
+            if (pc == 0 || hovered)
             {
-                g.setColour (hovered ? TabLogicTheme::kForestBg
-                                     : (isBlack ? juce::Colours::white.withAlpha (0.94f)
-                                                : TabLogicTheme::kForestBg));
-                g.setFont (TabLogicTheme::uiFont (juce::jlimit (8.5f, 10.5f, rowHeightPx * 0.60f), pc == 0 || isBlack));
-                g.drawText (midiNoteToName (n), static_cast<int> (kb.getX()) + 8, static_cast<int> (y),
-                            static_cast<int> (kb.getWidth()) - 12, static_cast<int> (rowHeightPx),
+                g.setColour (hovered ? TabLogicTheme::kForestBg : TabLogicTheme::kForestBg.darker (0.2f));
+                g.setFont (TabLogicTheme::uiFont (juce::jlimit (8.5f, 10.5f, rowHeightPx * 0.58f), true));
+                g.drawText (midiNoteToName (n), static_cast<int> (kb.getX()) + 4, static_cast<int> (y),
+                            static_cast<int> (kb.getWidth()) - 8, static_cast<int> (rowHeightPx),
                             juce::Justification::centredRight);
             }
         }

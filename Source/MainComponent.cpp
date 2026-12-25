@@ -3713,7 +3713,7 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.85f));
         g.drawRoundedRectangle (db.reduced (0.5f), 5.0f, 1.0f);
 
-        static const char* kTabLabels[7] = { "MIDI", "Audio", "Smart", "Mixer", "Keys", "Master Assist", "AI Assist" };
+        static const char* kTabLabels[7] = { "MIDI", "Audio", "Smart", "Mixer", "Keys", "Master", "AI Studio" };
         static const BottomPane kTabPanes[7] = {
             BottomPane::PianoRoll, BottomPane::AudioEditor, BottomPane::SmartControls,
             BottomPane::Mixer, BottomPane::Play, BottomPane::Mastering, BottomPane::AiStudio
@@ -3760,12 +3760,14 @@ void MainComponent::resized()
     header.removeFromRight (6);
     refAbBtn.setBounds (header.removeFromRight (compact ? 54 : 60).reduced (0, 4));
     header.removeFromRight (6);
-    const int fmW = compact ? 42 : 48;
-    const int fmTotalW = fmW * 3 - 6 + 6;
+    const int wWrite = compact ? 44 : 50;
+    const int wMix   = compact ? 36 : 42;
+    const int wMast  = compact ? 52 : 58;
+    const int fmTotalW = wWrite + wMix + wMast + 6;
     focusTrayBounds = header.removeFromRight (fmTotalW).reduced (0, 2);
     auto ft = focusTrayBounds.reduced (3, 2);
-    focusMasterBtn.setBounds (ft.removeFromRight (fmW));
-    focusMixBtn.setBounds    (ft.removeFromRight (fmW - 6));
+    focusMasterBtn.setBounds (ft.removeFromRight (wMast));
+    focusMixBtn.setBounds    (ft.removeFromRight (wMix));
     focusWriteBtn.setBounds  (ft);
     header.removeFromRight (8);
     tunerCard.setBounds (header.removeFromRight (compact ? 112 : 136).withHeight (38));
@@ -3825,7 +3827,7 @@ void MainComponent::resized()
         dh.removeFromRight (6);
 
         // Compute 7 sleek clickable tab bounds on left of dock header
-        static const int kTabWidths[7] = { 54, 58, 56, 54, 50, 62, 74 };
+        static const int kTabWidths[7] = { 50, 54, 54, 54, 48, 60, 74 };
         for (int i = 0; i < 7; ++i)
         {
             dockTabRects[static_cast<size_t> (i)] = dh.removeFromLeft (kTabWidths[i]);
@@ -3852,6 +3854,91 @@ void MainComponent::resized()
     }
     if (welcomeOverlay != nullptr)
         welcomeOverlay->setBounds (getLocalBounds());
+}
+
+void MainComponent::loadVisualAuditSession()
+{
+    if (edit == nullptr) return;
+    if (welcomeOverlay != nullptr) welcomeOverlay->setVisible (false);
+
+    // Create realistic multi-track Logic-style project (Guitar Lead, Guitar Rhythm, Acoustic, Keys, Pads) with real audio WAVs + MIDI!
+    auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("prosody_visual_audit");
+    tmpDir.createDirectory();
+    auto writeRichAudio = [&] (const juce::String& fn, double baseFreq, float modRate) -> juce::File
+    {
+        auto f = tmpDir.getChildFile (fn);
+        const double sr = 44100.0;
+        const int n = static_cast<int> (sr * 8.0);
+        juce::AudioBuffer<float> buf (2, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = static_cast<double> (i) / sr;
+            const double beatPos = std::fmod (t * 2.0, 1.0);
+            const float strumEnv = static_cast<float> (std::exp (-beatPos * 4.5));
+            const float swell = 0.35f + 0.65f * static_cast<float> (0.5 + 0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * modRate * t));
+            const float sig = strumEnv * swell * 0.78f * static_cast<float> (
+                0.6 * std::sin (2.0 * juce::MathConstants<double>::pi * baseFreq * t)
+                + 0.3 * std::sin (2.0 * juce::MathConstants<double>::pi * baseFreq * 1.5 * t)
+                + 0.18 * std::sin (2.0 * juce::MathConstants<double>::pi * baseFreq * 2.01 * t));
+            buf.setSample (0, i, sig);
+            buf.setSample (1, i, sig * 0.92f);
+        }
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+        if (os != nullptr)
+            if (auto w = fmt.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (16)))
+                w->writeFromAudioSampleBuffer (buf, 0, n);
+        return f;
+    };
+
+    const auto wav1 = writeRichAudio ("Guitar_Mesa_Lead.wav",   196.0, 0.35f);
+    const auto wav2 = writeRichAudio ("Guitar_Morgan.wav",      246.9, 0.52f);
+    const auto wav3 = writeRichAudio ("Acoustic_Strum.wav",     329.6, 0.75f);
+
+    NewTrackSpec audSpec;
+    audSpec.kind = NewTrackSpec::Kind::Audio;
+    audSpec.count = 3;
+    audSpec.namePrefix = "Guitar";
+    TabLogicTrackFactory::createTracks (*edit, audSpec);
+
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    if (tracks.size() >= 5)
+    {
+        tracks[0]->setName ("Labs - Pads");
+        tracks[1]->setName ("Guitar - Mesa - Lead");
+        tracks[2]->setName ("Guitar - Morgan");
+        tracks[3]->setName ("Guitar - Tone King");
+        tracks[4]->setName ("Acoustic");
+
+        tracks[0]->state.setProperty ("tabLogicColour", 0, nullptr);
+        tracks[1]->state.setProperty ("tabLogicColour", 8, nullptr);
+        tracks[2]->state.setProperty ("tabLogicColour", 8, nullptr);
+        tracks[3]->state.setProperty ("tabLogicColour", 8, nullptr);
+        tracks[4]->state.setProperty ("tabLogicColour", 3, nullptr);
+
+        if (auto mc = tracks[0]->insertMIDIClip ("Labs - Pads Region",
+            { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (8.0) }, nullptr))
+        {
+            const int notes[6] = { 55, 59, 62, 67, 64, 60 };
+            for (int k = 0; k < 6; ++k)
+                mc->getSequence().addNote (notes[k], te::BeatPosition::fromBeats (k * 1.5),
+                                           te::BeatDuration::fromBeats (1.25), 72 + k * 9, 0, nullptr);
+        }
+        te::insertWaveClip (*tracks[1], "Guitar - Mesa#01", wav1,
+            { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (8.0) }, {} }, te::DeleteExistingClips::no);
+        te::insertWaveClip (*tracks[2], "Guitar - Morgan: Comp A", wav2,
+            { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (8.5) }, {} }, te::DeleteExistingClips::no);
+        te::insertWaveClip (*tracks[3], "Guitar - Tone King: Comp A", wav2,
+            { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (8.2) }, {} }, te::DeleteExistingClips::no);
+        te::insertWaveClip (*tracks[4], "Acoustic: Take 2", wav3,
+            { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (8.0) }, {} }, te::DeleteExistingClips::no);
+    }
+
+    selectTrack (0);
+    setBottomPane (BottomPane::PianoRoll);
+    inspectorView->refreshFromEdit();
+    timelineView->repaint();
+    pianoRollView->repaint();
 }
 
 //==============================================================================

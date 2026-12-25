@@ -276,14 +276,17 @@ private:
             }
             else if (kind == Kind::Snap)
             {
-                // Crisp Snap magnet U-arc
+                // Unmistakable Horseshoe Snap Magnet (arch at TOP, twin poles pointing DOWN!)
                 juce::Path u;
-                u.addCentredArc (cx, cy - 1.0f, 4.2f, 4.2f, 0.0f,
-                                 juce::MathConstants<float>::halfPi,
-                                 juce::MathConstants<float>::pi * 1.5f, true);
-                g.strokePath (u, juce::PathStrokeType (1.6f));
-                g.drawLine (cx - 4.2f, cy - 1.0f, cx - 4.2f, cy + 4.0f, 1.6f);
-                g.drawLine (cx + 4.2f, cy - 1.0f, cx + 4.2f, cy + 4.0f, 1.6f);
+                u.addCentredArc (cx, cy - 0.8f, 4.2f, 4.2f, 0.0f,
+                                 -juce::MathConstants<float>::halfPi,
+                                  juce::MathConstants<float>::halfPi, true);
+                g.strokePath (u, juce::PathStrokeType (1.7f));
+                g.drawLine (cx - 4.2f, cy - 0.8f, cx - 4.2f, cy + 4.4f, 1.7f);
+                g.drawLine (cx + 4.2f, cy - 0.8f, cx + 4.2f, cy + 4.4f, 1.7f);
+                g.setColour (TabLogicTheme::kAmberTape);
+                g.fillRect (cx - 5.1f, cy + 2.8f, 1.8f, 2.0f);
+                g.fillRect (cx + 3.3f, cy + 2.8f, 1.8f, 2.0f);
             }
         }
     };
