@@ -769,3 +769,304 @@ namespace ProsodySidechainRouter
         return plugin.state.getProperty ("prosodySidechainName", "").toString();
     }
 }
+
+/**
+ * D2: Smart Strip Silence (Multi-Region Bleed Trimmer for Live Church / Home Studio Multitracks!)
+ * Scans audio RMS in 15ms frames, keeps only active phrases above `thresholdDb` with pre/post pad,
+ * and applies click-free micro-fades to every resulting region non-destructively.
+ */
+namespace ProsodyStripSilence
+{
+    inline int stripSilenceIntoRegions (te::AudioTrack& track,
+                                        te::WaveAudioClip& clip,
+                                        float thresholdDb = -40.0f,
+                                        double minSilenceSec = 0.35,
+                                        double prePadSec = 0.04,
+                                        double postPadSec = 0.16,
+                                        juce::String* outMsg = nullptr)
+    {
+        const auto srcFile = clip.getCurrentSourceFile();
+        if (! srcFile.existsAsFile())
+        {
+            if (outMsg != nullptr) *outMsg = "Strip Silence: source audio file not found.";
+            return 0;
+        }
+
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (srcFile));
+        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+            return 0;
+
+        const double sr = reader->sampleRate;
+        const auto pos = clip.getPosition();
+        const double clipStartSec = pos.getStart().inSeconds();
+        const double clipLenSec   = pos.getLength().inSeconds();
+        const double clipOffSec   = pos.getOffset().inSeconds();
+        const juce::int64 startSample = juce::jlimit<juce::int64> (0, reader->lengthInSamples, static_cast<juce::int64> (clipOffSec * sr));
+        const int numSamples = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples - startSample,
+                                                                           static_cast<juce::int64> (clipLenSec * sr)));
+        if (numSamples < static_cast<int> (sr * 0.1)) return 0;
+
+        juce::AudioBuffer<float> buf (juce::jmin (2, static_cast<int> (reader->numChannels)), numSamples);
+        reader->read (&buf, 0, numSamples, startSample, true, buf.getNumChannels() > 1);
+
+        const int hop = juce::jmax (64, static_cast<int> (sr * 0.015)); // 15 ms RMS window
+        const int numFrames = (numSamples + hop - 1) / hop;
+        const float threshLin = juce::Decibels::decibelsToGain (thresholdDb);
+        std::vector<bool> active (static_cast<size_t> (numFrames), false);
+
+        for (int f = 0; f < numFrames; ++f)
+        {
+            const int s0 = f * hop;
+            const int cnt = juce::jmin (hop, numSamples - s0);
+            float peak = 0.0f;
+            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                peak = juce::jmax (peak, buf.getRMSLevel (ch, s0, cnt));
+            active[static_cast<size_t> (f)] = (peak >= threshLin);
+        }
+
+        // Extract active spans and merge gaps shorter than minSilenceSec
+        struct Span { double s; double e; };
+        std::vector<Span> spans;
+        const double frameSec = static_cast<double> (hop) / sr;
+        int f = 0;
+        while (f < numFrames)
+        {
+            if (! active[static_cast<size_t> (f)]) { ++f; continue; }
+            const int fStart = f;
+            while (f < numFrames && active[static_cast<size_t> (f)]) ++f;
+            const double s = juce::jmax (0.0, fStart * frameSec - prePadSec);
+            const double e = juce::jmin (clipLenSec, f * frameSec + postPadSec);
+            if (! spans.empty() && s - spans.back().e < minSilenceSec)
+                spans.back().e = juce::jmax (spans.back().e, e);
+            else if (e - s >= 0.06)
+                spans.push_back ({ s, e });
+        }
+
+        if (spans.empty())
+        {
+            if (outMsg != nullptr) *outMsg = "Strip Silence: audio stayed below " + juce::String (thresholdDb, 0) + " dB; kept clip intact.";
+            return 0;
+        }
+
+        const juce::String baseName = clip.getName();
+        const float savedGain = clip.getGainDB();
+        const bool savedRev   = clip.getIsReversed();
+        const auto savedCol   = clip.getColour();
+
+        int created = 0;
+        for (int si = 0; si < static_cast<int> (spans.size()); ++si)
+        {
+            const auto& sp = spans[static_cast<size_t> (si)];
+            te::ClipPosition cp;
+            cp.time = { te::TimePosition::fromSeconds (clipStartSec + sp.s),
+                        te::TimePosition::fromSeconds (clipStartSec + sp.e) };
+            cp.offset = te::TimeDuration::fromSeconds (clipOffSec + sp.s);
+            const juce::String segName = spans.size() > 1
+                ? (baseName + " #" + juce::String (si + 1))
+                : baseName;
+            if (auto nc = te::insertWaveClip (track, segName, srcFile, cp, te::DeleteExistingClips::no))
+            {
+                nc->setGainDB (savedGain);
+                nc->setIsReversed (savedRev);
+                nc->setColour (savedCol);
+                const double len = sp.e - sp.s;
+                nc->setFadeIn  (te::TimeDuration::fromSeconds (juce::jmin (0.012, len * 0.2)));
+                nc->setFadeOut (te::TimeDuration::fromSeconds (juce::jmin (0.025, len * 0.25)));
+                ++created;
+            }
+        }
+
+        if (created > 0)
+            clip.removeFromParent();
+
+        if (outMsg != nullptr)
+            *outMsg = "Strip Silence (" + juce::String (thresholdDb, 0) + " dB): kept "
+                      + juce::String (created) + " clean region(s) with micro-fades on '" + track.getName() + "'";
+        return created;
+    }
+}
+
+/**
+ * D2: 1-Click Audio Timing Align (Phase/Transient Lock to Reference Track!)
+ * Computes 1ms RMS-envelope cross-correlation within +/-maxShiftSec and nudges `targetClip` into lock.
+ */
+namespace ProsodyAudioAlign
+{
+    inline bool alignClipToReferenceTrack (te::WaveAudioClip& targetClip,
+                                           te::AudioTrack& refTrack,
+                                           double maxShiftSec = 0.12,
+                                           double* outDeltaMs = nullptr,
+                                           juce::String* outMsg = nullptr)
+    {
+        te::WaveAudioClip* refClip = nullptr;
+        const auto tRange = targetClip.getPosition().time;
+        for (auto* c : refTrack.getClips())
+        {
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+            {
+                if (wc->getPosition().time.intersects (tRange)) { refClip = wc; break; }
+                if (refClip == nullptr) refClip = wc;
+            }
+        }
+        if (refClip == nullptr)
+        {
+            if (outMsg != nullptr) *outMsg = "No audio clip on reference track '" + refTrack.getName() + "'.";
+            return false;
+        }
+
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        auto buildEnv1ms = [&fm] (te::WaveAudioClip& wc, double winStartSec, double winLenSec) -> std::vector<float>
+        {
+            const int bins = juce::jlimit (64, 15000, static_cast<int> (winLenSec * 1000.0));
+            std::vector<float> env (static_cast<size_t> (bins), 0.0f);
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (wc.getCurrentSourceFile()));
+            if (r == nullptr || r->sampleRate <= 0.0) return env;
+
+            const double sr = r->sampleRate;
+            const double clipStart = wc.getPosition().getStart().inSeconds();
+            const double clipOff   = wc.getPosition().getOffset().inSeconds();
+            const double localStart = (winStartSec - clipStart) + clipOff;
+            const juce::int64 readStart = juce::jlimit<juce::int64> (0, r->lengthInSamples, static_cast<juce::int64> (juce::jmax (0.0, localStart) * sr));
+            const int readCount = static_cast<int> (juce::jmin<juce::int64> (r->lengthInSamples - readStart,
+                                                                              static_cast<juce::int64> (winLenSec * sr)));
+            if (readCount <= 0) return env;
+
+            juce::AudioBuffer<float> tmp (1, readCount);
+            r->read (&tmp, 0, readCount, readStart, true, false);
+            const float* ptr = tmp.getReadPointer (0);
+            const double samplesPerMs = sr * 0.001;
+            const int offsetBins = static_cast<int> (juce::jmax (0.0, clipStart - winStartSec) * 1000.0);
+
+            for (int b = 0; b < bins; ++b)
+            {
+                const int srcBin = b - offsetBins;
+                if (srcBin < 0) continue;
+                const int s0 = static_cast<int> (srcBin * samplesPerMs);
+                const int s1 = juce::jmin (readCount, static_cast<int> ((srcBin + 1) * samplesPerMs));
+                if (s0 >= readCount || s1 <= s0) continue;
+                float sumSq = 0.0f;
+                for (int k = s0; k < s1; ++k) sumSq += ptr[k] * ptr[k];
+                env[static_cast<size_t> (b)] = std::sqrt (sumSq / static_cast<float> (s1 - s0));
+            }
+            return env;
+        };
+
+        const double winStart = juce::jmin (tRange.getStart().inSeconds(), refClip->getPosition().getStart().inSeconds());
+        const double winLen   = juce::jlimit (0.5, 12.0, juce::jmax (tRange.getLength().inSeconds(), 1.0));
+        const auto envT = buildEnv1ms (targetClip, winStart, winLen);
+        const auto envR = buildEnv1ms (*refClip,   winStart, winLen);
+        const int N = static_cast<int> (juce::jmin (envT.size(), envR.size()));
+        const int maxLag = juce::jmin (N / 3, static_cast<int> (maxShiftSec * 1000.0));
+        if (maxLag < 2) return false;
+
+        int bestLag = 0;
+        double bestScore = -1.0;
+        for (int lag = -maxLag; lag <= maxLag; ++lag)
+        {
+            double dot = 0.0;
+            for (int i = maxLag; i < N - maxLag; ++i)
+                dot += static_cast<double> (envT[static_cast<size_t> (i)]) * static_cast<double> (envR[static_cast<size_t> (i + lag)]);
+            if (dot > bestScore)
+            {
+                bestScore = dot;
+                bestLag = lag;
+            }
+        }
+
+        const double shiftSec = static_cast<double> (bestLag) * 0.001;
+        const double newStart = juce::jmax (0.0, tRange.getStart().inSeconds() + shiftSec);
+        targetClip.setStart (te::TimePosition::fromSeconds (newStart), false, true);
+
+        if (outDeltaMs != nullptr) *outDeltaMs = static_cast<double> (bestLag);
+        if (outMsg != nullptr)
+            *outMsg = "Aligned '" + targetClip.getName() + "' to '" + refTrack.getName() + "' ("
+                      + (bestLag >= 0 ? "+" : "") + juce::String (bestLag) + " ms)";
+        return true;
+    }
+}
+
+/**
+ * D2: Clean Botanical Analog Keyboard Shortcuts Cheat Sheet Overlay (Cmd+Shift+?)
+ */
+namespace ProsodyShortcutsOverlay
+{
+    inline void showShortcutsDialog (juce::Component* /*parent*/)
+    {
+        struct ShortcutsPanel : public juce::Component
+        {
+            ShortcutsPanel() { setSize (640, 480); }
+            void paint (juce::Graphics& g) override
+            {
+                g.fillAll (TabLogicTheme::kForestBg);
+                auto r = getLocalBounds().reduced (18, 14);
+                g.setColour (TabLogicTheme::kLcdText);
+                g.setFont (TabLogicTheme::uiFont (16.0f, true));
+                g.drawText ("PROSODY STUDIO & STAGE - KEYBOARD SHORTCUTS", r.removeFromTop (28), juce::Justification::centredLeft);
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.5f));
+                g.fillRect (r.removeFromTop (2));
+                r.removeFromTop (10);
+
+                struct Row { const char* key; const char* desc; };
+                static const Row leftCol[] = {
+                    { "Space",          "Play / Stop Transport" },
+                    { "Return",         "Return Playhead to Bar 1" },
+                    { "R",              "Record Enable / Start Recording" },
+                    { "Shift + R",      "Capture Recent MIDI (Always Listening)" },
+                    { "C",              "Toggle Cycle / Loop Range" },
+                    { "K / Shift + K",  "Toggle Click / Toggle Count-In (1234)" },
+                    { "I / E / B / X",  "Inspector / Editor / Smart / Mixer" },
+                    { "Cmd + 2",        "Open Detached Dual-Screen Mixer Window" },
+                    { "A / G / M",      "Automation / Tempo Track / Add Marker" },
+                    { "Cmd + F",        "Toggle Flex Rhythm on Audio Tracks" }
+                };
+                static const Row rightCol[] = {
+                    { "Cmd + Shift + P","Open Quick Command Palette" },
+                    { "Cmd + /",        "Open AI Studio Voice & Text Copilot" },
+                    { "Cmd + T / J",    "Split Clip at Playhead / Glue MIDI Clips" },
+                    { "Q",              "Quantize Selected MIDI Notes" },
+                    { "Cmd + K",        "Musical Typing Keyboard Window" },
+                    { "Cmd + S / B",    "Save & Sync (.lukedaw) / Bounce WAV" },
+                    { "Cmd + Z / Sh+Z", "Undo / Redo (Edit -> Undo History)" },
+                    { "Stage: Up/Down", "Step Through Setlist Songs & Patches" },
+                    { "Stage: Cmd + L", "Toggle Live Stage Lock (Safe Mode)" },
+                    { "Cmd + .",        "MIDI Panic (All Notes Off)" }
+                };
+
+                auto left = r.removeFromLeft (r.getWidth() / 2 - 8);
+                r.removeFromLeft (16);
+                auto drawCol = [&g] (juce::Rectangle<int> col, const Row* rows, int count)
+                {
+                    for (int i = 0; i < count; ++i)
+                    {
+                        auto row = col.removeFromTop (36);
+                        g.setColour (TabLogicTheme::kPanelDark);
+                        g.fillRoundedRectangle (row.reduced (0, 3).toFloat(), 5.0f);
+                        auto badge = row.removeFromLeft (106).reduced (4, 6);
+                        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.20f));
+                        g.fillRoundedRectangle (badge.toFloat(), 4.0f);
+                        g.setColour (TabLogicTheme::kLcdText);
+                        g.setFont (TabLogicTheme::lcdFont (9.2f));
+                        g.drawText (rows[i].key, badge, juce::Justification::centred, true);
+                        g.setColour (TabLogicTheme::kCreamText);
+                        g.setFont (TabLogicTheme::uiFont (10.5f, false));
+                        g.drawText (rows[i].desc, row.reduced (6, 0), juce::Justification::centredLeft, true);
+                    }
+                };
+                drawCol (left, leftCol, 10);
+                drawCol (r, rightCol, 10);
+            }
+        };
+
+        juce::DialogWindow::LaunchOptions opts;
+        opts.dialogTitle = "Prosody Keyboard Shortcuts";
+        opts.dialogBackgroundColour = TabLogicTheme::kForestBg;
+        opts.content.setOwned (new ShortcutsPanel());
+        opts.useNativeTitleBar = true;
+        opts.resizable = false;
+        opts.launchAsync();
+    }
+}

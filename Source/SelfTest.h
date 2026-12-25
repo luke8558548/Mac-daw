@@ -2386,6 +2386,105 @@ namespace TabLogicSelfTest
                                              + ", sc=" + juce::String (scOk ? 1 : 0)
                                              + ", c3=" + juce::String (c3Ok ? 1 : 0)
                                              + ", c4=" + juce::String (c4Ok ? 1 : 0));
+
+                                    // 5A. Wave D Upgrades: Multi-Region Smart Strip Silence, 1-Click Audio Timing Align
+                                    //     (Cross-Correlation), Stage Rolling Setlist Backups & Portable Sunday Bundle
+                                    {
+                                        auto writeTestWav = [] (const juce::File& f, const juce::AudioBuffer<float>& b, double wavSr)
+                                        {
+                                            f.deleteFile();
+                                            juce::WavAudioFormat wav;
+                                            auto os = std::unique_ptr<juce::OutputStream> (f.createOutputStream());
+                                            if (os != nullptr)
+                                            {
+                                                auto opts = juce::AudioFormatWriterOptions()
+                                                                .withSampleRate (wavSr)
+                                                                .withNumChannels (b.getNumChannels())
+                                                                .withBitsPerSample (16);
+                                                if (auto writer = wav.createWriterFor (os, opts))
+                                                    writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+                                            }
+                                        };
+
+                                        // 1) Smart Strip Silence: 0.4s tone + 0.6s silence + 0.4s tone -> splits into 2 faded regions!
+                                        const double dSr = 48000.0;
+                                        juce::AudioBuffer<float> silBuf (1, static_cast<int> (dSr * 1.6));
+                                        silBuf.clear();
+                                        auto* sp = silBuf.getWritePointer (0);
+                                        for (int s = 0; s < silBuf.getNumSamples(); ++s)
+                                        {
+                                            const double t = static_cast<double> (s) / dSr;
+                                            if ((t >= 0.1 && t <= 0.45) || (t >= 1.10 && t <= 1.45))
+                                                sp[s] = static_cast<float> (0.45 * std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * t));
+                                        }
+                                        auto silFile = tmpDir.getChildFile ("strip_silence_test.wav");
+                                        writeTestWav (silFile, silBuf, dSr);
+                                        auto* silTr = bTracks[2];
+                                        auto silClip = te::insertWaveClip (*silTr, "VocalTake", silFile,
+                                            { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.6) }, {} },
+                                            te::DeleteExistingClips::yes);
+                                        juce::String silMsg;
+                                        const int nRegions = (silClip != nullptr)
+                                            ? ProsodyStripSilence::stripSilenceIntoRegions (*silTr, *silClip, -36.0f, 0.30, 0.03, 0.08, &silMsg)
+                                            : 0;
+                                        const bool stripOk = (nRegions == 2 && silTr->getClips().size() == 2);
+
+                                        // 2) Audio Timing Align: burst at 0.30s (Ref) vs 0.335s (Target) -> aligns by ~-35 ms!
+                                        juce::AudioBuffer<float> refB (1, static_cast<int> (dSr * 1.0));
+                                        juce::AudioBuffer<float> tgtB (1, static_cast<int> (dSr * 1.0));
+                                        refB.clear(); tgtB.clear();
+                                        for (int s = 0; s < static_cast<int> (dSr * 0.06); ++s)
+                                        {
+                                            const float env = 0.7f * std::exp (-static_cast<float> (s) / 600.0f);
+                                            const float osc = std::sin (2.0f * juce::MathConstants<float>::pi * 660.0f * static_cast<float> (s) / static_cast<float> (dSr));
+                                            refB.setSample (0, static_cast<int> (dSr * 0.300) + s, env * osc);
+                                            tgtB.setSample (0, static_cast<int> (dSr * 0.335) + s, env * osc);
+                                        }
+                                        auto refF = tmpDir.getChildFile ("align_ref.wav");
+                                        auto tgtF = tmpDir.getChildFile ("align_tgt.wav");
+                                        writeTestWav (refF, refB, dSr);
+                                        writeTestWav (tgtF, tgtB, dSr);
+
+                                        auto alignEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("align_test.tracktionedit"));
+                                        alignEdit->ensureNumberOfAudioTracks (2);
+                                        auto aTracks = TrackSendsState::getMusicalTracks (*alignEdit);
+                                        aTracks[0]->setName ("Guitar L");
+                                        aTracks[1]->setName ("Guitar R");
+                                        te::insertWaveClip (*aTracks[0], "GtrL", refF,
+                                            { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.5) }, {} }, te::DeleteExistingClips::yes);
+                                        auto tgtClip = te::insertWaveClip (*aTracks[1], "GtrR", tgtF,
+                                            { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.5) }, {} }, te::DeleteExistingClips::yes);
+                                        double deltaMs = 0.0;
+                                        juce::String alignMsg;
+                                        const bool alignCallOk = (tgtClip != nullptr)
+                                            && ProsodyAudioAlign::alignClipToReferenceTrack (*tgtClip, *aTracks[0], 0.12, &deltaMs, &alignMsg);
+                                        const bool alignOk = (alignCallOk && deltaMs <= -28.0 && deltaMs >= -42.0);
+
+                                        // 3) Stage Rolling Setlist Backup + Portable Sunday Backup Bundle
+                                        juce::XmlElement fakeSet ("ProsodyStageSetlist");
+                                        auto* sg = fakeSet.createNewChildElement ("Song");
+                                        sg->setAttribute ("title", "Gratitude");
+                                        auto bkRoot = tmpDir.getChildFile ("stage_bk_root");
+                                        bkRoot.createDirectory();
+                                        auto bkFile = StageLibraryVault::saveRollingSetlistBackup (fakeSet, "SundayAM", 10, bkRoot);
+                                        const bool bkOk = (bkFile.existsAsFile() && StageLibraryVault::listSetlistBackups (bkRoot).size() == 1);
+
+                                        StageLibraryVault::SavedSongRecord sr1;
+                                        sr1.title = "Gratitude"; sr1.bpm = 78.0; sr1.key = "B major"; sr1.mdNotes = "Build Bridge";
+                                        auto bundleDir = tmpDir.getChildFile ("Sunday_Bundle_Test");
+                                        juce::String bundleSum;
+                                        const bool bundleOk = StageLibraryVault::exportSundaySetlistBundle (fakeSet, { sr1 }, bundleDir, "Sunday AM", &bundleSum)
+                                                              && bundleDir.getChildFile ("Sunday_AM.prosodystage").existsAsFile()
+                                                              && bundleDir.getChildFile ("Sunday_AM_Cue_Sheet.html").existsAsFile()
+                                                              && bundleDir.getChildFile ("manifest.json").existsAsFile();
+
+                                        r.check (stripOk && alignOk && bkOk && bundleOk,
+                                                 "Wave D Upgrades: Multi-Region Strip Silence, Cross-Correlation Timing Align & Stage Sunday Bundle",
+                                                 "stripRegs=" + juce::String (nRegions)
+                                                 + ", alignMs=" + juce::String (deltaMs, 1)
+                                                 + ", stageBk=" + juce::String (bkOk ? 1 : 0)
+                                                 + ", bundle=" + juce::String (bundleOk ? 1 : 0));
+                                    }
                                 }
                             }
                         }

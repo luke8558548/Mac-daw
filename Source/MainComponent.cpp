@@ -54,6 +54,7 @@ namespace
         kEditUndo = 200,
         kEditRedo,
         kEditUndoHistory,
+        kEditStripSilence,
         kEditSelectAllNotes,
         kEditSplitAtPlayhead,
         kEditGlueClips,
@@ -97,6 +98,7 @@ namespace
         kViewToggleAiStudio,
         kViewStudioRemoteInfo,
         kViewCommandPalette,
+        kViewShortcuts,
         kViewLoadReferenceTrack,
         kViewToggleReferenceAB,
         kViewToggleAutomation,
@@ -1186,6 +1188,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kEditSelectAllNotes,  "Select All Notes in Editor   Cmd+A");
         m.addItem (kEditSplitAtPlayhead, "Split Clip at Playhead   Cmd+T");
         m.addItem (kEditGlueClips,       "Glue Track MIDI Clips   Cmd+J");
+        m.addItem (kEditStripSilence,    "Smart Strip Silence (Auto-Trim Bleed on Selected Audio)");
         m.addSeparator();
         m.addSectionHeader ("QUANTIZE & TRANSFORM");
         m.addItem (kEditTimeQuantize,    "Quantize Notes   Q");
@@ -1298,6 +1301,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewToggleAiStudio,      "Show AI Assistant & Ozone 12",       true, activeBottomPane == BottomPane::AiStudio);
         m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet DAW Mixer & Editor)...");
         m.addItem (kViewCommandPalette,      "Quick Command Palette...   Cmd+Shift+P");
+        m.addItem (kViewShortcuts,           "Keyboard Shortcuts Cheat Sheet...   Cmd+Shift+?");
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
         m.addSectionHeader ("ARRANGEMENT & OVERLAYS");
@@ -1535,6 +1539,23 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kEditSelectAllNotes:   pianoRollView->selectAllNotes(); break;
         case kEditSplitAtPlayhead:  pianoRollView->splitAtPlayhead(); timelineView->repaint(); break;
         case kEditGlueClips:        pianoRollView->glueTrackClips();  timelineView->repaint(); break;
+        case kEditStripSilence:
+            if (curTrack != nullptr)
+            {
+                for (auto* c : curTrack->getClips())
+                {
+                    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    {
+                        juce::String msg;
+                        ProsodyStripSilence::stripSilenceIntoRegions (*curTrack, *wc, -40.0f, 0.35, 0.04, 0.16, &msg);
+                        if (msg.isNotEmpty()) syncStatusLabel.setText (msg, juce::dontSendNotification);
+                        timelineView->repaint();
+                        if (audioEditorView) audioEditorView->refreshFromTrack();
+                        break;
+                    }
+                }
+            }
+            break;
         case kEditTimeQuantize:     pianoRollView->applyTimeQuantize(); break;
         case kEditScaleQuantize:    pianoRollView->applyScaleQuantize(); break;
         case kEditForceLegato:      pianoRollView->applyForceLegato(); break;
@@ -1655,6 +1676,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewToggleAiStudio:      toggleBottomPane (BottomPane::AiStudio); break;
         case kViewStudioRemoteInfo:    showStudioRemoteInfoDialog(); break;
         case kViewCommandPalette:      openCommandPalette(); break;
+        case kViewShortcuts:           ProsodyShortcutsOverlay::showShortcutsDialog (this); break;
         case kViewLoadReferenceTrack:  loadReferenceTrack(); break;
         case kViewToggleReferenceAB:   toggleReferenceAB(); break;
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
@@ -2193,6 +2215,8 @@ void MainComponent::openCommandPalette()
         { "Export All Tracks as Stems (Wet w/ FX)...","File",    [this] { onExportAllStems (true); } },
         { "Export All Tracks as Stems (Dry)... ",   "File",      [this] { onExportAllStems (false); } },
         { "Undo History...",                        "Edit",      [this] { menuItemSelected (kEditUndoHistory, 1); } },
+        { "Smart Strip Silence (Auto-Trim Bleed)",  "Audio",     [this] { menuItemSelected (kEditStripSilence, 1); } },
+        { "Keyboard Shortcuts Cheat Sheet...",      "Help",      [this] { ProsodyShortcutsOverlay::showShortcutsDialog (this); } },
         { "Toggle Global Time Signature Track",     "View",      [this] { menuItemSelected (kViewToggleSigTrack, 4); } },
         { "Audio / MIDI Device Settings...",        "Settings",  [this] { if (pluginHostView) pluginHostView->openAudioSettings(); } },
         { "Audio Rig: Home Focusrite Clarett 8PreX","Hardware",  [this] { menuItemSelected (kFileRigHomeClarett, 0); } },

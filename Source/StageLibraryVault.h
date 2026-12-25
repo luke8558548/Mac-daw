@@ -375,4 +375,84 @@ namespace StageLibraryVault
         html << "</body></html>";
         return outFile.replaceWithText (html);
     }
+
+    /** D3: Rolling Crash-Safe Setlist Backup Directory (keeps last 10 timestamped snapshots). */
+    inline juce::File getStageBackupsDir (const juce::File& rootOverride = {})
+    {
+        auto d = rootOverride.isDirectory()
+                     ? rootOverride.getChildFile ("StageBackups")
+                     : juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                           .getChildFile ("TabLogicDAW").getChildFile ("StageBackups");
+        d.createDirectory();
+        return d;
+    }
+
+    inline juce::File saveRollingSetlistBackup (const juce::XmlElement& setlistXml,
+                                                const juce::String& setTitle = "SundaySetlist",
+                                                int maxKeep = 10,
+                                                const juce::File& rootOverride = {})
+    {
+        auto dir = getStageBackupsDir (rootOverride);
+        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S");
+        auto out = dir.getChildFile (sanitiseStem (setTitle) + "_" + stamp + ".prosodystage");
+        setlistXml.writeTo (out);
+
+        juce::Array<juce::File> all;
+        dir.findChildFiles (all, juce::File::findFiles, false, "*.prosodystage");
+        all.sort();
+        while (all.size() > maxKeep)
+        {
+            all[0].deleteFile();
+            all.remove (0);
+        }
+        return out;
+    }
+
+    inline juce::Array<juce::File> listSetlistBackups (const juce::File& rootOverride = {})
+    {
+        auto dir = getStageBackupsDir (rootOverride);
+        juce::Array<juce::File> files;
+        dir.findChildFiles (files, juce::File::findFiles, false, "*.prosodystage");
+        files.sort();
+        for (int i = 0; i < files.size() / 2; ++i)
+            files.swap (i, files.size() - 1 - i);
+        return files;
+    }
+
+    /**
+     * D3: Portable Sunday Setlist Backup Bundle Exporter:
+     * Writes setlist XML + printable HTML MD Cue Sheet + MIDI controller maps + manifest.json into `destDir`.
+     */
+    inline bool exportSundaySetlistBundle (const juce::XmlElement& setlistXml,
+                                           const std::vector<SavedSongRecord>& songs,
+                                           const juce::File& destDir,
+                                           const juce::String& setTitle = "Sunday Live Setlist",
+                                           juce::String* outSummary = nullptr)
+    {
+        destDir.createDirectory();
+        auto xmlFile = destDir.getChildFile (sanitiseStem (setTitle) + ".prosodystage");
+        const bool xmlOk = setlistXml.writeTo (xmlFile);
+
+        auto cueFile = destDir.getChildFile (sanitiseStem (setTitle) + "_Cue_Sheet.html");
+        const bool cueOk = exportSundayCueSheetHtml (songs, cueFile, setTitle);
+
+        // Copy live MIDI controller mappings if present
+        auto midiSrc = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                           .getChildFile ("TabLogicDAW").getChildFile ("stage_midi_mappings.xml");
+        if (midiSrc.existsAsFile())
+            midiSrc.copyFileTo (destDir.getChildFile ("stage_midi_mappings.xml"));
+
+        auto* manifest = new juce::DynamicObject();
+        manifest->setProperty ("app", "Prosody Stage");
+        manifest->setProperty ("bundleVersion", 1);
+        manifest->setProperty ("setTitle", setTitle);
+        manifest->setProperty ("exportedAt", juce::Time::getCurrentTime().toISO8601 (true));
+        manifest->setProperty ("songCount", static_cast<int> (songs.size()));
+        destDir.getChildFile ("manifest.json").replaceWithText (juce::JSON::toString (juce::var (manifest), true));
+
+        if (outSummary != nullptr)
+            *outSummary = "Exported Sunday Bundle (" + juce::String (static_cast<int> (songs.size()))
+                          + " songs + Cue Sheet + MIDI Maps) -> " + destDir.getFileName();
+        return xmlOk && cueOk;
+    }
 }

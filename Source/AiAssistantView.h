@@ -33,6 +33,46 @@ namespace te = tracktion;
  *  - Works instantly Offline using real spectral/LUFS audio analysis & your installed plugins
  *    (Ozone 12, Pro-Q 4, UADx, Melodyne, Valhalla, Soundtoys) AND upgrades live with Gemini 2.5 Flash!
  */
+struct StudioMicIconButton : public juce::Button
+{
+    bool listening = false;
+    StudioMicIconButton() : juce::Button ("Voice Mic") {}
+
+    void setListening (bool isListening)
+    {
+        if (listening != isListening)
+        {
+            listening = isListening;
+            repaint();
+        }
+    }
+
+    void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+    {
+        auto b = getLocalBounds().toFloat().reduced (1.0f);
+        juce::Colour bg = listening ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark;
+        if (down) bg = bg.brighter (0.16f);
+        else if (highlighted) bg = bg.brighter (0.09f);
+        g.setColour (bg);
+        g.fillRoundedRectangle (b, 6.0f);
+        g.setColour (listening ? juce::Colours::white.withAlpha (0.8f) : TabLogicTheme::kAmberTape.withAlpha (0.45f));
+        g.drawRoundedRectangle (b, 6.0f, 1.0f);
+
+        const float cx = b.getCentreX();
+        const float cy = b.getCentreY();
+        const auto fg = listening ? juce::Colours::white : TabLogicTheme::kCreamText;
+        g.setColour (fg);
+        g.fillRoundedRectangle (cx - 3.2f, cy - 7.0f, 6.4f, 9.2f, 3.2f);
+        juce::Path cradle;
+        cradle.addCentredArc (cx, cy - 0.5f, 5.5f, 5.2f, 0.0f,
+                              juce::MathConstants<float>::pi * 0.5f,
+                              juce::MathConstants<float>::pi * 1.5f, true);
+        g.strokePath (cradle, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.drawLine (cx, cy + 4.7f, cx, cy + 7.5f, 1.4f);
+        g.drawLine (cx - 3.8f, cy + 7.5f, cx + 3.8f, cy + 7.5f, 1.4f);
+    }
+};
+
 class AiAssistantView : public juce::Component,
                         private juce::Timer
 {
@@ -198,7 +238,6 @@ public:
         };
         addAndMakeVisible (chatInput);
 
-        micBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         micBtn.setTooltip ("Tap to speak a voice command (macOS Speech Recognition)");
         micBtn.onClick = [this]
         {
@@ -216,8 +255,7 @@ public:
         };
         voiceInput.onStateChanged = [this] (bool listening, const juce::String& msg)
         {
-            micBtn.setButtonText (listening ? "STOP" : "MIC");
-            micBtn.setColour (juce::TextButton::buttonColourId, listening ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark);
+            micBtn.setListening (listening);
             if (msg.isNotEmpty()) notifyStatus (msg);
             repaint();
         };
@@ -242,7 +280,7 @@ public:
 
         // Friendly welcome message — unmistakably framed as an Assistant!
         addChatMessage (false,
-            "Hey! I'm your Prosody AI Mixing & Mastering Assistant. Pick a Genre Preset on the left or tell me what you're aiming for — "
+            "Hey! I'm your Prosody AI Mixing & Mastering Assistant. Pick a Genre Preset on the left or tell me what you're aiming for - "
             "I'll suggest mix/master moves, prep your headroom & Ozone 12, polish tracks with your UADx / FabFilter / Valhalla plugins, "
             "or open Melodyne. Nothing changes until you click 'Apply to Session', and you always have 1-click Undo!",
             "AI ASSISTANT");
@@ -408,7 +446,7 @@ public:
 
         // Right Main Area: Chat Feed -> Action Bar -> Chat Input (with Voice Mic!)
         auto inputRow = a.removeFromBottom (30);
-        micBtn.setBounds (inputRow.removeFromLeft (56));
+        micBtn.setBounds (inputRow.removeFromLeft (36));
         inputRow.removeFromLeft (6);
         sendBtn.setBounds (inputRow.removeFromRight (68));
         inputRow.removeFromRight (6);
@@ -1599,7 +1637,7 @@ private:
     ChatFeedComponent chatFeed;
     std::vector<ChatMessage> chatMessages;
     juce::TextButton applyBtn { "Apply to Session" };
-    juce::TextButton micBtn { "MIC" };
+    StudioMicIconButton micBtn;
     ProsodyVoiceInput voiceInput;
     juce::TextEditor chatInput;
     juce::TextButton sendBtn { "Send" };
@@ -1641,7 +1679,6 @@ public:
         statusLabel.setColour (juce::Label::textColourId, TabLogicTheme::kCreamText);
         addAndMakeVisible (statusLabel);
 
-        micBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         micBtn.setTooltip ("Tap to speak a Studio command (macOS Speech Recognition)");
         micBtn.onClick = [this]
         {
@@ -1687,8 +1724,7 @@ public:
         };
         voiceInput.onStateChanged = [this] (bool listening, const juce::String& msg)
         {
-            micBtn.setButtonText (listening ? "STOP MIC" : "MIC");
-            micBtn.setColour (juce::TextButton::buttonColourId, listening ? TabLogicTheme::kRecordRed : TabLogicTheme::kPanelDark);
+            micBtn.setListening (listening);
             if (msg.isNotEmpty()) statusLabel.setText (msg, juce::dontSendNotification);
             repaint();
         };
@@ -1729,7 +1765,7 @@ public:
 
         b.removeFromTop (5);
         auto row = b.removeFromTop (28);
-        micBtn.setBounds (row.removeFromLeft (72));
+        micBtn.setBounds (row.removeFromLeft (38));
         row.removeFromLeft (6);
         runBtn.setBounds (row.removeFromRight (62));
         row.removeFromRight (6);
@@ -1755,6 +1791,7 @@ private:
 
     ProsodyVoiceInput voiceInput;
     juce::Label titleLabel, statusLabel;
-    juce::TextButton micBtn { "MIC" }, runBtn { "Run" }, undoBtn { "Undo AI" }, closeBtn { "X" };
+    StudioMicIconButton micBtn;
+    juce::TextButton runBtn { "Run" }, undoBtn { "Undo AI" }, closeBtn { "X" };
     juce::TextEditor input;
 };

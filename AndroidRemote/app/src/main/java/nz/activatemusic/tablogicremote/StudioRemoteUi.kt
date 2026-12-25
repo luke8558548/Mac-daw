@@ -57,7 +57,8 @@ private val StCyan        = Color(0xFF46B5D8)
 private val StPurple      = Color(0xFF9B66E0)
 private val StOrange      = Color(0xFFE08B3E)
 
-private enum class StudioSubTab { MIXER, EDITOR }
+private enum class StudioSubTab { MIXER, EDITOR, BOOTH }
+private enum class MixerBankFilter { ALL, BANK1, BANK2, MIDI, AUDIO }
 private enum class EditorTool { DRAW, MOVE, ERASE }
 
 private fun parseTrackColor(hex: String): Color {
@@ -140,6 +141,11 @@ fun StudioRemoteRoot(
                     compact = compact,
                     studioConn = studioConn
                 )
+                StudioSubTab.BOOTH -> StudioBoothScreen(
+                    session = session,
+                    compact = compact,
+                    studioConn = studioConn
+                )
             }
         }
     }
@@ -199,6 +205,12 @@ private fun StudioTransportHeader(
                     active = activeTab == StudioSubTab.EDITOR,
                     accent = StCyan,
                     onClick = { onSelectTab(StudioSubTab.EDITOR) }
+                )
+                StudioPillBtn(
+                    text = "BOOTH",
+                    active = activeTab == StudioSubTab.BOOTH,
+                    accent = StRed,
+                    onClick = { onSelectTab(StudioSubTab.BOOTH) }
                 )
             }
 
@@ -321,20 +333,51 @@ private fun StudioMixerScreen(
     studioConn: StudioConnectionManager
 ) {
     val stripW = if (compact) 86.dp else 102.dp
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Horizontally scrollable channel strips
-        LazyRow(
+    var bankFilter by remember { mutableStateOf(MixerBankFilter.ALL) }
+    val filteredTracks = remember(session.tracks, bankFilter) {
+        when (bankFilter) {
+            MixerBankFilter.ALL -> session.tracks
+            MixerBankFilter.BANK1 -> session.tracks.filter { it.index in 0..7 }
+            MixerBankFilter.BANK2 -> session.tracks.filter { it.index >= 8 }
+            MixerBankFilter.MIDI -> session.tracks.filter { it.isMidi }
+            MixerBankFilter.AUDIO -> session.tracks.filter { !it.isMidi }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Bank Jump & Track Filter Strip (effortless navigation on 16+ track church recordings!)
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(StCardDark)
+                .border(1.dp, StWalnutEdge.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(session.tracks, key = { it.index }) { track ->
+            Text("BANK", color = StAmber, fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)
+            StudioPillBtn("ALL (${session.tracks.size})", bankFilter == MixerBankFilter.ALL, StAmber) { bankFilter = MixerBankFilter.ALL }
+            StudioPillBtn("1-8", bankFilter == MixerBankFilter.BANK1, StCyan) { bankFilter = MixerBankFilter.BANK1 }
+            if (session.tracks.size > 8) {
+                StudioPillBtn("9-16+", bankFilter == MixerBankFilter.BANK2, StCyan) { bankFilter = MixerBankFilter.BANK2 }
+            }
+            StudioPillBtn("MIDI", bankFilter == MixerBankFilter.MIDI, StPurple) { bankFilter = MixerBankFilter.MIDI }
+            StudioPillBtn("AUDIO", bankFilter == MixerBankFilter.AUDIO, StEmerald) { bankFilter = MixerBankFilter.AUDIO }
+        }
+
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Horizontally scrollable channel strips
+            LazyRow(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                items(filteredTracks, key = { it.index }) { track ->
                 MixerChannelStripCard(
                     track = track,
                     selected = track.index == session.selectedTrackIdx,
@@ -377,6 +420,156 @@ private fun StudioMixerScreen(
             },
             onMute = { studioConn.sendCommand("mmute") }
         )
+        }
+    }
+}
+
+// =========================================================================
+// 3. VOCAL / ACOUSTIC BOOTH BIG-BUTTON TRACKING MODE (READABLE ACROSS THE ROOM!)
+// =========================================================================
+@Composable
+private fun StudioBoothScreen(
+    session: StudioSessionState,
+    compact: Boolean,
+    studioConn: StudioConnectionManager
+) {
+    val haptic = LocalHapticFeedback.current
+    val selTrack = session.tracks.getOrNull(session.selectedTrackIdx) ?: session.tracks.firstOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(if (compact) 10.dp else 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Giant Vocal-Booth OLED Display
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0A100D))
+                .border(2.dp, if (session.recording) StRed else StWalnutHi, RoundedCornerShape(14.dp))
+                .padding(vertical = if (compact) 14.dp else 22.dp, horizontal = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = if (session.recording) "● RECORDING LIVE" else "${session.songTitle}  ·  ${session.songKey}",
+                color = if (session.recording) StRed else StAmber,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = if (compact) 13.sp else 16.sp,
+                letterSpacing = 1.2.sp
+            )
+            Text(
+                text = "BAR ${session.bar}.${session.beat}",
+                color = StLcd,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Black,
+                fontSize = if (compact) 42.sp else 64.sp
+            )
+            Text(
+                text = "${session.bpm.roundToInt()} BPM   |   TRACK: ${selTrack?.name ?: "None"}",
+                color = StCream,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (compact) 13.sp else 17.sp
+            )
+        }
+
+        // Giant Primary Booth Transport Pads (PLAY / RECORD / CAPTURE MIDI)
+        Row(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BoothBigPad(
+                title = if (session.playing) "■ STOP" else "▶ PLAY",
+                subtitle = "Space",
+                bg = if (session.playing) Color(0xFF8C6523) else StGreen,
+                border = Color.White.copy(alpha = 0.35f),
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                studioConn.sendCommand("play")
+            }
+            BoothBigPad(
+                title = if (session.recording) "● REC ON" else "● RECORD",
+                subtitle = if (selTrack?.recArm == true) "Armed: ${selTrack.name}" else "Tap to Record",
+                bg = if (session.recording) StRed else Color(0xFF5A1D1B),
+                border = if (session.recording) Color.White else StRed,
+                modifier = Modifier.weight(1.25f).fillMaxHeight()
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                studioConn.sendCommand("rec")
+            }
+            BoothBigPad(
+                title = "✦ CAPTURE",
+                subtitle = "Save Played MIDI",
+                bg = Color(0xFF1A4354),
+                border = StCyan,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                studioConn.sendCommand("captureMidi")
+            }
+        }
+
+        // Secondary Booth Utility Row (Rewind / Count-In / Click / Loop / Arm / Undo)
+        Row(
+            modifier = Modifier.fillMaxWidth().height(if (compact) 62.dp else 76.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BoothSmallPad("⏮ BAR 1", false, StAmber, Modifier.weight(1f)) { studioConn.sendCommand("rewind") }
+            BoothSmallPad("1234", session.countInOn, StCyan, Modifier.weight(1f)) { studioConn.sendCommand("countin") }
+            BoothSmallPad("CLICK", session.clickOn, StEmerald, Modifier.weight(1f)) { studioConn.sendCommand("click") }
+            BoothSmallPad("LOOP", session.looping, StAmber, Modifier.weight(1f)) { studioConn.sendCommand("loop") }
+            if (selTrack != null) {
+                BoothSmallPad("ARM", selTrack.recArm, StRed, Modifier.weight(1f)) {
+                    studioConn.sendCommand("tarm", selTrack.index.toString())
+                }
+            }
+            BoothSmallPad("↶ UNDO", false, StPurple, Modifier.weight(1f)) { studioConn.sendCommand("undo") }
+        }
+    }
+}
+
+@Composable
+private fun BoothBigPad(
+    title: String,
+    subtitle: String,
+    bg: Color,
+    border: Color,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(2.dp, border, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 24.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(4.dp))
+        Text(subtitle, color = Color.White.copy(alpha = 0.8f), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun BoothSmallPad(label: String, active: Boolean, accent: Color, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) accent.copy(alpha = 0.38f) else StCardBg)
+            .border(1.5.dp, if (active) accent else StWalnutEdge, RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (active) Color.White else StCream, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
     }
 }
 

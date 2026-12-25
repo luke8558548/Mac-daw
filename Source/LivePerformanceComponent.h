@@ -776,6 +776,15 @@ public:
         clickVolLabel.setText ("-1.5dB", juce::dontSendNotification);
         addChildComponent (clickVolLabel);
 
+        stageLockBtn.setClickingTogglesState (true);
+        stageLockBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        stageLockBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kRecordRed.darker (0.18f));
+        stageLockBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kMutedCream);
+        stageLockBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        stageLockBtn.setTooltip ("Live Stage Lock (Cmd+L): Blocks accidental song/patch/plugin deletion during service while keeping all performance controls live!");
+        stageLockBtn.onClick = [this] { setStageLocked (stageLockBtn.getToggleState()); };
+        addAndMakeVisible (stageLockBtn);
+
         stageMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         stageMoreBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
         stageMoreBtn.setTooltip ("Controllers, Hardware Rig View, MIDI Map (Cmd+M), Click Toggle, Transpose, Output Routing, Audio Setup & MIDI Panic");
@@ -1373,9 +1382,11 @@ public:
         nextSongBtn.setBounds (hdr.removeFromLeft (28));
         hdr.removeFromLeft (12);
 
-        stageMoreBtn.setBounds (hdr.removeFromRight (76));
-        hdr.removeFromRight (6);
-        performModeBtn.setBounds (hdr.removeFromRight (76));
+        stageMoreBtn.setBounds (hdr.removeFromRight (64));
+        hdr.removeFromRight (5);
+        stageLockBtn.setBounds (hdr.removeFromRight (56));
+        hdr.removeFromRight (5);
+        performModeBtn.setBounds (hdr.removeFromRight (70));
         hdr.removeFromRight (6);
         stageAiBtn.setBounds (hdr.removeFromRight (46));
         hdr.removeFromRight (6);
@@ -2093,6 +2104,11 @@ public:
         {
             if (stageAiPanel != nullptr && stageAiPanel->isVisible())    { toggleStageAiCopilot (false); return true; }
             if (stageVaultPanel != nullptr && stageVaultPanel->isVisible()) { stageVaultPanel->setVisible (false); return true; }
+        }
+        if (key.getModifiers().isCommandDown() && (key.getTextCharacter() == 'l' || key.getTextCharacter() == 'L'))
+        {
+            setStageLocked (! stageLocked);
+            return true;
         }
         if (key.getModifiers().isCommandDown() && (key.getTextCharacter() == 'm' || key.getTextCharacter() == 'M'))
         {
@@ -4244,7 +4260,7 @@ private:
         m.addItem (1, "Rename Patch...");
         m.addItem (2, "Duplicate Patch");
         m.addItem (3, "Store Current Sound Into This Patch");
-        if (song.patches.size() > 1)
+        if (song.patches.size() > 1 && ! stageLocked)
         {
             m.addSeparator();
             m.addItem (4, "Delete Patch");
@@ -4467,10 +4483,19 @@ private:
         else
         {
             const juce::String trTag = (globalTransposeSt != 0)
-                                           ? ("More (" + juce::String (globalTransposeSt > 0 ? "+" : "") + juce::String (globalTransposeSt) + ")")
-                                           : "More v";
+                                           ? ("Menu (" + juce::String (globalTransposeSt > 0 ? "+" : "") + juce::String (globalTransposeSt) + ")")
+                                           : "Menu";
             stageMoreBtn.setButtonText (trTag);
-            stageMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            stageLockBtn.setClickingTogglesState (true);
+        stageLockBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        stageLockBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kRecordRed.darker (0.18f));
+        stageLockBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kMutedCream);
+        stageLockBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        stageLockBtn.setTooltip ("Live Stage Lock (Cmd+L): Blocks accidental song/patch/plugin deletion during service while keeping all performance controls live!");
+        stageLockBtn.onClick = [this] { setStageLocked (stageLockBtn.getToggleState()); };
+        addAndMakeVisible (stageLockBtn);
+
+        stageMoreBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
             stageMoreBtn.setColour (juce::TextButton::textColourOffId, globalTransposeSt != 0 ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText);
         }
     }
@@ -4498,6 +4523,7 @@ private:
         m.addSectionHeader ("SETLIST, MD CUES & EXPORT");
         m.addItem (250, "Edit Song MD Notes / Chord Cues...");
         m.addItem (251, "Export Sunday Setlist Cue Sheet (HTML / Print)...");
+        m.addItem (253, "Export Portable Sunday Backup Bundle (Setlist + Cues + MIDI)...");
         m.addItem (252, "Open Reusable Songs & Patches Vault...");
 
         m.addSeparator();
@@ -4542,6 +4568,10 @@ private:
             else if (r == 251)
             {
                 safeThis->exportCurrentSetlistCueSheet();
+            }
+            else if (r == 253)
+            {
+                safeThis->exportPortableSundayBundle();
             }
             else if (r == 252)
             {
@@ -4973,6 +5003,12 @@ private:
 
     void openKeysLayerPluginMenu (int idx)
     {
+        if (stageLocked)
+        {
+            liveStatusMsg = "Stage Locked (Cmd+L to unlock before changing plugins)";
+            repaint();
+            return;
+        }
         auto* tr = keysLayerTracks[static_cast<size_t> (idx)];
         if (tr == nullptr || edit == nullptr) return;
         auto* existing = TabLogicPluginSlots::getTrackInstrument (*tr);
@@ -5425,11 +5461,21 @@ private:
                 g.setColour (isCurSong ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutEdge);
                 g.drawRoundedRectangle (songRow.toFloat(), 5.0f, isCurSong ? 1.3f : 0.8f);
 
+                // Crisp vector disclosure triangle (replaces literal '>' / 'v')
+                g.setColour (isCurSong ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.7f));
+                const float triX = static_cast<float> (songRow.getX() + 9);
+                const float triY = static_cast<float> (songRow.getY() + 8);
+                juce::Path tri;
+                if (showPatches)
+                    tri.addTriangle (triX - 3.2f, triY - 2.0f, triX + 3.2f, triY - 2.0f, triX, triY + 2.6f);
+                else
+                    tri.addTriangle (triX - 2.0f, triY - 3.2f, triX + 2.6f, triY, triX - 2.0f, triY + 3.2f);
+                g.fillPath (tri);
+
                 g.setColour (isCurSong ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
                 g.setFont (TabLogicTheme::uiFont (9.8f, true));
-                const juce::String caret = showPatches ? "v " : "> ";
-                g.drawText (caret + juce::String (si + 1) + ". " + s.title,
-                            songRow.reduced (6, 1).withHeight (14), juce::Justification::centredLeft, true);
+                g.drawText (juce::String (si + 1) + ". " + s.title,
+                            songRow.reduced (6, 1).withTrimmedLeft (10).withHeight (14), juce::Justification::centredLeft, true);
                 g.setColour (TabLogicTheme::kMutedCream);
                 g.setFont (TabLogicTheme::lcdFont (7.8f));
                 const juce::String subTxt = juce::String (s.bpm, 0) + " BPM | " + s.key
@@ -5761,6 +5807,13 @@ private:
             }
         }
 
+        // 0b. USB MIDI Auto-Reconnect Watchdog (~every 1.2s: hot-rebinds bumped JUNO-DS88 / Nektar / XL3!)
+        if (++midiWatchdogTicks >= 24)
+        {
+            midiWatchdogTicks = 0;
+            pollUsbMidiReconnect();
+        }
+
         // 1. Drain Ableton-style StageMidiMapper hardware MIDI Learn & CC mappings!
         StageMidiMapper::instance().drainEvents (
             [this] (const StageMidiMapping& m, float norm)
@@ -5953,7 +6006,96 @@ private:
     TabLogicRightClickButton clickBtn { "Click" };
     ProsodyVolumeSlider clickVolSlider;
     juce::Label clickVolLabel;
-    juce::TextButton stageMoreBtn    { "More v" };
+    void setStageLocked (bool locked)
+    {
+        stageLocked = locked;
+        stageLockBtn.setToggleState (locked, juce::dontSendNotification);
+        stageLockBtn.setButtonText (locked ? "LOCKED" : "Lock");
+        liveStatusMsg = locked ? "LIVE STAGE LOCK ON (destructive edits blocked; Cmd+L to unlock)"
+                               : "Stage unlocked for editing";
+        repaint();
+    }
+
+    bool isStageLocked() const noexcept { return stageLocked; }
+
+    void pollUsbMidiReconnect()
+    {
+        auto& dm = engine.getDeviceManager().deviceManager;
+        const auto avail = juce::MidiInput::getAvailableDevices();
+        juce::StringArray curIds;
+        for (const auto& d : avail)
+        {
+            curIds.add (d.identifier);
+            if (! knownMidiInputIds.isEmpty() && ! knownMidiInputIds.contains (d.identifier))
+            {
+                dm.setMidiInputDeviceEnabled (d.identifier, true);
+                liveStatusMsg = "Auto-Reconnected MIDI: " + d.name;
+                pushHardwareMidiFeedback();
+                repaint();
+            }
+            else if (! dm.isMidiInputDeviceEnabled (d.identifier))
+            {
+                dm.setMidiInputDeviceEnabled (d.identifier, true);
+            }
+        }
+        knownMidiInputIds = curIds;
+    }
+
+    void exportPortableSundayBundle()
+    {
+        auto defaultDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                              .getChildFile ("Sunday_Stage_Bundle_" + juce::Time::getCurrentTime().formatted ("%Y%m%d"));
+        bundleFileChooser = std::make_unique<juce::FileChooser> ("Export Portable Sunday Stage Bundle", defaultDir);
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        bundleFileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectDirectories,
+            [safeThis] (const juce::FileChooser& fc)
+            {
+                if (safeThis == nullptr) return;
+                auto dest = fc.getResult();
+                if (dest == juce::File()) return;
+                storeCurrentSceneIfValid (safeThis);
+                auto xml = std::make_unique<juce::XmlElement> ("ProsodyStageSetlist");
+                std::vector<StageLibraryVault::SavedSongRecord> recs;
+                for (const auto& s : safeThis->setlist)
+                {
+                    auto* sg = xml->createNewChildElement ("Song");
+                    sg->setAttribute ("title", s.title);
+                    sg->setAttribute ("bpm", s.bpm);
+                    sg->setAttribute ("key", s.key);
+                    sg->setAttribute ("activePatch", s.activePatchIdx);
+                    sg->setAttribute ("mdNotes", s.mdNotes);
+                    StageLibraryVault::SavedSongRecord r;
+                    r.title = s.title; r.bpm = s.bpm; r.key = s.key; r.mdNotes = s.mdNotes;
+                    for (const auto& p : s.patches)
+                    {
+                        StageLibraryVault::SavedPatchRecord pr;
+                        pr.name = p.name; pr.sceneA = p.sceneA; pr.sceneB = p.sceneB;
+                        pr.sceneMode = p.sceneMode; pr.droneKey = p.droneKey;
+                        r.patches.push_back (pr);
+                    }
+                    recs.push_back (std::move (r));
+                }
+                StageLibraryVault::saveRollingSetlistBackup (*xml, "SundaySetlist");
+                juce::String sum;
+                StageLibraryVault::exportSundaySetlistBundle (*xml, recs, dest, "Sunday Live Setlist", &sum);
+                safeThis->liveStatusMsg = sum;
+                safeThis->repaint();
+                dest.revealToUser();
+            });
+    }
+
+    static void storeCurrentSceneIfValid (juce::Component::SafePointer<LivePerformanceComponent> safe)
+    {
+        if (safe != nullptr) safe->storeCurrentScene();
+    }
+
+    juce::TextButton stageLockBtn    { "Lock" };
+    juce::TextButton stageMoreBtn    { "Menu" };
+    bool stageLocked = false;
+    int midiWatchdogTicks = 0;
+    juce::StringArray knownMidiInputIds;
+    juce::String liveStatusMsg;
+    std::unique_ptr<juce::FileChooser> bundleFileChooser;
     juce::TextButton clickIemBtn     { "FOH 1-2" };
     juce::TextButton loadTracksBtn   { "+ Load Tracks" };
     juce::TextButton autoSectionsBtn { "Auto-Sections" };

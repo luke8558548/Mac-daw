@@ -476,10 +476,14 @@ public:
         }
         else
         {
-            auto arrowArea = txtArea.removeFromRight (11);
+            auto arrowArea = txtArea.removeFromRight (11).toFloat();
             g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.6f));
-            g.setFont (TabLogicTheme::uiFont (7.8f, true));
-            g.drawText ("v", arrowArea, juce::Justification::centred);
+            juce::Path chev;
+            const float cx = arrowArea.getCentreX(), cy = arrowArea.getCentreY();
+            chev.startNewSubPath (cx - 2.6f, cy - 1.2f);
+            chev.lineTo (cx, cy + 1.6f);
+            chev.lineTo (cx + 2.6f, cy - 1.2f);
+            g.strokePath (chev, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
             g.setColour (TabLogicTheme::kMutedCream);
             g.setFont (TabLogicTheme::uiFont (8.8f, false));
@@ -926,9 +930,14 @@ public:
         g.setFont (TabLogicTheme::uiFont (8.8f, toBus));
         g.drawText (label, b.toNearestInt().reduced (5, 0), juce::Justification::centredLeft, true);
 
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.55f));
-        g.setFont (TabLogicTheme::uiFont (7.5f, true));
-        g.drawText ("v", b.toNearestInt().removeFromRight (11), juce::Justification::centred);
+        auto arrowR = b.removeFromRight (12.0f);
+        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.6f));
+        juce::Path chev;
+        const float cx = arrowR.getCentreX(), cy = arrowR.getCentreY();
+        chev.startNewSubPath (cx - 2.6f, cy - 1.2f);
+        chev.lineTo (cx, cy + 1.6f);
+        chev.lineTo (cx + 2.6f, cy - 1.2f);
+        g.strokePath (chev, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
     void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }

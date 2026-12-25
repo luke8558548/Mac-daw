@@ -10,6 +10,41 @@ public:
 
     void initialise (const juce::String&) override
     {
+        auto args = getCommandLineParameterArray();
+        if (args.size() >= 2 && args[0] == "--render-audit")
+        {
+            juce::File outDir (args[1]);
+            outDir.createDirectory();
+            auto saveComp = [&] (juce::Component& c, const juce::String& name)
+            {
+                auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.5f);
+                juce::PNGImageFormat png;
+                auto f = outDir.getChildFile (name);
+                f.deleteFile();
+                if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                    png.writeImageToStream (img, *os);
+            };
+            auto stage = std::make_unique<LivePerformanceComponent>();
+            stage->setSize (1440, 880);
+            stage->resized();
+            saveComp (*stage, "07_stage_main.png");
+            stage.reset();
+
+            LiveHardwareControllerMapView rigNektar (LiveHardwareControllerMapView::ControllerTab::NektarKeys);
+            rigNektar.setSize (1040, 620);
+            rigNektar.resized();
+            rigNektar.notifyLiveCc (21, 0.72f);
+            saveComp (rigNektar, "08_stage_rig_nektar.png");
+
+            LiveHardwareControllerMapView rigXl3 (LiveHardwareControllerMapView::ControllerTab::LaunchControlXL3);
+            rigXl3.setSize (1040, 620);
+            rigXl3.resized();
+            rigXl3.notifyLiveCc (13, 0.65f);
+            saveComp (rigXl3, "09_stage_rig_xl3.png");
+
+            std::_Exit (0);
+        }
+
         mainWindow = std::make_unique<MainWindow> (getApplicationName());
     }
 

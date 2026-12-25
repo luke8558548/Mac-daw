@@ -90,10 +90,23 @@ public:
                 if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
                     png.writeImageToStream (img, *os);
             };
-            savePng ("audit_studio_pianoroll.png");
+            savePng ("01_studio_pianoroll.png");
+            mc->setBottomPane (MainComponent::BottomPane::Mixer);
+            mc->resized();
+            savePng ("02_studio_mixer.png");
+            mc->selectTrack (2); // Audio track so Audio Editor shows real audio waveform!
+            mc->setBottomPane (MainComponent::BottomPane::AudioEditor);
+            mc->resized();
+            savePng ("03_studio_audio_editor.png");
+            mc->setBottomPane (MainComponent::BottomPane::Mastering);
+            mc->resized();
+            savePng ("04_studio_mastering.png");
+            mc->setBottomPane (MainComponent::BottomPane::AiStudio);
+            mc->resized();
+            savePng ("05_studio_aistudio.png");
             mc->setBottomPane (MainComponent::BottomPane::None);
             mc->resized();
-            savePng ("audit_studio_tracks.png");
+            savePng ("06_studio_tracks.png");
             mc.reset();
             std::_Exit (0);
         }

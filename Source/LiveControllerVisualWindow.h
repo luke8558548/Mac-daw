@@ -168,7 +168,7 @@ public:
     {
         g.fillAll (TabLogicTheme::kForestBg.darker (0.25f));
 
-        auto chassis = getLocalBounds().withTrimmedTop (48).reduced (14, 10).toFloat();
+        auto chassis = getLocalBounds().withTrimmedTop (48).withTrimmedBottom (24).reduced (14, 4).toFloat();
         if (activeTab == ControllerTab::LaunchControlXL3)
             paintLaunchControlXL3Chassis (g, chassis);
         else if (activeTab == ControllerTab::RolandJunoDS88)
@@ -307,6 +307,8 @@ private:
 
     juce::String resolveDisplayLabel (const ControlSpec& c) const
     {
+        if (c.defaultTarget == "sustain")
+            return c.defaultName;
         StageMidiMapping m;
         if (findMappingForCc (c.cc, m))
             return m.label;
@@ -424,7 +426,7 @@ private:
     void rebuildLayout()
     {
         controls.clear();
-        auto chassis = getLocalBounds().withTrimmedTop (48).reduced (14, 10).toFloat();
+        auto chassis = getLocalBounds().withTrimmedTop (48).withTrimmedBottom (24).reduced (14, 4).toFloat();
         if (chassis.getWidth() < 200.0f || chassis.getHeight() < 200.0f) return;
 
         if (activeTab == ControllerTab::LaunchControlXL3)
@@ -685,10 +687,10 @@ private:
             inner.removeFromTop (10.0f);
             auto botRow = inner;
 
-            // Left: 8 Nektar Mixer Faders (Faders 1..4 Layers, Faders 5..8 FX/Drone/Master!)
+            // Left: 8 Nektar Mixer Faders (CC 85..92 - zero conflict with XL3 Encoders, Faders or Buttons!)
             auto faderArea = botRow.removeFromLeft (botRow.getWidth() * 0.72f);
             const float fw = faderArea.getWidth() / 8.0f;
-            static const int kNfCc[8] = { 73, 74, 75, 76, 77, 78, 79, 80 };
+            static const int kNfCc[8] = { 85, 86, 87, 88, 89, 90, 91, 92 };
             static const char* kNf[8] = { "L1 PIANO", "L2 PAD", "L3 LEAD", "L4 BASS", "MOD", "DELAY", "REVERB", "DRONE" };
             static const char* kNfT[8] = { "lvol:0", "lvol:1", "lvol:2", "lvol:3", "macro:4", "macro:5", "macro:6", "droneVol" };
             static const juce::uint32 kNc[8] = { 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c, 0xff5cd4f2, 0xff36c9b8, 0xffb56ef5, 0xffcfac77 };
@@ -711,7 +713,7 @@ private:
             controls.push_back ({ ControlSpec::Shape::Fader, pedRow.removeFromLeft (pedRow.getWidth() * 0.52f).reduced (6.0f, 4.0f),
                                   11, false, "EXPR PEDAL", "macro:1", "PAD SWELL", juce::Colour (0xff9b66e0) });
             controls.push_back ({ ControlSpec::Shape::Button, pedRow.reduced (6.0f, 24.0f),
-                                  64, false, "SUSTAIN", "sustain", "HOLD\nSPILLOVER", juce::Colour (0xff46c77c) });
+                                  64, false, "SUSTAIN", "sustain", "SUSTAIN", juce::Colour (0xff46c77c) });
         }
     }
 

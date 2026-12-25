@@ -199,21 +199,89 @@ public:
                 }
             }
         };
-        styleInspBtn (stripBtn,   "Trim leading & trailing silence (-42 dBFS) non-destructively");
+        styleInspBtn (stripBtn,   "Smart Strip Silence: Auto-trim dead-air bleed into clean faded regions (Vocal, Drums, Guitar)");
         stripBtn.onClick = [this]
         {
-            if (auto* wc = getActiveWaveClip())
+            if (getActiveWaveClip() != nullptr)
             {
-                juce::String msg;
-                if (stripSilenceWaveClip (*wc, -42.0f, &msg))
+                juce::PopupMenu sm;
+                sm.addSectionHeader ("SMART STRIP SILENCE");
+                sm.addItem (1, "Vocal Bleed (-40 dB, Split Dead Air)");
+                sm.addItem (2, "Drums / Toms (-32 dB, Tight Gate)");
+                sm.addItem (3, "Guitar / Acoustic (-45 dB, Gentle)");
+                sm.addSeparator();
+                sm.addItem (4, "Trim Leading & Trailing Edges Only (-42 dB)");
+                juce::Component::SafePointer<AudioEditorView> safeThis (this);
+                sm.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&stripBtn), [safeThis] (int id)
                 {
-                    rebuildWaveformCache();
-                    updateRegionReadout();
-                    if (onStatusMessage) onStatusMessage (msg);
-                    if (onTimelineChanged) onTimelineChanged();
-                    repaint();
+                    if (safeThis == nullptr || id == 0) return;
+                    auto* clip = safeThis->getActiveWaveClip();
+                    if (clip == nullptr) return;
+                    juce::String msg;
+                    bool ok = false;
+                    if (id == 4)
+                    {
+                        ok = stripSilenceWaveClip (*clip, -42.0f, &msg);
+                    }
+                    else if (auto* tr = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
+                    {
+                        const float thr = (id == 2) ? -32.0f : (id == 3 ? -45.0f : -40.0f);
+                        const double minSil = (id == 2) ? 0.18 : 0.35;
+                        ok = ProsodyStripSilence::stripSilenceIntoRegions (*tr, *clip, thr, minSil, 0.04, 0.16, &msg) > 0;
+                    }
+                    if (ok || msg.isNotEmpty())
+                    {
+                        safeThis->rebuildWaveformCache();
+                        safeThis->updateRegionReadout();
+                        if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+                        if (safeThis->onTimelineChanged) safeThis->onTimelineChanged();
+                        safeThis->repaint();
+                    }
+                });
+            }
+        };
+        styleInspBtn (alignRefBtn, "1-Click Audio Timing Align: Lock this clip's transients to a Reference Track (great for doubled guitars/vocals)", juce::Colour (0xff275d73));
+        alignRefBtn.onClick = [this]
+        {
+            auto* wc = getActiveWaveClip();
+            if (wc == nullptr) return;
+            auto* curTr = dynamic_cast<te::AudioTrack*> (wc->getTrack());
+            juce::PopupMenu am;
+            am.addSectionHeader ("ALIGN TIMING TO REFERENCE TRACK");
+            auto tracks = TrackSendsState::getMusicalTracks (edit);
+            int added = 0;
+            for (int i = 0; i < tracks.size(); ++i)
+            {
+                auto* t = tracks[i];
+                if (t == nullptr || t == curTr) continue;
+                bool hasWave = false;
+                for (auto* c : t->getClips())
+                    if (dynamic_cast<te::WaveAudioClip*> (c) != nullptr) { hasWave = true; break; }
+                if (hasWave)
+                {
+                    am.addItem (10 + i, "Lock to: " + t->getName());
+                    ++added;
                 }
             }
+            if (added == 0)
+                am.addItem (1, "(No other audio tracks available)", false);
+            juce::Component::SafePointer<AudioEditorView> safeThis (this);
+            am.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&alignRefBtn), [safeThis] (int id)
+            {
+                if (safeThis == nullptr || id < 10) return;
+                auto* clip = safeThis->getActiveWaveClip();
+                auto trs = TrackSendsState::getMusicalTracks (safeThis->edit);
+                const int idx = id - 10;
+                if (clip == nullptr || idx < 0 || idx >= trs.size() || trs[idx] == nullptr) return;
+                juce::String msg;
+                if (ProsodyAudioAlign::alignClipToReferenceTrack (*clip, *trs[idx], 0.12, nullptr, &msg))
+                {
+                    safeThis->updateRegionReadout();
+                    if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+                    if (safeThis->onTimelineChanged) safeThis->onTimelineChanged();
+                    safeThis->repaint();
+                }
+            });
         };
         styleInspBtn (revBtn,     "Reverse Audio Region");
         revBtn.onClick = [this]
@@ -700,6 +768,8 @@ public:
                 auto r2 = in.removeFromTop (24);
                 revBtn.setBounds   (r2.removeFromLeft (bw)); r2.removeFromLeft (4);
                 splitBtn.setBounds (r2);
+                in.removeFromTop (5);
+                alignRefBtn.setBounds (in.removeFromTop (24));
             }
             else if (editorMode == EditorMode::FlexTime)
             {
@@ -1280,7 +1350,7 @@ private:
                                                                  &nudgeLeftBtn, &nudgeRightBtn, &quickFadeBtn })
             c->setVisible (insp);
 
-        for (auto* c : std::initializer_list<juce::Component*> { &normBtn, &stripBtn, &revBtn, &splitBtn })
+        for (auto* c : std::initializer_list<juce::Component*> { &normBtn, &stripBtn, &revBtn, &splitBtn, &alignRefBtn })
             c->setVisible (insp && isWave);
 
         for (auto* c : std::initializer_list<juce::Component*> { &flexAlgoBox, &flexGridBox, &flexStrengthLabel,
@@ -1985,8 +2055,9 @@ private:
 
     juce::TextButton normBtn  { "Normalize" };
     juce::TextButton stripBtn { "Strip Sil" };
-    juce::TextButton revBtn   { "Reverse" };
-    juce::TextButton splitBtn { "Split" };
+    juce::TextButton revBtn      { "Reverse" };
+    juce::TextButton splitBtn    { "Split" };
+    juce::TextButton alignRefBtn { "Align to Ref Track..." };
 
     juce::ComboBox   flexAlgoBox, flexGridBox;
     juce::Label      flexStrengthLabel, flexStrengthValLabel;
