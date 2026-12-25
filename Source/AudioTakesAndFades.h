@@ -666,6 +666,72 @@ namespace TabLogicAudioRecording
         cm.triggerCompRender();
         setTakeFolderExpanded (clip, true);
     }
+
+    /** Duplicates the currently active Comp (preserving every slice) into a new Comp slot (Logic Pro "Duplicate Comp"). */
+    inline void duplicateCurrentComp (te::WaveAudioClip& clip)
+    {
+        auto& cm = clip.getCompManager();
+        if (! cm.isCurrentTakeComp())
+        {
+            createNewCompFromActive (clip);
+            return;
+        }
+        const auto oldTree = cm.getActiveTakeTree().createCopy();
+        cm.addNewComp();
+        auto newTree = cm.getActiveTakeTree();
+        if (newTree.isValid() && oldTree.isValid())
+        {
+            newTree.removeAllChildren (nullptr);
+            for (int i = 0; i < oldTree.getNumChildren(); ++i)
+                newTree.appendChild (oldTree.getChild (i).createCopy(), nullptr);
+        }
+        cm.triggerCompRender();
+        setTakeFolderExpanded (clip, true);
+    }
+
+    /**
+     * Logic Pro single-click inside an expanded Take Lane when already in a Comp:
+     * Switches ONLY the comp section at relSec to takeIdx (without wiping out your other comped phrases!).
+     */
+    inline bool switchCompSectionAtTime (te::WaveAudioClip& clip, int takeIdx, double relSec)
+    {
+        const int totalBase = clip.getNumTakes (false);
+        auto& cm = clip.getCompManager();
+        if (! cm.isCurrentTakeComp() || takeIdx < 0 || takeIdx >= totalBase)
+            return false;
+
+        auto compTree = cm.getActiveTakeTree();
+        if (! compTree.isValid()) return false;
+
+        bool changed = false;
+        for (int si = 0; si < compTree.getNumChildren(); ++si)
+        {
+            auto sec = compTree.getChild (si);
+            const auto rng = cm.getSectionTimes (sec);
+            if (relSec >= rng.getStart() - 0.001 && relSec <= rng.getEnd() + 0.001)
+            {
+                sec.setProperty (te::IDs::takeIndex, takeIdx, nullptr);
+                changed = true;
+                break;
+            }
+        }
+        if (changed)
+        {
+            for (int si = compTree.getNumChildren() - 2; si >= 0; --si)
+            {
+                auto cur  = compTree.getChild (si);
+                auto next = compTree.getChild (si + 1);
+                if (static_cast<int> (cur.getProperty (te::IDs::takeIndex, -1))
+                    == static_cast<int> (next.getProperty (te::IDs::takeIndex, -2)))
+                {
+                    cur.setProperty (te::IDs::endTime, next.getProperty (te::IDs::endTime), nullptr);
+                    compTree.removeChild (si + 1, nullptr);
+                }
+            }
+            cm.triggerCompRender();
+        }
+        return changed;
+    }
 }
 
 /**

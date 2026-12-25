@@ -114,11 +114,14 @@ private:
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
 
-    static constexpr float kTakeLaneH = 52.0f;
+    static constexpr float kTakeLaneH = 58.0f;
     float getTrackRowHeight (const te::AudioTrack& track) const;
     float getTrackRowY (int trackIdx, const juce::Array<te::AudioTrack*>& tracks) const;
     int   trackIndexAtY (float y, const juce::Array<te::AudioTrack*>& tracks) const;
+    float getMaxScrollY() const;
+    void  setScrollY (float y);
     te::WaveAudioClip* getExpandedTakeClip (const te::AudioTrack& track) const;
+    te::WaveAudioClip* findTakeFolderClipOnTrack (const te::AudioTrack& track) const;
     int   findWarpMarkerAt (te::WaveAudioClip& wc, juce::Point<float> pos, float gridX, float gridW) const;
     void  showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx);
 
@@ -177,6 +180,7 @@ private:
     int selectedTrackIdx = 0;
     double visibleBars = 12.0;
     double scrollSec = 0.0;
+    float scrollY = 0.0f;
     float trackHeight = 68.0f;
     bool showAutomation = false;
     bool showFlexView = false;
