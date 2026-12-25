@@ -1158,9 +1158,13 @@ bool TimelineView::deleteSelectedClip()
     if (selectedClip == nullptr)
         return false;
     auto* victim = selectedClip;
+    const auto clipName = victim->getName();
     selectedClip = nullptr;
     if (draggedClip == victim) draggedClip = nullptr;
     victim->removeFromParent();
+    if (onClipSelected) onClipSelected (nullptr);
+    if (onMixChanged) onMixChanged();
+    if (onStatusMessage) onStatusMessage ("Deleted region '" + clipName + "'");
     repaint();
     return true;
 }

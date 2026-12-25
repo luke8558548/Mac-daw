@@ -80,6 +80,8 @@ public:
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    te::MidiClip* getExistingMidiClip() const;
+    bool hasSelectedNotes() const noexcept { return ! selectedNotes.empty() || selectedNote != nullptr; }
 
     std::function<void ()> onMixChanged;
     std::function<void (const juce::String&)> onStatusMessage;

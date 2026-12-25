@@ -587,6 +587,36 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     };
     addAndMakeVisible (addAuxBtn);
 
+    // Always-visible Logic Pro 11-style Mastering Assistant slot on Stereo Out Master Strip!
+    masterAssistBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.28f));
+    masterAssistBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+    masterAssistBtn.setTooltip ("Mastering Assistant: Open Broadcast LUFS/RTA Suite, AI Mastering, or Ozone 12 (Right-click for menu)");
+    auto showMasterMenu = [this]
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("MASTERING ASSISTANT (STEREO OUT)");
+        m.addItem (1, "Open Broadcast Mastering Suite (LUFS / RTA / Phase)");
+        m.addItem (2, "Open AI Mastering Assistant (Chat + Auto-Master)");
+        m.addItem (3, "Load / Open iZotope Ozone on Stereo Out");
+        m.addSeparator();
+        m.addItem (4, "Pre-Master Headroom Trim (-6 dBFS)");
+        m.addItem (5, "Insert UAD Mastering Glue (API 2500 + Ampex ATR-102)");
+        m.addItem (6, "Load / Toggle Reference Track A/B");
+        juce::Component::SafePointer<MasterStrip> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&masterAssistBtn), [safeThis] (int id)
+        {
+            if (safeThis != nullptr && id > 0 && safeThis->onOpenMasteringAssistant)
+                safeThis->onOpenMasteringAssistant (id);
+        });
+    };
+    masterAssistBtn.onRightClick = showMasterMenu;
+    masterAssistBtn.onClick = [this, showMasterMenu]
+    {
+        if (juce::ModifierKeys::getCurrentModifiers().isAltDown()) { showMasterMenu(); return; }
+        if (onOpenMasteringAssistant) onOpenMasteringAssistant (1);
+    };
+    addAndMakeVisible (masterAssistBtn);
+
     // Master Bus (Stereo Out) Audio FX Insert Slots!
     for (int s = 0; s < 2; ++s)
     {
@@ -662,17 +692,23 @@ MixerView::MasterStrip::~MasterStrip()
 void MixerView::MasterStrip::refreshMasterSlots()
 {
     auto fxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+    bool hasOzone = false;
     for (int s = 0; s < 2; ++s)
     {
         auto& slot = masterFxSlots[static_cast<size_t> (s)];
         if (s < fxs.size())
         {
+            if (fxs[s]->getName().containsIgnoreCase ("Ozone"))
+                hasOzone = true;
             slot.setSlotState (fxs[s]->getName(), true, ! fxs[s]->isEnabled());
             slot.bindMixPlugin (fxs[s]);
         }
         else
             slot.setSlotState ("+ Master FX", false, false);
     }
+    masterAssistBtn.setButtonText (hasOzone ? "Master Assist *" : "Master Assist");
+    masterAssistBtn.setColour (juce::TextButton::buttonColourId,
+                               hasOzone ? juce::Colour (0xff276e57) : TabLogicTheme::kAmberTape.darker (0.28f));
     resized();
 }
 
@@ -695,6 +731,8 @@ void MixerView::MasterStrip::resized()
     subLabel.setBounds (a.removeFromTop (12));
     a.removeFromTop (4);
     addAuxBtn.setBounds (a.removeFromTop (21));
+    a.removeFromTop (3);
+    masterAssistBtn.setBounds (a.removeFromTop (21));
     a.removeFromTop (4);
     const int visMaster = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
     for (int s = 0; s < 2; ++s)
@@ -744,6 +782,7 @@ MixerView::MixerView (te::Edit& editToUse)
     masterStrip = std::make_unique<MasterStrip> (edit);
     masterStrip->onAuxAdded = [this] { rebuildStrips(); if (onMixChanged) onMixChanged(); };
     masterStrip->onMasterFxChanged = [this] { if (onMixChanged) onMixChanged(); };
+    masterStrip->onOpenMasteringAssistant = [this] (int id) { if (onOpenMasteringAssistant) onOpenMasteringAssistant (id); };
     addAndMakeVisible (*masterStrip);
 
     setViewFilter (ViewFilter::All);

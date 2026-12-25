@@ -48,7 +48,11 @@ public:
     std::function<void ()>                                             onAddTrack;
     std::function<void ()>                                             onMixChanged;
     std::function<void (te::Clip&)>                                    onReverseClip;
+    std::function<void ()>                                             onDeleteClip;
+    std::function<void (int actionId)>                                 onOpenMasteringAssistant;
     std::function<void (const juce::String&)>                          onStatusMessage;
+
+    bool hasMasterAssistButton() const noexcept { return masterAssistBtn.isVisible(); }
 
 private:
     void timerCallback() override;
@@ -73,6 +77,7 @@ private:
     juce::TextButton regionLoopBtn { "Loop" };
     juce::TextButton regionRevBtn  { "Rev" };
     juce::TextButton regionFadeBtn { "Fade" };
+    juce::TextButton regionDelBtn  { "Del" };
     juce::Slider     regionGainSlider;
     juce::Label      regionGainLabel;
 
@@ -102,6 +107,7 @@ private:
     // Right strip: Stereo Out OR Clicked Aux Bus Strip (Logic Pro Dual Channel Strip Inspector!)
     juce::Label masterStripTitle { {}, "Stereo Out" };
     juce::Label masterLufsLabel  { {}, "-inf LUFS" };
+    TabLogicRightClickButton masterAssistBtn { "Mastering" };
     juce::TextButton rightStripBackBtn { "St Out" };
     std::array<TabLogicPluginSlots::SlotButton, 3> masterFxSlots;
     TabLogicPanWheel auxPanWheel;

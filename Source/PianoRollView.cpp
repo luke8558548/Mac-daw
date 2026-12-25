@@ -516,7 +516,7 @@ std::vector<int> PianoRollView::getVisiblePitchRows() const
 
 void PianoRollView::applyStrumSelection (bool upward, double stepBeats)
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
     std::vector<te::MidiNote*> notes;
     for (auto* n : mc->getSequence().getNotes())
@@ -543,7 +543,7 @@ void PianoRollView::applyStrumSelection (bool upward, double stepBeats)
 
 void PianoRollView::applyVelocityRamp (int startVel, int endVel)
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
     std::vector<te::MidiNote*> notes;
     for (auto* n : mc->getSequence().getNotes())
@@ -638,7 +638,7 @@ void PianoRollView::selectAllNotes()
 {
     selectedNotes.clear();
     selectedNote = nullptr;
-    if (auto* mc = getOrCreateMidiClip())
+    if (auto* mc = getExistingMidiClip())
     {
         for (auto* n : mc->getSequence().getNotes())
         {
@@ -652,7 +652,7 @@ void PianoRollView::selectAllNotes()
 
 void PianoRollView::applyForceLegato()
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
 
     std::vector<te::MidiNote*> targets;
@@ -691,7 +691,7 @@ void PianoRollView::applyForceLegato()
 
 void PianoRollView::applyHumanizeVelocity()
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
 
     auto& rng = juce::Random::getSystemRandom();
@@ -712,7 +712,7 @@ void PianoRollView::applyHumanizeVelocity()
 
 void PianoRollView::applyFixedVelocity (int velocity)
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
     const int v = juce::jlimit (1, 127, velocity);
     for (auto* n : mc->getSequence().getNotes())
@@ -724,7 +724,7 @@ void PianoRollView::applyFixedVelocity (int velocity)
 
 void PianoRollView::applyScaleSpeed (double factor)
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr || factor <= 0.01) return;
 
     std::vector<te::MidiNote*> targets;
@@ -751,7 +751,7 @@ void PianoRollView::applyScaleSpeed (double factor)
 
 void PianoRollView::applyReverseNotes()
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
 
     std::vector<te::MidiNote*> targets;
@@ -781,7 +781,7 @@ void PianoRollView::applyReverseNotes()
 
 void PianoRollView::applyInvertPitch()
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
 
     std::vector<te::MidiNote*> targets;
@@ -849,7 +849,7 @@ double PianoRollView::getQuantizeGridBeats() const
 
 void PianoRollView::applyTimeQuantize()
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
 
     const double gridBeats = getQuantizeGridBeats();
@@ -901,7 +901,7 @@ int PianoRollView::snapNoteToSelectedScale (int midiNote) const
 
 void PianoRollView::applyScaleQuantize()
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
 
     for (auto* n : mc->getSequence().getNotes())
@@ -913,7 +913,7 @@ void PianoRollView::applyScaleQuantize()
 
 void PianoRollView::transposeSelection (int semitones)
 {
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc == nullptr) return;
     auto* um = &edit.getUndoManager();
     um->beginNewTransaction ("Transpose Notes");
@@ -1058,13 +1058,22 @@ te::AudioTrack* PianoRollView::getSelectedTrack() const
     return tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 }
 
-te::MidiClip* PianoRollView::getOrCreateMidiClip() const
+te::MidiClip* PianoRollView::getExistingMidiClip() const
 {
     auto* track = getSelectedTrack();
     if (track == nullptr) return nullptr;
     for (auto* c : track->getClips())
         if (auto* mc = dynamic_cast<te::MidiClip*> (c))
             return mc;
+    return nullptr;
+}
+
+te::MidiClip* PianoRollView::getOrCreateMidiClip() const
+{
+    if (auto* existing = getExistingMidiClip())
+        return existing;
+    auto* track = getSelectedTrack();
+    if (track == nullptr) return nullptr;
 
     te::TimeRange range (te::TimePosition::fromSeconds (0.0),
                          edit.tempoSequence.toTime (te::BeatPosition::fromBeats (16.0)));
@@ -1273,7 +1282,9 @@ void PianoRollView::applyLaneEditAt (juce::Point<float> pos, bool eraseMode)
         return;
     }
 
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = (laneMode == LaneMode::Velocity || eraseMode)
+                   ? getExistingMidiClip()
+                   : getOrCreateMidiClip();
     if (mc == nullptr)
         return;
 
@@ -1541,7 +1552,7 @@ void PianoRollView::paint (juce::Graphics& g)
             }
         }
 
-        if (auto* mc = getOrCreateMidiClip())
+        if (auto* mc = getExistingMidiClip())
         {
             // True Logic Pro Velocity Colour System (Violet -> Blue -> Cyan -> Green -> Amber -> Red)!
             for (auto* n : mc->getSequence().getNotes())
@@ -1616,6 +1627,13 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.setFont (TabLogicTheme::lcdFont (10.0f));
                 g.drawText ("Vel " + juce::String (v), pill.toNearestInt(), juce::Justification::centred);
             }
+        }
+        else
+        {
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.45f));
+            g.setFont (TabLogicTheme::uiFont (11.5f, false));
+            g.drawText ("Empty track  -  Click to draw notes, press R to record, or Shift+R to capture MIDI",
+                        grid.toNearestInt(), juce::Justification::centred);
         }
 
         // Marquee multi-note lasso rectangle
@@ -1711,7 +1729,7 @@ void PianoRollView::paint (juce::Graphics& g)
             }
         }
     }
-    else if (auto* mc = getOrCreateMidiClip())
+    else if (auto* mc = getExistingMidiClip())
     {
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (lane.toNearestInt());
@@ -1955,7 +1973,7 @@ void PianoRollView::mouseMove (const juce::MouseEvent& e)
         }
     }
 
-    auto* mc = getOrCreateMidiClip();
+    auto* mc = getExistingMidiClip();
     if (mc != nullptr && getGridRect().contains (e.position))
     {
         bool onRightEdge = false;
@@ -2035,9 +2053,7 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     if (! getGridRect().contains (e.position))
         return;
 
-    auto* mc = getOrCreateMidiClip();
-    if (mc == nullptr)
-        return;
+    auto* mc = getExistingMidiClip();
 
     // 2.5. Dispatch active Logic Pro Primary (Left-Click) or Secondary (Cmd-Click / Right-Click) Tool!
     EditorTool activeTool = leftTool;
@@ -2046,11 +2062,11 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     else if (e.mods.isPopupMenu())
         activeTool = rightTool;
     bool onRightEdge = false;
-    auto* hit = findNoteAt (*mc, e.position, onRightEdge);
+    auto* hit = (mc != nullptr) ? findNoteAt (*mc, e.position, onRightEdge) : nullptr;
 
     if (activeTool == EditorTool::Eraser)
     {
-        if (hit != nullptr)
+        if (mc != nullptr && hit != nullptr)
         {
             if (selectedNote == hit) selectedNote = nullptr;
             selectedNotes.erase (hit);
@@ -2062,7 +2078,7 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (activeTool == EditorTool::Scissors && hit != nullptr)
+    if (activeTool == EditorTool::Scissors && mc != nullptr && hit != nullptr)
     {
         const double cutBeat = std::round (xToBeat (e.position.x) * 4.0) * 0.25;
         const double st = hit->getStartBeat().inBeats();
@@ -2105,6 +2121,8 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
 
     if (activeTool == EditorTool::Brush)
     {
+        if (mc == nullptr) mc = getOrCreateMidiClip();
+        if (mc == nullptr) return;
         const int clickedNote = yToNoteNumber (e.position.y);
         const double snap = getQuantizeGridBeats();
         const double clickedBeat = std::floor (xToBeat (e.position.x) / snap) * snap;
@@ -2252,7 +2270,7 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
                 case 17: safeThis->applyVelocityRamp (56, 118); break;
                 case 18: safeThis->applyVelocityRamp (118, 56); break;
                 case 8:
-                    if (auto* clip = safeThis->getOrCreateMidiClip())
+                    if (auto* clip = safeThis->getExistingMidiClip())
                     {
                         auto* um = &safeThis->edit.getUndoManager();
                         um->beginNewTransaction ("Delete Notes");
@@ -2286,6 +2304,8 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
     }
 
     // 5. Empty cell -> draw new note & allow immediate length drag (with real Cmd+Z Undo!)
+    if (mc == nullptr) mc = getOrCreateMidiClip();
+    if (mc == nullptr) return;
     selectedNotes.clear();
     const int clickedNote = yToNoteNumber (e.position.y);
     const double snap = (pixelsPerBeat >= 72.0) ? 0.25 : 0.5;
@@ -2360,7 +2380,7 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
 
     if (dragMode == DragMode::EraseDrag)
     {
-        if (auto* mc = getOrCreateMidiClip())
+        if (auto* mc = getExistingMidiClip())
         {
             bool dummyEdge = false;
             if (auto* victim = findNoteAt (*mc, e.position, dummyEdge))
@@ -2408,7 +2428,7 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
             juce::jmax (dragStartPos.y, e.position.y));
         selectedNotes.clear();
         selectedNote = nullptr;
-        if (auto* mc = getOrCreateMidiClip())
+        if (auto* mc = getExistingMidiClip())
         {
             for (auto* n : mc->getSequence().getNotes())
             {
@@ -2579,7 +2599,7 @@ bool PianoRollView::keyPressed (const juce::KeyPress& key)
     if ((key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
         && (! selectedNotes.empty() || selectedNote != nullptr))
     {
-        if (auto* mc = getOrCreateMidiClip())
+        if (auto* mc = getExistingMidiClip())
         {
             std::vector<te::MidiNote*> toDel (selectedNotes.begin(), selectedNotes.end());
             if (toDel.empty() && selectedNote != nullptr)

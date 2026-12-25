@@ -112,6 +112,14 @@ InspectorView::InspectorView (te::Edit& editToUse)
     };
     addChildComponent (regionFadeBtn);
 
+    regionDelBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kRecordRed.darker (0.45f));
+    regionDelBtn.setTooltip ("Delete Selected Audio or MIDI Region (Backspace)");
+    regionDelBtn.onClick = [this]
+    {
+        if (onDeleteClip) onDeleteClip();
+    };
+    addChildComponent (regionDelBtn);
+
     regionGainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     regionGainSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     regionGainSlider.setRange (-24.0, 12.0, 0.5);
@@ -153,6 +161,36 @@ InspectorView::InspectorView (te::Edit& editToUse)
     masterLufsLabel.setColour (juce::Label::textColourId, juce::Colour (0xff66d687));
     masterLufsLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (masterLufsLabel);
+
+    // Always-visible Logic Pro 11-style Mastering Assistant button on Stereo Out strip!
+    masterAssistBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.30f));
+    masterAssistBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+    masterAssistBtn.setTooltip ("Mastering Assistant: Open Broadcast LUFS/RTA Suite, AI Mastering, or Ozone 12 (Right-click for quick actions)");
+    auto showMasterAssistMenu = [this]
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("MASTERING ASSISTANT (STEREO OUT)");
+        m.addItem (1, "Open Broadcast Mastering Suite (LUFS / RTA / Phase)");
+        m.addItem (2, "Open AI Mastering Assistant (Chat + Auto-Master)");
+        m.addItem (3, "Load / Open iZotope Ozone on Stereo Out");
+        m.addSeparator();
+        m.addItem (4, "Pre-Master Headroom Trim (-6 dBFS)");
+        m.addItem (5, "Insert UAD Mastering Glue (API 2500 + Ampex ATR-102)");
+        m.addItem (6, "Load / Toggle Reference Track A/B");
+        juce::Component::SafePointer<InspectorView> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&masterAssistBtn), [safeThis] (int id)
+        {
+            if (safeThis != nullptr && id > 0 && safeThis->onOpenMasteringAssistant)
+                safeThis->onOpenMasteringAssistant (id);
+        });
+    };
+    masterAssistBtn.onRightClick = showMasterAssistMenu;
+    masterAssistBtn.onClick = [this, showMasterAssistMenu]
+    {
+        if (juce::ModifierKeys::getCurrentModifiers().isAltDown()) { showMasterAssistMenu(); return; }
+        if (onOpenMasteringAssistant) onOpenMasteringAssistant (1);
+    };
+    addAndMakeVisible (masterAssistBtn);
 
     // Green Logic Pro MIDI FX slot
     midiFxSlot.kind = TabLogicPluginSlots::SlotKind::MidiFx;
@@ -1004,17 +1042,23 @@ void InspectorView::refreshFromEdit()
         masterStripTitle.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
 
         auto masterFxs = TabLogicPluginSlots::getMasterAudioFx (edit);
+        bool hasOzone = false;
         for (int s = 0; s < 3; ++s)
         {
             auto& slot = masterFxSlots[static_cast<size_t> (s)];
             if (s < masterFxs.size())
             {
+                if (masterFxs[s]->getName().containsIgnoreCase ("Ozone"))
+                    hasOzone = true;
                 slot.setSlotState (masterFxs[s]->getName(), true, ! masterFxs[s]->isEnabled());
                 slot.bindMixPlugin (masterFxs[s]);
             }
             else
                 slot.setSlotState ("+ Master FX", false, false);
         }
+        masterAssistBtn.setButtonText (hasOzone ? "Mastering *" : "Mastering");
+        masterAssistBtn.setColour (juce::TextButton::buttonColourId,
+                                   hasOzone ? juce::Colour (0xff276e57) : TabLogicTheme::kAmberTape.darker (0.30f));
 
         if (auto mp = edit.getMasterVolumePlugin())
         {
@@ -1123,7 +1167,7 @@ void InspectorView::resized()
 
     // Compact Logic-style Region Inspector Card when a clip is selected!
     const bool showRegion = (inspectedClip != nullptr && getHeight() >= 520);
-    for (auto* c : std::initializer_list<juce::Component*> { &regionNameLabel, &regionLoopBtn, &regionRevBtn, &regionFadeBtn, &regionGainSlider, &regionGainLabel })
+    for (auto* c : std::initializer_list<juce::Component*> { &regionNameLabel, &regionLoopBtn, &regionRevBtn, &regionFadeBtn, &regionDelBtn, &regionGainSlider, &regionGainLabel })
         c->setVisible (showRegion);
     regionCardBounds = {};
     if (showRegion)
@@ -1132,9 +1176,10 @@ void InspectorView::resized()
         regionCardBounds = a.removeFromTop (40);
         auto rc = regionCardBounds.reduced (5, 3);
         auto r1 = rc.removeFromTop (16);
-        regionFadeBtn.setBounds (r1.removeFromRight (32)); r1.removeFromRight (2);
-        regionRevBtn.setBounds  (r1.removeFromRight (28)); r1.removeFromRight (2);
-        regionLoopBtn.setBounds (r1.removeFromRight (34)); r1.removeFromRight (4);
+        regionDelBtn.setBounds  (r1.removeFromRight (26)); r1.removeFromRight (2);
+        regionFadeBtn.setBounds (r1.removeFromRight (30)); r1.removeFromRight (2);
+        regionRevBtn.setBounds  (r1.removeFromRight (26)); r1.removeFromRight (2);
+        regionLoopBtn.setBounds (r1.removeFromRight (32)); r1.removeFromRight (3);
         regionNameLabel.setBounds (r1);
         rc.removeFromTop (2);
         auto r2 = rc;
@@ -1216,6 +1261,7 @@ void InspectorView::resized()
     if (showingAux)
     {
         masterLufsLabel.setVisible (false);
+        masterAssistBtn.setVisible (false);
         rightStrip.removeFromTop (3);
         masterStripTitle.setBounds (rightStrip.removeFromTop (14));
         rightStrip.removeFromTop (2);
@@ -1252,10 +1298,13 @@ void InspectorView::resized()
         auxMuteBtn.setVisible (false);
         auxSoloBtn.setVisible (false);
         masterLufsLabel.setVisible (true);
+        masterAssistBtn.setVisible (true);
 
         masterStripTitle.setBounds (rightStrip.removeFromTop (14));
         masterLufsLabel.setBounds  (rightStrip.removeFromTop (12));
-        rightStrip.removeFromTop (2);
+        rightStrip.removeFromTop (3);
+        masterAssistBtn.setBounds  (rightStrip.removeFromTop (19));
+        rightStrip.removeFromTop (3);
         const int visMasterSlots = juce::jlimit (1, 2, TabLogicPluginSlots::getMasterAudioFx (edit).size() + 1);
         for (int s = 0; s < 3; ++s)
         {

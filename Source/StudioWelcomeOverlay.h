@@ -98,6 +98,8 @@ public:
         lastSessionName = currentName.replaceCharacter ('_', ' ');
         lastSessionMeta = juce::String (bpm, 1) + " BPM   |   " + keyStr;
         recentFiles = recents;
+        const bool isFreshClean = currentName.equalsIgnoreCase ("Untitled") || currentName.startsWithIgnoreCase ("Untitled_");
+        continueBtn.setButtonText (isFreshClean ? "Start Clean Session" : ("Resume: " + lastSessionName));
         if (recentFiles.size() > 6)
             recentFiles.resize (6);
         continueBtn.setButtonText ("Resume:  " + lastSessionName);

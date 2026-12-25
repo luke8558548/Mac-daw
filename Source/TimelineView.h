@@ -65,6 +65,7 @@ public:
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
     bool deleteSelectedClip();
+    void selectClip (te::Clip* clip) { selectedClip = clip; if (onClipSelected) onClipSelected (clip); repaint(); }
     bool setCycleToSelectedClip();
     int  getCachedWaveformBinsForFile (const juce::File& file);
     const std::vector<double>& getTransientsForFile (const juce::File& file);

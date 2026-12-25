@@ -576,3 +576,19 @@ public:
         juce::LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
     }
 };
+
+struct TabLogicRightClickButton : public juce::TextButton
+{
+    using juce::TextButton::TextButton;
+    std::function<void ()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onRightClick)
+        {
+            onRightClick();
+            return;
+        }
+        juce::TextButton::mouseDown (e);
+    }
+};

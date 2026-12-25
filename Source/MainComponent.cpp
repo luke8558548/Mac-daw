@@ -164,16 +164,31 @@ MainComponent::MainComponent()
     engine.getPluginManager().createBuiltInType<ProsodyModulatorPlugin>();
     engine.getPluginManager().createBuiltInType<ProsodyMasterAnalyzerPlugin>();
 
+    // Start with a clean, uncluttered project (zero placeholder MIDI clips!)
+    // Previous sessions remain 1-click accessible in the Welcome Hub & File -> Open Recent.
     auto editFile = syncRootDir.getChildFile (currentSongName + ".lukedaw")
                         .getChildFile ("mac_project.tracktionedit");
     editFile.getParentDirectory().createDirectory();
 
-    edit = editFile.existsAsFile()
-               ? te::loadEditFromFile (engine, editFile)
-               : te::createEmptyEdit (engine, editFile);
+    edit = te::createEmptyEdit (engine, editFile);
+    edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).setBpm (120.0);
+    {
+        NewTrackSpec keysSpec;
+        keysSpec.kind = NewTrackSpec::Kind::SoftwareInstrument;
+        keysSpec.count = 1;
+        keysSpec.namePrefix = "Keys";
+        TabLogicTrackFactory::createTracks (*edit, keysSpec);
 
-    if (te::getAudioTracks (*edit).isEmpty())
-        SampleProject::populate (*edit);
+        NewTrackSpec audSpec;
+        audSpec.kind = NewTrackSpec::Kind::Audio;
+        audSpec.count = 1;
+        audSpec.namePrefix = "Audio";
+        TabLogicTrackFactory::createTracks (*edit, audSpec);
+
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (trs.size() >= 1) trs[0]->setName ("Keys");
+        if (trs.size() >= 2) trs[1]->setName ("Audio 1");
+    }
 
     // Default 4-bar Cycle loop range ready to toggle with 'C'
     const double initBpm = juce::jmax (20.0, edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
@@ -185,7 +200,6 @@ MainComponent::MainComponent()
     engine.getDeviceManager().deviceManager.addAudioCallback (this);
 
     buildWorkspaceViews();
-    recordRecentSession (editFile.getParentDirectory());
 
     dockSplitter.onDragDelta = [this] (int dy)
     {
@@ -405,6 +419,8 @@ void MainComponent::buildWorkspaceViews()
     inspectorView->onOpenPluginBrowser = openFilteredPlugins;
     inspectorView->onAddTrack          = [this] { showNewTrackDialog(); };
     inspectorView->onReverseClip       = [this] (te::Clip& c) { timelineView->reverseClip (c); inspectorView->refreshFromEdit(); };
+    inspectorView->onDeleteClip        = [this] { timelineView->deleteSelectedClip(); };
+    inspectorView->onOpenMasteringAssistant = [this] (int actionId) { handleMasteringAssistantAction (actionId); };
     inspectorView->onMixChanged        = [this] { if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
     inspectorView->onStatusMessage     = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
@@ -432,6 +448,7 @@ void MainComponent::buildWorkspaceViews()
     mixerView->onOpenEqForTrack        = [this] (int idx) { openEqWindow (idx); };
     mixerView->onOpenPluginBrowser     = openFilteredPlugins;
     mixerView->onPopOutMixer           = [this] { openDetachedMixerWindow(); };
+    mixerView->onOpenMasteringAssistant = [this] (int actionId) { handleMasteringAssistantAction (actionId); };
     mixerView->onMixChanged            = [this] { inspectorView->refreshFromEdit(); smartControlsView->refreshTargets(); timelineView->repaint(); routeMidiInputsToSelectedTrack(); syncMusicalTypingWindow(); };
 
     pianoRollView->onMixChanged        = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
@@ -479,26 +496,9 @@ void MainComponent::buildWorkspaceViews()
     audioEditorView->onTimelineChanged = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
     audioEditorView->onStatusMessage   = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
-    masteringSuiteView->onOpenOzone    = [this]
-    {
-        for (auto* p : edit->getMasterPluginList())
-            if (auto* ep = dynamic_cast<te::ExternalPlugin*> (p))
-                if (ep->getName().containsIgnoreCase ("Ozone"))
-                {
-                    TabLogicPluginSlots::showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ep));
-                    return;
-                }
-        juce::PluginDescription desc;
-        if (TabLogicPluginSlots::findPluginByQuery (engine, "Ozone", false, desc, true))
-        {
-            TabLogicPluginSlots::loadMasterPluginIntoSlot (*edit, desc, nullptr, true, nullptr);
-            inspectorView->refreshFromEdit();
-            syncStatusLabel.setText ("Loaded " + desc.name + " onto Stereo Out Master Bus!", juce::dontSendNotification);
-            return;
-        }
-        if (aiAssistantView) setBottomPane (BottomPane::AiStudio);
-    };
-    masteringSuiteView->onToggleRefAb  = [this] { toggleReferenceAB(); };
+    masteringSuiteView->onOpenOzone    = [this] { handleMasteringAssistantAction (3); };
+    masteringSuiteView->onOpenAiMaster = [this] { handleMasteringAssistantAction (2); };
+    masteringSuiteView->onToggleRefAb  = [this] { handleMasteringAssistantAction (6); };
 
     addAndMakeVisible (*inspectorView);
     addAndMakeVisible (*timelineView);
@@ -1575,6 +1575,7 @@ void MainComponent::openDetachedMixerWindow()
     popMixer->setSelectedTrackIndex (selectedTrackIdx);
     popMixer->onTrackSelected = [this] (int idx) { selectTrack (idx); };
     popMixer->onOpenEqForTrack = [this] (int idx) { openEqWindow (idx); };
+    popMixer->onOpenMasteringAssistant = [this] (int actionId) { handleMasteringAssistantAction (actionId); };
     popMixer->onMixChanged = [this]
     {
         inspectorView->refreshFromEdit();
@@ -1588,6 +1589,81 @@ void MainComponent::openDetachedMixerWindow()
     detachedMixerWindow->centreWithSize (1180, 560);
     detachedMixerWindow->setVisible (true);
     syncStatusLabel.setText ("Opened separate Mixer Window for dual-screen setup (Cmd+2)", juce::dontSendNotification);
+}
+
+void MainComponent::handleMasteringAssistantAction (int actionId)
+{
+    if (edit == nullptr) return;
+    if (actionId == 1)
+    {
+        setFocusMode (2); // Broadcast Mastering Suite + Stereo Out focus!
+    }
+    else if (actionId == 2)
+    {
+        setBottomPane (BottomPane::AiStudio);
+        syncStatusLabel.setText ("Opened AI Mastering Assistant (Chat, Headroom Trim & Ozone 12)", juce::dontSendNotification);
+    }
+    else if (actionId == 3)
+    {
+        for (auto* p : edit->getMasterPluginList())
+            if (auto* ep = dynamic_cast<te::ExternalPlugin*> (p))
+                if (ep->getName().containsIgnoreCase ("Ozone"))
+                {
+                    TabLogicPluginSlots::showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ep));
+                    syncStatusLabel.setText ("Opened " + ep->getName() + " on Stereo Out", juce::dontSendNotification);
+                    return;
+                }
+        juce::PluginDescription desc;
+        if (TabLogicPluginSlots::findPluginByQuery (engine, "Ozone", false, desc, true))
+        {
+            TabLogicPluginSlots::loadMasterPluginIntoSlot (*edit, desc, nullptr, true, nullptr);
+            if (inspectorView) inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            syncStatusLabel.setText ("Loaded " + desc.name + " onto Stereo Out Master Bus!", juce::dontSendNotification);
+            return;
+        }
+        setBottomPane (BottomPane::AiStudio);
+        syncStatusLabel.setText ("Ozone not found in scan cache yet - opened AI Mastering Assistant", juce::dontSendNotification);
+    }
+    else if (actionId == 4)
+    {
+        int trimmed = 0;
+        for (auto* t : TrackSendsState::getMusicalTracks (*edit))
+        {
+            if (auto* vp = t->getVolumePlugin())
+            {
+                vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, vp->getVolumeDb() - 3.5f));
+                ++trimmed;
+            }
+        }
+        if (inspectorView) inspectorView->refreshFromEdit();
+        if (mixerView) mixerView->rebuildStrips();
+        if (timelineView) timelineView->repaint();
+        syncStatusLabel.setText ("Mastering Assistant: Trimmed " + juce::String (trimmed) + " tracks by -3.5 dB for clean -6 dBFS Ozone headroom", juce::dontSendNotification);
+    }
+    else if (actionId == 5)
+    {
+        int loaded = 0;
+        for (const char* needle : { "UADx API 2500", "UADx Ampex ATR-102" })
+        {
+            juce::PluginDescription d;
+            if (TabLogicPluginSlots::findPluginByQuery (engine, needle, false, d, true))
+            {
+                TabLogicPluginSlots::loadMasterPluginIntoSlot (*edit, d, nullptr, false, nullptr);
+                ++loaded;
+            }
+        }
+        if (inspectorView) inspectorView->refreshFromEdit();
+        if (mixerView) mixerView->rebuildStrips();
+        syncStatusLabel.setText (loaded > 0 ? ("Inserted UAD Mastering Glue (" + juce::String (loaded) + " plugin(s)) onto Stereo Out")
+                                            : "UAD Mastering Glue plugins not scanned yet - scan VST3/AU in Plugins pane",
+                                 juce::dontSendNotification);
+    }
+    else if (actionId == 6)
+    {
+        if (refAudioBuffer.getNumSamples() <= 0) loadReferenceTrack();
+        else                                     toggleReferenceAB();
+    }
 }
 
 void MainComponent::setFocusMode (int modeIndex)
@@ -2886,6 +2962,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             return pianoRollView->keyPressed (key);
         return timelineView->keyPressed (key);
     }
+    if (key.getKeyCode() == juce::KeyPress::deleteKey || key.getKeyCode() == juce::KeyPress::backspaceKey)
+    {
+        if (activeBottomPane == BottomPane::PianoRoll && pianoRollView != nullptr && pianoRollView->hasSelectedNotes())
+            if (pianoRollView->keyPressed (key))
+                return true;
+        if (timelineView != nullptr && timelineView->keyPressed (key))
+            return true;
+    }
+
     if (c == 'q' && activeBottomPane == BottomPane::PianoRoll) { pianoRollView->applyTimeQuantize(); return true; }
     return false;
 }

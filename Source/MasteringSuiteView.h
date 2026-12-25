@@ -338,6 +338,11 @@ public:
         ozoneBtn.onClick = [this] { if (onOpenOzone) onOpenOzone(); };
         addAndMakeVisible (ozoneBtn);
 
+        aiMasterBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2c6a50));
+        aiMasterBtn.setTooltip ("Open AI Mastering Assistant (Chat, Headroom Trim & Auto-Master)");
+        aiMasterBtn.onClick = [this] { if (onOpenAiMaster) onOpenAiMaster(); };
+        addAndMakeVisible (aiMasterBtn);
+
         refAbBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.25f));
         refAbBtn.setTooltip ("Toggle Reference Track A/B (bypasses Master chain)");
         refAbBtn.onClick = [this] { if (onToggleRefAb) onToggleRefAb(); };
@@ -369,19 +374,22 @@ public:
     }
 
     std::function<void ()> onOpenOzone;
+    std::function<void ()> onOpenAiMaster;
     std::function<void ()> onToggleRefAb;
 
     void resized() override
     {
         auto b = getLocalBounds().reduced (10, 8);
         auto top = b.removeFromTop (28);
-        targetBox.setBounds (top.removeFromLeft (230));
+        targetBox.setBounds   (top.removeFromLeft (230));
         top.removeFromLeft (8);
-        resetBtn.setBounds  (top.removeFromLeft (68));
+        resetBtn.setBounds    (top.removeFromLeft (68));
         top.removeFromLeft (8);
-        ozoneBtn.setBounds  (top.removeFromLeft (118));
+        ozoneBtn.setBounds    (top.removeFromLeft (118));
         top.removeFromLeft (6);
-        refAbBtn.setBounds  (top.removeFromLeft (98));
+        aiMasterBtn.setBounds (top.removeFromLeft (102));
+        top.removeFromLeft (6);
+        refAbBtn.setBounds    (top.removeFromLeft (92));
 
         b.removeFromTop (8);
         lufsBounds  = b.removeFromLeft (240);
@@ -560,6 +568,7 @@ private:
     juce::ComboBox targetBox;
     juce::TextButton resetBtn { "Reset" };
     juce::TextButton ozoneBtn { "Open Ozone 12" };
+    juce::TextButton aiMasterBtn { "AI Master" };
     juce::TextButton refAbBtn { "Ref A/B" };
     juce::Rectangle<int> lufsBounds, rtaBounds, scopeBounds;
     std::array<float, ProsodyMasterAnalyzerEngine::kNumBands> peakHoldBands {};

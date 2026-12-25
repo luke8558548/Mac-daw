@@ -325,6 +325,7 @@ private:
 
     void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
     void openDetachedMixerWindow();
+    void handleMasteringAssistantAction (int actionId);
     void openCommandPalette();
     void setFocusMode (int modeIndex); // 0=WRITE, 1=MIX, 2=MASTER
     void loadReferenceTrack();
@@ -462,7 +463,7 @@ private:
     BottomPane activeBottomPane = BottomPane::PianoRoll;
     float bottomDockRatio = 0.46f;
     juce::File syncRootDir;
-    juce::String currentSongName = "Sample_Session";
+    juce::String currentSongName = "Untitled";
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

@@ -1531,6 +1531,45 @@ namespace TabLogicSelfTest
                                  "bas=" + juce::String (basRms, 3) + ", voc=" + juce::String (vocRms, 3)
                                  + ", oth=" + juce::String (othRms, 3) + ", sumRatio=" + juce::String (energyRatio, 3));
                     }
+
+                    // 4J. Clean Empty Project (No Phantom MIDI Bar) + Clip Delete + Stereo Out Mastering Assistant
+                    {
+                        auto cleanEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("clean_start.tracktionedit"));
+                        NewTrackSpec sp;
+                        sp.kind = NewTrackSpec::Kind::SoftwareInstrument;
+                        sp.count = 1;
+                        sp.namePrefix = "Keys";
+                        TabLogicTrackFactory::createTracks (*cleanEdit, sp);
+
+                        PianoRollView pr (*cleanEdit);
+                        pr.setSize (800, 300);
+                        pr.setTrackIndex (0);
+                        const bool staysClean = (pr.getExistingMidiClip() == nullptr
+                                                 && TrackSendsState::getMusicalTracks (*cleanEdit)[0]->getClips().isEmpty());
+
+                        // Insert a MIDI bar, then delete it via TimelineView::deleteSelectedClip() and confirm it stays gone!
+                        auto* tr0 = TrackSendsState::getMusicalTracks (*cleanEdit)[0];
+                        auto mc = tr0->insertMIDIClip ("Temp Bar",
+                            { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (2.0) }, nullptr);
+                        TimelineView tl (*cleanEdit);
+                        tl.setSize (900, 300);
+                        tl.selectClip (mc.get());
+                        const bool delOk = tl.deleteSelectedClip()
+                                           && tr0->getClips().isEmpty()
+                                           && pr.getExistingMidiClip() == nullptr;
+
+                        InspectorView insp (*cleanEdit);
+                        insp.setSize (280, 720);
+                        MixerView mix (*cleanEdit);
+                        mix.setSize (900, 360);
+                        const bool masterAssistOk = insp.hasMasterAssistButton() && mix.hasMasterAssistButton();
+
+                        r.check (staysClean && delOk && masterAssistOk,
+                                 "Clean Startup (0 Phantom MIDI Bars), Clip Deletion & Stereo Out Mastering Assistant",
+                                 "clean=" + juce::String (staysClean ? 1 : 0)
+                                 + ", del=" + juce::String (delOk ? 1 : 0)
+                                 + ", masterAssist=" + juce::String (masterAssistOk ? 1 : 0));
+                    }
                 }
                 edit2.reset();
                 tmpDir.deleteRecursively();

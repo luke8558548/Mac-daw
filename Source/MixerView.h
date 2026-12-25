@@ -48,6 +48,9 @@ public:
     std::function<void (int trackIdx, TabLogicPluginSlots::SlotKind)>  onOpenPluginBrowser;
     std::function<void ()>                                             onMixChanged;
     std::function<void ()>                                             onPopOutMixer;
+    std::function<void (int actionId)>                                 onOpenMasteringAssistant;
+
+    bool hasMasterAssistButton() const noexcept { return masterStrip != nullptr && masterStrip->masterAssistBtn.isVisible(); }
 
 private:
     void timerCallback() override;
@@ -120,12 +123,14 @@ private:
         juce::Label titleLabel { {}, "Stereo Out" };
         juce::Label subLabel   { {}, "Master" };
         juce::TextButton addAuxBtn { "+ Aux Bus" };
+        TabLogicRightClickButton masterAssistBtn { "Master Assist" };
         std::array<TabLogicPluginSlots::SlotButton, 2> masterFxSlots;
         juce::Slider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;
         std::function<void ()> onAuxAdded;
         std::function<void ()> onMasterFxChanged;
+        std::function<void (int actionId)> onOpenMasteringAssistant;
 
         explicit MasterStrip (te::Edit& e);
         ~MasterStrip() override;
