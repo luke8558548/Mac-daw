@@ -106,7 +106,13 @@ namespace ProsodyAudioHardware
 
         for (auto* wi : dm.getWaveInputDevices())
             if (wi != nullptr)
+            {
                 dm.setDeviceEnabled (*wi, true);
+                // Default to Overlay merge mode so recording over existing audio NEVER deletes earlier takes!
+                const auto modes = te::WaveInputDevice::getMergeModes();
+                if (! modes.isEmpty())
+                    wi->setMergeMode (modes[0]);
+            }
 
         for (auto* wo : dm.getWaveOutputDevices())
             if (wo != nullptr)
@@ -151,7 +157,13 @@ namespace ProsodyAudioHardware
         dm.setAllWaveInputsToNumChannels (monoPreamps ? 1u : 2u);
         for (auto* wi : dm.getWaveInputDevices())
             if (wi != nullptr)
+            {
                 dm.setDeviceEnabled (*wi, true);
+                // Default to Overlay merge mode so recording over existing audio NEVER deletes earlier takes!
+                const auto modes = te::WaveInputDevice::getMergeModes();
+                if (! modes.isEmpty())
+                    wi->setMergeMode (modes[0]);
+            }
         if (outStatus != nullptr)
             *outStatus = monoPreamps
                 ? ("Audio Inputs set to Individual Mono Preamps (" + juce::String (dm.getNumWaveInDevices()) + " channels)")

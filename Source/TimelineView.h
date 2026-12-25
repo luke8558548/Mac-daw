@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace te = tracktion;
@@ -65,6 +66,9 @@ public:
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
     bool deleteSelectedClip();
+    int  getSelectedClipCount() const noexcept { return static_cast<int> (selectedClips.size()); }
+    int  getSelectedTrackCount() const noexcept { return static_cast<int> (selectedTrackIndices.size()); }
+    int  selectRegionBox (double startSec, double endSec, int firstTrackIdx, int lastTrackIdx);
     te::MidiClip* createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars = 4.0);
     void pushLiveRecordPeak (float peak01) noexcept;
     void selectClip (te::Clip* clip) { selectedClip = clip; if (onClipSelected) onClipSelected (clip); repaint(); }
@@ -100,14 +104,14 @@ public:
     std::function<void (const juce::String&)> onStatusMessage;
 
 private:
-    enum class DragMode { None, ScrubPlayhead, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
+    enum class DragMode { None, ScrubPlayhead, MarqueeSelect, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
                           MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake,
                           MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
-    enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeBadge, WarpMarker };
+    enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeDisclosure, TakeBadge, TakeBounceBtn, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
 
-    static constexpr float kTakeLaneH = 30.0f;
+    static constexpr float kTakeLaneH = 38.0f;
     float getTrackRowHeight (const te::AudioTrack& track) const;
     float getTrackRowY (int trackIdx, const juce::Array<te::AudioTrack*>& tracks) const;
     int   trackIndexAtY (float y, const juce::Array<te::AudioTrack*>& tracks) const;
@@ -202,6 +206,12 @@ private:
     DragMode dragMode = DragMode::None;
     te::Clip* draggedClip = nullptr;
     te::Clip* selectedClip = nullptr;
+    std::set<te::Clip*> selectedClips;
+    std::set<int>       selectedTrackIndices;
+    juce::Point<float>  marqueeStartPos;
+    juce::Rectangle<float> marqueeRect;
+    std::vector<std::pair<te::Clip*, double>> multiDragOrigins;
+    int postRecordWatchTicks = 0;
     int draggedTrackIdx = -1;
     int draggedAutoPointIdx = -1;
     float draggedAutoCurveOrig = 0.0f;

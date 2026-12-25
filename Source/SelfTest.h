@@ -1715,6 +1715,44 @@ namespace TabLogicSelfTest
                                  "move=" + juce::String (moveOk ? 1 : 0)
                                  + ", nudge=" + juce::String (nudgeOk ? 1 : 0)
                                  + ", flex=" + juce::String (flexEdOk ? 1 : 0));
+
+                        // 4O. Click-and-Drag Multi-Track Marquee Selection + Take Folder Bounce Down (Flatten & Merge Comp!)
+                        {
+                            auto mqEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("marquee_takes.tracktionedit"));
+                            NewTrackSpec sp3;
+                            sp3.kind = NewTrackSpec::Kind::SoftwareInstrument;
+                            sp3.count = 3;
+                            sp3.namePrefix = "Track";
+                            TabLogicTrackFactory::createTracks (*mqEdit, sp3);
+
+                            auto mqTracks = TrackSendsState::getMusicalTracks (*mqEdit);
+                            for (int i = 0; i < mqTracks.size(); ++i)
+                                mqTracks[i]->insertMIDIClip ("Reg " + juce::String (i + 1),
+                                    { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (2.0) }, nullptr);
+
+                            TimelineView mqTl (*mqEdit);
+                            mqTl.setSize (900, 420);
+                            const int selCnt = mqTl.selectRegionBox (0.0, 2.5, 0, mqTracks.size() - 1);
+                            const bool multiSelOk = (selCnt == mqTracks.size() && mqTl.getSelectedTrackCount() == mqTracks.size());
+                            const bool multiDelOk = mqTl.deleteSelectedClip() && mqTracks[0]->getClips().isEmpty() && mqTracks[1]->getClips().isEmpty();
+
+                            // Verify Take Folder -> Quick-Swipe Comp -> Flatten & Bounce Down to single clean WAV!
+                            auto* audT = mqTracks[0];
+                            te::insertWaveClip (*audT, "Take1", fpWav, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                            te::insertWaveClip (*audT, "Take2", fpWav, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                            auto* tf2 = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*audT);
+                            juce::String bMsg;
+                            const bool bounceOk = (tf2 != nullptr
+                                                   && TabLogicAudioRecording::quickSwipeCompSection (*tf2, 0, 0.1, 0.5)
+                                                   && TabLogicAudioRecording::flattenAndBounceTakeFolder (*tf2, &bMsg)
+                                                   && ! tf2->hasAnyTakes()
+                                                   && tf2->getCurrentSourceFile().existsAsFile());
+
+                            r.check (multiSelOk && multiDelOk && bounceOk,
+                                     "Multi-Track Marquee Lasso Selection/Delete & Take Folder Flatten/Bounce Down",
+                                     "sel=" + juce::String (selCnt) + ", del=" + juce::String (multiDelOk ? 1 : 0)
+                                     + ", bounce=" + juce::String (bounceOk ? 1 : 0));
+                        }
                     }
                 }
                 edit2.reset();

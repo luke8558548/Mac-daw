@@ -538,7 +538,7 @@ void TimelineView::showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx)
         m.addItem (200 + c, "Comp " + juce::String (c + 1), true, curTake == (numBase + c));
 
     m.addSeparator();
-    m.addItem (2, "Flatten Active Take / Comp");
+    m.addItem (2, "Flatten & Bounce Down to Single WAV");
     m.addItem (3, "Unpack Takes to Layered Tracks (Play Together)");
 
     juce::Component::SafePointer<TimelineView> safeThis (this);
@@ -552,8 +552,13 @@ void TimelineView::showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx)
         }
         else if (id == 2)
         {
-            safeClip->getCompManager().flattenTake (safeClip->getCurrentTake(), false);
-            TabLogicAudioRecording::setTakeFolderExpanded (*safeClip, false);
+            juce::String msg;
+            if (TabLogicAudioRecording::flattenAndBounceTakeFolder (*safeClip, &msg))
+            {
+                safeThis->waveformPeaksCache.clear();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+            }
         }
         else if (id == 3)
         {
@@ -1151,20 +1156,61 @@ bool TimelineView::toggleSelectedClipLoop()
 
 bool TimelineView::duplicateSelectedClip()
 {
+    if (selectedClips.size() > 1)
+    {
+        std::vector<te::Clip*> src (selectedClips.begin(), selectedClips.end());
+        double minS = 1e9, maxE = 0.0;
+        for (auto* c : src)
+        {
+            minS = juce::jmin (minS, c->getPosition().getStart().inSeconds());
+            maxE = juce::jmax (maxE, c->getPosition().getEnd().inSeconds());
+        }
+        const double span = juce::jmax (0.5, maxE - minS);
+        selectedClips.clear();
+        for (auto* c : src)
+            if (auto* dup = duplicateClipOntoTrack (*c, c->getPosition().getStart().inSeconds() + span))
+            {
+                selectedClips.insert (dup);
+                selectedClip = dup;
+            }
+        repaint();
+        return ! selectedClips.empty();
+    }
     if (selectedClip == nullptr)
         return false;
     auto* dup = duplicateClipOntoTrack (*selectedClip, selectedClip->getPosition().getEnd().inSeconds());
+    if (dup != nullptr)
+    {
+        selectedClip = dup;
+        selectedClips = { dup };
+    }
     repaint();
     return dup != nullptr;
 }
 
 bool TimelineView::deleteSelectedClip()
 {
+    if (selectedClips.size() > 1)
+    {
+        std::vector<te::Clip*> victims (selectedClips.begin(), selectedClips.end());
+        const int cnt = static_cast<int> (victims.size());
+        selectedClips.clear();
+        selectedClip = nullptr;
+        draggedClip = nullptr;
+        for (auto* v : victims)
+            v->removeFromParent();
+        if (onClipSelected) onClipSelected (nullptr);
+        if (onMixChanged) onMixChanged();
+        if (onStatusMessage) onStatusMessage ("Deleted " + juce::String (cnt) + " selected regions");
+        repaint();
+        return true;
+    }
     if (selectedClip == nullptr)
         return false;
     auto* victim = selectedClip;
     const auto clipName = victim->getName();
     selectedClip = nullptr;
+    selectedClips.erase (victim);
     if (draggedClip == victim) draggedClip = nullptr;
     victim->removeFromParent();
     if (onClipSelected) onClipSelected (nullptr);
@@ -1172,6 +1218,37 @@ bool TimelineView::deleteSelectedClip()
     if (onStatusMessage) onStatusMessage ("Deleted region '" + clipName + "'");
     repaint();
     return true;
+}
+
+int TimelineView::selectRegionBox (double startSec, double endSec, int firstTrackIdx, int lastTrackIdx)
+{
+    selectedClips.clear();
+    selectedTrackIndices.clear();
+    selectedClip = nullptr;
+
+    auto tracks = TrackSendsState::getMusicalTracks (edit);
+    const int t0 = juce::jlimit (0, juce::jmax (0, tracks.size() - 1), juce::jmin (firstTrackIdx, lastTrackIdx));
+    const int t1 = juce::jlimit (0, juce::jmax (0, tracks.size() - 1), juce::jmax (firstTrackIdx, lastTrackIdx));
+    const double s0 = juce::jmin (startSec, endSec);
+    const double s1 = juce::jmax (startSec, endSec);
+
+    for (int ti = t0; ti <= t1 && ti < tracks.size(); ++ti)
+    {
+        selectedTrackIndices.insert (ti);
+        for (auto* c : tracks[ti]->getClips())
+        {
+            const double cs = c->getPosition().getStart().inSeconds();
+            const double ce = c->getPosition().getEnd().inSeconds();
+            if (ce >= s0 && cs <= s1)
+            {
+                selectedClips.insert (c);
+                if (selectedClip == nullptr) selectedClip = c;
+            }
+        }
+    }
+    if (onClipSelected) onClipSelected (selectedClip);
+    repaint();
+    return static_cast<int> (selectedClips.size());
 }
 
 te::MidiClip* TimelineView::createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars)
@@ -1663,8 +1740,59 @@ void TimelineView::timerCallback()
     {
         liveRecordPeaks.clear();
         liveRecordPass = 1;
+        // Watch for up to 1.8s while Tracktion's async RecordStopper flushes newly recorded WAV clips onto tracks!
+        postRecordWatchTicks = 55;
     }
     wasRecording = recNow;
+
+    if (! recNow && postRecordWatchTicks > 0)
+    {
+        --postRecordWatchTicks;
+        const auto mode = TabLogicAudioRecording::getAudioOverlapMode (edit);
+        if (mode != TabLogicAudioRecording::AudioOverlapMode::Replace)
+        {
+            bool changed = false;
+            int totalTakes = 0;
+            int totalLayered = 0;
+            for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+            {
+                if (! TabLogicAudioRecording::isAudioTrack (*tr))
+                    continue;
+                if (mode == TabLogicAudioRecording::AudioOverlapMode::CreateTakeFolder)
+                {
+                    if (auto* tf = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*tr))
+                    {
+                        if (tf->getNumTakes (false) > 1)
+                        {
+                            totalTakes = juce::jmax (totalTakes, tf->getNumTakes (false));
+                            selectedClip = tf;
+                            selectedClips = { tf };
+                            changed = true;
+                        }
+                    }
+                }
+                else if (mode == TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks)
+                {
+                    const int nL = TabLogicAudioRecording::layerOverlappingClipsToNewTracks (edit, *tr);
+                    if (nL > 0) { totalLayered += nL; changed = true; }
+                }
+            }
+            if (changed)
+            {
+                postRecordWatchTicks = 0;
+                waveformPeaksCache.clear();
+                if (onMixChanged) onMixChanged();
+                if (onStatusMessage)
+                {
+                    if (totalTakes > 1)
+                        onStatusMessage ("Take Folder ready (" + juce::String (totalTakes)
+                                         + " takes) - Click any take or drag across lanes to Quick-Swipe Comp, then click Bounce!");
+                    else if (totalLayered > 0)
+                        onStatusMessage ("Layered " + juce::String (totalLayered) + " overlapping recording(s) to parallel tracks!");
+                }
+            }
+        }
+    }
     repaint();
 }
 
@@ -1724,16 +1852,40 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, Cl
         {
             outTrackIdx = ti;
 
-            // Check Take Folder badge in top-right of title strip
+            // Check Logic Pro Take Folder controls: Top-Left Disclosure (v/^), Take Picker, and Bounce pill!
             if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
             {
                 if (wc->hasAnyTakes() && wc->getNumTakes (false) > 1)
                 {
-                    juce::Rectangle<float> takeBadge (r.getRight() - 68.0f, r.getY() + 1.0f, 65.0f, 14.0f);
-                    if (takeBadge.contains (pos))
+                    juce::Rectangle<float> discR (r.getX() + 1.0f, r.getY() + 1.0f, 18.0f, 15.0f);
+                    if (discR.contains (pos))
                     {
-                        outZone = ClipHitZone::TakeBadge;
+                        outZone = ClipHitZone::TakeDisclosure;
                         return clip;
+                    }
+                    if (r.getWidth() >= 145.0f)
+                    {
+                        juce::Rectangle<float> bounceR (r.getRight() - 52.0f, r.getY() + 1.0f, 50.0f, 14.0f);
+                        if (bounceR.contains (pos))
+                        {
+                            outZone = ClipHitZone::TakeBounceBtn;
+                            return clip;
+                        }
+                        juce::Rectangle<float> takeBadge (r.getRight() - 114.0f, r.getY() + 1.0f, 58.0f, 14.0f);
+                        if (takeBadge.contains (pos))
+                        {
+                            outZone = ClipHitZone::TakeBadge;
+                            return clip;
+                        }
+                    }
+                    else
+                    {
+                        juce::Rectangle<float> takeBadge (r.getRight() - 68.0f, r.getY() + 1.0f, 65.0f, 14.0f);
+                        if (takeBadge.contains (pos))
+                        {
+                            outZone = ClipHitZone::TakeBadge;
+                            return clip;
+                        }
                     }
                 }
                 // Check Flex Warp Marker pins when Flex View is active
@@ -2140,7 +2292,17 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 if (wc != nullptr) { TabLogicAudioRecording::setTakeFolderExpanded (*wc, ! TabLogicAudioRecording::isTakeFolderExpanded (*wc)); safeThis->repaint(); }
                 break;
             case 71:
-                if (wc != nullptr) { wc->getCompManager().flattenTake (wc->getCurrentTake(), false); TabLogicAudioRecording::setTakeFolderExpanded (*wc, false); safeThis->repaint(); }
+                if (wc != nullptr)
+                {
+                    juce::String msg;
+                    if (TabLogicAudioRecording::flattenAndBounceTakeFolder (*wc, &msg))
+                    {
+                        safeThis->waveformPeaksCache.clear();
+                        if (safeThis->onMixChanged) safeThis->onMixChanged();
+                        if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                    }
+                    safeThis->repaint();
+                }
                 break;
             case 72:
                 if (wc != nullptr) { wc->unpackTakes (true); if (safeThis->onMixChanged) safeThis->onMixChanged(); safeThis->repaint(); }
@@ -2637,7 +2799,7 @@ void TimelineView::paint (juce::Graphics& g)
         const float y = getTrackRowY (i, tracks);
         const float totalRowH = getTrackRowHeight (*track);
         const auto tCol = TabLogicTheme::colourForTrack (*track, i);
-        const bool isSel = (i == selectedTrackIdx);
+        const bool isSel = (i == selectedTrackIdx || selectedTrackIndices.count (i) > 0);
 
         if (isSel)
         {
@@ -2948,7 +3110,7 @@ void TimelineView::paint (juce::Graphics& g)
             const float rx2 = timeToX (endS, gridX, gridW);
             const float rw  = juce::jmax (14.0f, rx2 - rx);
             juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
-            const bool isClipSel = (clip == draggedClip || clip == selectedClip);
+            const bool isClipSel = (clip == draggedClip || clip == selectedClip || selectedClips.count (clip) > 0);
 
             // Option 3 Luminous Smoked-Glass Region: soft shadow + dark tinted glass body + vivid saturated header strip!
             g.setColour (juce::Colours::black.withAlpha (clip == draggedClip ? 0.48f : 0.28f));
@@ -2979,9 +3141,12 @@ void TimelineView::paint (juce::Graphics& g)
             const bool brightHdr = (clipCol.getPerceivedBrightness() > 0.54f);
             g.setColour (brightHdr ? TabLogicTheme::kForestBg.darker (0.60f) : TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::uiFont (10.2f, true));
+            const bool hasTakeDisc = (dynamic_cast<te::WaveAudioClip*> (clip) != nullptr
+                                      && dynamic_cast<te::WaveAudioClip*> (clip)->hasAnyTakes()
+                                      && dynamic_cast<te::WaveAudioClip*> (clip)->getNumTakes (false) > 1);
             const juce::String clipTitle = clip->getName() + (clip->isLooping() ? " [Loop]" : "");
-            g.drawText (clipTitle, titleStrip.toNearestInt().reduced (6, 0),
-                        juce::Justification::centredLeft, true);
+            auto titleTextR = titleStrip.toNearestInt().withTrimmedLeft (hasTakeDisc ? 20 : 6).withTrimmedRight (hasTakeDisc ? 116 : 6);
+            g.drawText (clipTitle, titleTextR, juce::Justification::centredLeft, true);
 
             // Frosted Ice Crystal Badge on Frozen Stem Regions
             if (isFrozenStem && r.getWidth() >= 48.0f)
@@ -2998,23 +3163,62 @@ void TimelineView::paint (juce::Graphics& g)
                 g.drawRoundedRectangle (r.reduced (0.5f), 5.5f, 1.2f);
             }
 
-            // Take Folder pill badge in top-right of title strip for multi-take audio clips
+            // Logic Pro Take Folder Header: Top-Left Disclosure Triangle + Take Picker + 1-Click Bounce Pill!
+            bool isTakeFolderClip = false;
             if (auto* wcTk = dynamic_cast<te::WaveAudioClip*> (clip))
             {
-                if (wcTk->hasAnyTakes() && wcTk->getNumTakes (false) > 1 && r.getWidth() >= 96.0f)
+                if (wcTk->hasAnyTakes() && wcTk->getNumTakes (false) > 1)
                 {
+                    isTakeFolderClip = true;
                     const int nTakes = wcTk->getNumTakes (false);
                     const int curT = wcTk->getCurrentTake();
                     const bool exp = TabLogicAudioRecording::isTakeFolderExpanded (*wcTk);
-                    const juce::String tkLbl = (curT >= nTakes ? "Comp " : ("T" + juce::String (curT + 1) + "/" + juce::String (nTakes)))
-                                               + (exp ? " ^" : " v");
-                    juce::Rectangle<float> tkR (r.getRight() - 66.0f, r.getY() + 1.5f, 62.0f, 13.0f);
-                    g.setColour (TabLogicTheme::kAmberTape.darker (0.28f));
-                    g.fillRoundedRectangle (tkR, 3.0f);
-                    g.setColour (TabLogicTheme::kCreamText);
-                    g.setFont (TabLogicTheme::lcdFont (8.2f));
-                    g.drawText (tkLbl, tkR.toNearestInt(), juce::Justification::centred);
+
+                    // Top-left Logic Pro Disclosure Triangle (click to expand/collapse Take Lanes!)
+                    juce::Path discTri;
+                    const float dcx = r.getX() + 9.5f;
+                    const float dcy = r.getY() + 8.5f;
+                    if (exp)
+                        discTri.addTriangle (dcx - 4.0f, dcy - 2.5f, dcx + 4.0f, dcy - 2.5f, dcx, dcy + 3.5f);
+                    else
+                        discTri.addTriangle (dcx - 2.5f, dcy - 4.0f, dcx - 2.5f, dcy + 4.0f, dcx + 3.5f, dcy);
+                    g.setColour (TabLogicTheme::kLcdText);
+                    g.fillPath (discTri);
+
+                    if (r.getWidth() >= 145.0f)
+                    {
+                        // 1-Click "Bounce" (Flatten & Merge Comp/Take down to single WAV!)
+                        juce::Rectangle<float> bR (r.getRight() - 52.0f, r.getY() + 1.5f, 49.0f, 13.0f);
+                        g.setColour (juce::Colour (0xff276e57));
+                        g.fillRoundedRectangle (bR, 3.0f);
+                        g.setColour (TabLogicTheme::kCreamText);
+                        g.setFont (TabLogicTheme::lcdFont (8.0f));
+                        g.drawText ("Bounce", bR.toNearestInt(), juce::Justification::centred);
+
+                        const juce::String tkLbl = (curT >= nTakes ? "Comp v" : ("T" + juce::String (curT + 1) + "/" + juce::String (nTakes) + " v"));
+                        juce::Rectangle<float> tkR (r.getRight() - 113.0f, r.getY() + 1.5f, 57.0f, 13.0f);
+                        g.setColour (TabLogicTheme::kAmberTape.darker (0.28f));
+                        g.fillRoundedRectangle (tkR, 3.0f);
+                        g.setColour (TabLogicTheme::kCreamText);
+                        g.drawText (tkLbl, tkR.toNearestInt(), juce::Justification::centred);
+                    }
+                    else if (r.getWidth() >= 76.0f)
+                    {
+                        const juce::String tkLbl = (curT >= nTakes ? "Comp" : ("T" + juce::String (curT + 1) + "/" + juce::String (nTakes)))
+                                                   + (exp ? " ^" : " v");
+                        juce::Rectangle<float> tkR (r.getRight() - 66.0f, r.getY() + 1.5f, 62.0f, 13.0f);
+                        g.setColour (TabLogicTheme::kAmberTape.darker (0.28f));
+                        g.fillRoundedRectangle (tkR, 3.0f);
+                        g.setColour (TabLogicTheme::kCreamText);
+                        g.setFont (TabLogicTheme::lcdFont (8.2f));
+                        g.drawText (tkLbl, tkR.toNearestInt(), juce::Justification::centred);
+                    }
                 }
+            }
+            if (isTakeFolderClip)
+            {
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.88f));
+                g.drawRoundedRectangle (r, 5.5f, 1.4f);
             }
 
             auto body = r.withTrimmedTop (17.0f).reduced (2.0f, 2.0f);
@@ -3635,6 +3839,29 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
+    // Click-and-Drag Multi-Track / Multi-Region Marquee Selection Box!
+    if (dragMode == DragMode::MarqueeSelect && ! marqueeRect.isEmpty())
+    {
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.16f));
+        g.fillRoundedRectangle (marqueeRect, 3.0f);
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.92f));
+        g.drawRoundedRectangle (marqueeRect, 3.0f, 1.35f);
+    }
+
+    // Compact Multi-Selection HUD pill in top-right of grid when >1 regions are selected!
+    if (selectedClips.size() > 1)
+    {
+        juce::Rectangle<float> hud (bounds.getWidth() - 292.0f, getTracksY() + 6.0f, 282.0f, 22.0f);
+        g.setColour (TabLogicTheme::kForestBg.darker (0.30f).withAlpha (0.92f));
+        g.fillRoundedRectangle (hud, 5.0f);
+        g.setColour (TabLogicTheme::kAmberTape);
+        g.drawRoundedRectangle (hud, 5.0f, 1.1f);
+        g.setColour (TabLogicTheme::kLcdText);
+        g.setFont (TabLogicTheme::lcdFont (9.2f));
+        g.drawText (juce::String (static_cast<int> (selectedClips.size())) + " REGIONS SELECTED  |  Drag: Move  |  Del: Delete",
+                    hud.toNearestInt(), juce::Justification::centred);
+    }
+
     // Header / grid vertical divider + soft pro studio drop shadow onto Arrangement grid
     {
         juce::ColourGradient shadow (juce::Colours::black.withAlpha (0.32f), kHeaderW, 0.0f,
@@ -3791,7 +4018,7 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     ClipHitZone zone = ClipHitZone::None;
     if (findClipAt (e.position, ti, zone) != nullptr)
     {
-        if (zone == ClipHitZone::TakeBadge)
+        if (zone == ClipHitZone::TakeDisclosure || zone == ClipHitZone::TakeBadge || zone == ClipHitZone::TakeBounceBtn)
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
         else if (zone == ClipHitZone::RightEdge || zone == ClipHitZone::FadeInHandle
                  || zone == ClipHitZone::FadeOutHandle || zone == ClipHitZone::WarpMarker)
@@ -4314,7 +4541,23 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     {
         setSelectedTrackIndex (hitTrack);
         if (onTrackSelected) onTrackSelected (hitTrack);
-        selectedClip = clip;
+        if (e.mods.isShiftDown())
+        {
+            if (selectedClips.count (clip) > 0) selectedClips.erase (clip);
+            else                                selectedClips.insert (clip);
+            selectedClip = selectedClips.empty() ? nullptr : clip;
+        }
+        else if (selectedClips.count (clip) == 0)
+        {
+            selectedClips.clear();
+            selectedClips.insert (clip);
+            selectedTrackIndices = { hitTrack };
+            selectedClip = clip;
+        }
+        else
+        {
+            selectedClip = clip;
+        }
         if (onClipSelected) onClipSelected (selectedClip);
 
         if (e.mods.isPopupMenu())
@@ -4332,19 +4575,36 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             return;
         }
 
-        if (zone == ClipHitZone::TakeBadge)
+        if (zone == ClipHitZone::TakeDisclosure)
         {
             if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
             {
-                // Logic Pro Take Folder disclosure: Left-click toggles Take Lanes; Opt/Right-click opens menu!
-                if (e.mods.isAltDown() || e.mods.isPopupMenu())
-                    showTakeFolderMenu (*wc, hitTrack);
-                else
-                {
-                    TabLogicAudioRecording::setTakeFolderExpanded (*wc, ! TabLogicAudioRecording::isTakeFolderExpanded (*wc));
-                    repaint();
-                }
+                TabLogicAudioRecording::setTakeFolderExpanded (*wc, ! TabLogicAudioRecording::isTakeFolderExpanded (*wc));
+                repaint();
             }
+            return;
+        }
+
+        if (zone == ClipHitZone::TakeBounceBtn)
+        {
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+            {
+                juce::String msg;
+                if (TabLogicAudioRecording::flattenAndBounceTakeFolder (*wc, &msg))
+                {
+                    waveformPeaksCache.clear();
+                    if (onMixChanged) onMixChanged();
+                    if (onStatusMessage && msg.isNotEmpty()) onStatusMessage (msg);
+                }
+                repaint();
+            }
+            return;
+        }
+
+        if (zone == ClipHitZone::TakeBadge)
+        {
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+                showTakeFolderMenu (*wc, hitTrack);
             return;
         }
 
@@ -4427,13 +4687,19 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         dragOriginStartSec = clip->getPosition().getStart().inSeconds();
         dragOriginLenSec = clip->getPosition().getLength().inSeconds();
         dragClickOffsetSec = xToTime (e.position.x, gridX, gridW) - dragOriginStartSec;
+        multiDragOrigins.clear();
+        if (selectedClips.size() > 1 && selectedClips.count (clip) > 0)
+            for (auto* sc : selectedClips)
+                multiDragOrigins.push_back ({ sc, sc->getPosition().getStart().inSeconds() });
         dragMode = (zone == ClipHitZone::RightEdge) ? DragMode::ResizeClip : DragMode::MoveClip;
         repaint();
         return;
     }
 
-    // 5. Empty grid click -> Right-click Grid Menu (Create MIDI Region / Import Audio) OR seek playhead!
+    // 5. Empty grid click -> Right-click Grid Menu OR Click-and-Drag Marquee Selection across tracks/regions!
     selectedClip = nullptr;
+    selectedClips.clear();
+    selectedTrackIndices.clear();
     if (onClipSelected) onClipSelected (nullptr);
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
@@ -4442,6 +4708,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         if (ti >= 0 && ti < tracks.size())
         {
             setSelectedTrackIndex (ti);
+            selectedTrackIndices.insert (ti);
             if (onTrackSelected) onTrackSelected (ti);
         }
         const double clickSec = xToTime (e.position.x, gridX, gridW);
@@ -4451,7 +4718,9 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             repaint();
             return;
         }
-        dragMode = DragMode::ScrubPlayhead;
+        marqueeStartPos = e.position;
+        marqueeRect = {};
+        dragMode = DragMode::MarqueeSelect;
         edit.getTransport().setPosition (te::TimePosition::fromSeconds (clickSec));
         repaint();
     }
@@ -4466,6 +4735,44 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     if (dragMode == DragMode::ScrubPlayhead)
     {
         edit.getTransport().setPosition (te::TimePosition::fromSeconds (xToTime (e.position.x, gridX, gridW)));
+        repaint();
+    }
+    else if (dragMode == DragMode::MarqueeSelect)
+    {
+        if (e.position.getDistanceFrom (marqueeStartPos) > 4.0f)
+        {
+            marqueeRect = juce::Rectangle<float>::leftTopRightBottom (
+                juce::jmax (gridX, juce::jmin (marqueeStartPos.x, e.position.x)),
+                juce::jmax (getTracksY(), juce::jmin (marqueeStartPos.y, e.position.y)),
+                juce::jmin (static_cast<float> (getWidth()), juce::jmax (marqueeStartPos.x, e.position.x)),
+                juce::jmin (static_cast<float> (getHeight()), juce::jmax (marqueeStartPos.y, e.position.y)));
+
+            selectedClips.clear();
+            selectedTrackIndices.clear();
+            selectedClip = nullptr;
+            auto tracks = TrackSendsState::getMusicalTracks (edit);
+            for (int ti = 0; ti < tracks.size(); ++ti)
+            {
+                const float ty = getTrackRowY (ti, tracks);
+                juce::Rectangle<float> rowR (gridX, ty, gridW, trackHeight);
+                if (marqueeRect.intersects (rowR))
+                {
+                    selectedTrackIndices.insert (ti);
+                    for (auto* c : tracks[ti]->getClips())
+                    {
+                        const float rx1 = timeToX (c->getPosition().getStart().inSeconds(), gridX, gridW);
+                        const float rx2 = timeToX (c->getPosition().getEnd().inSeconds(), gridX, gridW);
+                        juce::Rectangle<float> cr (rx1, ty + 5.0f, juce::jmax (14.0f, rx2 - rx1), trackHeight - 10.0f);
+                        if (marqueeRect.intersects (cr))
+                        {
+                            selectedClips.insert (c);
+                            if (selectedClip == nullptr) selectedClip = c;
+                        }
+                    }
+                }
+            }
+            if (onClipSelected) onClipSelected (selectedClip);
+        }
         repaint();
     }
     else if (dragMode == DragMode::DrawCycle)
@@ -4687,7 +4994,16 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     {
         const double rawStart = juce::jmax (0.0, xToTime (e.position.x, gridX, gridW) - dragClickOffsetSec);
         const double snappedStart = std::round (rawStart / secPerBeat) * secPerBeat;
-        draggedClip->setStart (te::TimePosition::fromSeconds (snappedStart), false, true);
+        if (multiDragOrigins.size() > 1)
+        {
+            const double deltaSec = snappedStart - dragOriginStartSec;
+            for (const auto& [sc, origS] : multiDragOrigins)
+                sc->setStart (te::TimePosition::fromSeconds (juce::jmax (0.0, origS + deltaSec)), false, true);
+        }
+        else
+        {
+            draggedClip->setStart (te::TimePosition::fromSeconds (snappedStart), false, true);
+        }
         repaint();
     }
     else if (dragMode == DragMode::ResizeClip && draggedClip != nullptr)
@@ -4772,6 +5088,8 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
     }
 
     dragMode = DragMode::None;
+    marqueeRect = {};
+    multiDragOrigins.clear();
     draggedClip = nullptr;
     draggedTrackIdx = -1;
     draggedAutoPointIdx = -1;

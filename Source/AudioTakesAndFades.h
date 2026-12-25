@@ -216,74 +216,275 @@ namespace TabLogicAudioRecording
         clip.state.setProperty ("takeFolderExpanded", expanded, nullptr);
     }
 
+    /** Helper: extracts every underlying audio WAV file from a WaveAudioClip (whether single clip or existing Take Folder). */
+    inline void collectAllTakeFiles (te::WaveAudioClip& clip, juce::Array<juce::File>& outFiles)
+    {
+        if (clip.hasAnyTakes() && clip.getNumTakes (false) > 0)
+        {
+            const auto takesTree = clip.getCompManager().getTakesTree();
+            const int nBase = clip.getNumTakes (false);
+            for (int i = 0; i < nBase && i < takesTree.getNumChildren(); ++i)
+            {
+                const auto src = takesTree.getChild (i).getProperty (te::IDs::source).toString();
+                juce::File f = juce::File::isAbsolutePath (src)
+                                   ? juce::File (src)
+                                   : te::SourceFileReference::findFileFromString (clip.edit, src);
+                if (f.existsAsFile())
+                    outFiles.addIfNotAlreadyThere (f);
+            }
+        }
+        if (outFiles.isEmpty())
+        {
+            const auto f = clip.getCurrentSourceFile().existsAsFile()
+                               ? clip.getCurrentSourceFile()
+                               : clip.getOriginalFile();
+            if (f.existsAsFile())
+                outFiles.addIfNotAlreadyThere (f);
+        }
+    }
+
     /**
-     * Packs overlapping WaveAudioClips on a track into a single Logic Pro–style Take Folder clip!
-     * Returns the resulting master Take Folder clip (or nullptr if fewer than 2 overlapping clips).
+     * Packs ALL overlapping WaveAudioClips on a track into Logic Pro–style Take Folder(s)!
+     * Preserves every existing take if one of the overlapping clips is already a Take Folder.
+     * Returns the resulting Take Folder clip (or nullptr if fewer than 2 overlapping clips).
      */
     inline te::WaveAudioClip* packOverlappingClipsIntoTakes (te::AudioTrack& track)
     {
-        std::vector<te::WaveAudioClip*> waves;
-        for (auto* c : track.getClips())
-            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
-                waves.push_back (wc);
+        te::WaveAudioClip* lastFolder = nullptr;
 
-        if (waves.size() < 2)
-            return nullptr;
-
-        std::sort (waves.begin(), waves.end(), [] (const te::WaveAudioClip* a, const te::WaveAudioClip* b)
+        for (int pass = 0; pass < 16; ++pass)
         {
-            return a->getPosition().getStart() < b->getPosition().getStart();
-        });
+            std::vector<te::WaveAudioClip*> waves;
+            for (auto* c : track.getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    waves.push_back (wc);
 
-        te::WaveAudioClip* primary = nullptr;
-        std::vector<te::WaveAudioClip*> toAbsorb;
-
-        for (size_t i = 0; i < waves.size(); ++i)
-        {
-            auto* base = waves[i];
-            const auto baseRange = base->getPosition().time;
-            std::vector<te::WaveAudioClip*> group;
-            for (size_t j = i + 1; j < waves.size(); ++j)
-            {
-                if (baseRange.overlaps (waves[j]->getPosition().time))
-                    group.push_back (waves[j]);
-            }
-            if (! group.empty())
-            {
-                primary = base;
-                toAbsorb = std::move (group);
+            if (waves.size() < 2)
                 break;
+
+            std::sort (waves.begin(), waves.end(), [] (const te::WaveAudioClip* a, const te::WaveAudioClip* b)
+            {
+                return a->getPosition().getStart() < b->getPosition().getStart();
+            });
+
+            te::WaveAudioClip* primary = nullptr;
+            std::vector<te::WaveAudioClip*> toAbsorb;
+
+            for (size_t i = 0; i < waves.size(); ++i)
+            {
+                auto* base = waves[i];
+                const auto baseRange = base->getPosition().time;
+                std::vector<te::WaveAudioClip*> group;
+                for (size_t j = i + 1; j < waves.size(); ++j)
+                {
+                    if (baseRange.overlaps (waves[j]->getPosition().time))
+                        group.push_back (waves[j]);
+                }
+                if (! group.empty())
+                {
+                    // Prefer keeping an existing Take Folder as primary so existing Comps stay intact!
+                    primary = base;
+                    for (auto* g : group)
+                        if (g->hasAnyTakes() && g->getNumTakes (false) > primary->getNumTakes (false))
+                            primary = g;
+
+                    toAbsorb.clear();
+                    if (base != primary) toAbsorb.push_back (base);
+                    for (auto* g : group)
+                        if (g != primary) toAbsorb.push_back (g);
+                    break;
+                }
+            }
+
+            if (primary == nullptr || toAbsorb.empty())
+                break;
+
+            // Ensure primary's original file is recorded as Take 1 if it wasn't already a Take Folder
+            if (! primary->hasAnyTakes())
+            {
+                const auto firstFile = primary->getCurrentSourceFile().existsAsFile()
+                                           ? primary->getCurrentSourceFile()
+                                           : primary->getOriginalFile();
+                if (firstFile.existsAsFile())
+                    primary->addTake (firstFile);
+            }
+
+            double minStart = primary->getPosition().getStart().inSeconds();
+            double maxEnd   = primary->getPosition().getEnd().inSeconds();
+            for (auto* other : toAbsorb)
+            {
+                juce::Array<juce::File> otherFiles;
+                collectAllTakeFiles (*other, otherFiles);
+                for (const auto& f : otherFiles)
+                    primary->addTake (f);
+
+                minStart = juce::jmin (minStart, other->getPosition().getStart().inSeconds());
+                maxEnd   = juce::jmax (maxEnd,   other->getPosition().getEnd().inSeconds());
+                other->removeFromParent();
+            }
+
+            primary->setStart (te::TimePosition::fromSeconds (minStart), false, true);
+            primary->setLength (te::TimeDuration::fromSeconds (juce::jmax (0.25, maxEnd - minStart)), true);
+            const int numTakes = primary->getNumTakes (false);
+            if (numTakes > 0 && ! primary->getCompManager().isCurrentTakeComp())
+                primary->setCurrentTake (numTakes - 1);
+            setTakeFolderExpanded (*primary, true);
+            lastFolder = primary;
+        }
+
+        // Also auto-expand any native Cycle Take Folder that already has 2+ takes!
+        if (lastFolder == nullptr)
+        {
+            for (auto* c : track.getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    if (wc->hasAnyTakes() && wc->getNumTakes (false) > 1)
+                    {
+                        setTakeFolderExpanded (*wc, true);
+                        lastFolder = wc;
+                    }
+        }
+        return lastFolder;
+    }
+
+    /**
+     * Logic Pro "Flatten & Merge (Bounce Down)":
+     * Bounces the active Take or Quick-Swipe Comp into a single clean 24-bit WAV file
+     * (applying clean 10ms equal-power crossfades across Comp slice boundaries!),
+     * replaces the Take Folder with that clean bounced clip, and collapses the lanes!
+     */
+    inline bool flattenAndBounceTakeFolder (te::WaveAudioClip& clip, juce::String* outMsg = nullptr)
+    {
+        if (! clip.hasAnyTakes() || clip.getNumTakes (false) < 1)
+            return false;
+
+        auto& cm = clip.getCompManager();
+        const bool isComp = cm.isCurrentTakeComp();
+        const int curTake = clip.getCurrentTake();
+        const auto takesTree = cm.getTakesTree();
+        const int nBase = clip.getNumTakes (false);
+
+        // If a single whole Take is selected (not a multi-slice Comp), simply flatten directly to that Take!
+        if (! isComp)
+        {
+            cm.flattenTake (juce::jlimit (0, juce::jmax (0, nBase - 1), curTake), false);
+            setTakeFolderExpanded (clip, false);
+            clip.edit.restartPlayback();
+            if (outMsg != nullptr)
+                *outMsg = "Bounced down Take " + juce::String (curTake + 1) + " into a clean single audio clip!";
+            return true;
+        }
+
+        // Render the Quick-Swipe Comp into a single clean WAV with smooth 10ms crossfades at every splice!
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        auto resolveTakeFile = [&] (int takeIdx) -> juce::File
+        {
+            if (takeIdx < 0 || takeIdx >= takesTree.getNumChildren()) return {};
+            const auto src = takesTree.getChild (takeIdx).getProperty (te::IDs::source).toString();
+            return juce::File::isAbsolutePath (src)
+                       ? juce::File (src)
+                       : te::SourceFileReference::findFileFromString (clip.edit, src);
+        };
+
+        // Determine sample rate & channel count from first valid take
+        double sr = 48000.0;
+        int nCh = 2;
+        juce::File refFile;
+        for (int t = 0; t < nBase; ++t)
+        {
+            auto f = resolveTakeFile (t);
+            if (f.existsAsFile())
+            {
+                if (auto r = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (f)))
+                {
+                    sr = r->sampleRate > 8000.0 ? r->sampleRate : 48000.0;
+                    nCh = juce::jlimit (1, 2, static_cast<int> (r->numChannels));
+                    refFile = f;
+                    break;
+                }
+            }
+        }
+        if (! refFile.existsAsFile())
+        {
+            cm.flattenTake (curTake, false);
+            setTakeFolderExpanded (clip, false);
+            return true;
+        }
+
+        const double clipLenSec = juce::jmax (0.1, clip.getPosition().getLength().inSeconds());
+        const int totalSamples = static_cast<int> (std::ceil (clipLenSec * sr));
+        juce::AudioBuffer<float> outBuf (nCh, totalSamples);
+        outBuf.clear();
+
+        // Preload each base take buffer
+        std::vector<juce::AudioBuffer<float>> takeBufs (static_cast<size_t> (nBase));
+        for (int t = 0; t < nBase; ++t)
+        {
+            auto f = resolveTakeFile (t);
+            if (auto r = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (f)))
+            {
+                const int len = static_cast<int> (juce::jmin<juce::int64> (r->lengthInSamples, totalSamples));
+                takeBufs[static_cast<size_t> (t)].setSize (nCh, len);
+                r->read (&takeBufs[static_cast<size_t> (t)], 0, len, 0, true, nCh > 1);
             }
         }
 
-        if (primary == nullptr || toAbsorb.empty())
-            return nullptr;
+        const auto activeCompTree = cm.getActiveTakeTree();
+        const int xfadeSamps = juce::jmax (32, static_cast<int> (sr * 0.010)); // 10ms click-free splice crossfade
+        const int numSecs = activeCompTree.getNumChildren();
 
-        // Ensure primary's original file is recorded as Take 1 if it wasn't already a take folder
-        if (! primary->hasAnyTakes())
+        for (int si = 0; si < numSecs; ++si)
         {
-            const auto firstFile = primary->getOriginalFile();
-            if (firstFile.existsAsFile())
-                primary->addTake (firstFile);
+            auto sec = activeCompTree.getChild (si);
+            const int tkIdx = juce::jlimit (0, juce::jmax (0, nBase - 1), static_cast<int> (sec.getProperty (te::IDs::takeIndex, 0)));
+            const auto rng = cm.getSectionTimes (sec);
+            const int s0 = juce::jlimit (0, totalSamples, static_cast<int> (std::floor (rng.getStart() * sr)));
+            const int s1 = juce::jlimit (s0, totalSamples, static_cast<int> (std::ceil (rng.getEnd() * sr)));
+            const auto& tb = takeBufs[static_cast<size_t> (tkIdx)];
+            if (tb.getNumSamples() <= 0 || s1 <= s0) continue;
+
+            const int extStart = juce::jmax (0, s0 - (si > 0 ? xfadeSamps / 2 : 0));
+            const int extEnd   = juce::jmin (totalSamples, s1 + (si + 1 < numSecs ? xfadeSamps / 2 : 0));
+
+            for (int i = extStart; i < extEnd; ++i)
+            {
+                if (i >= tb.getNumSamples()) break;
+                float g = 1.0f;
+                if (si > 0 && i < s0 + xfadeSamps / 2)
+                    g *= juce::jlimit (0.0f, 1.0f, static_cast<float> (i - extStart) / static_cast<float> (juce::jmax (1, xfadeSamps)));
+                if (si + 1 < numSecs && i >= s1 - xfadeSamps / 2)
+                    g *= juce::jlimit (0.0f, 1.0f, static_cast<float> (extEnd - i) / static_cast<float> (juce::jmax (1, xfadeSamps)));
+
+                for (int ch = 0; ch < nCh; ++ch)
+                    outBuf.addSample (ch, i, tb.getSample (juce::jmin (ch, tb.getNumChannels() - 1), i) * g);
+            }
         }
 
-        double maxEnd = primary->getPosition().getEnd().inSeconds();
-        for (auto* other : toAbsorb)
-        {
-            const auto f = other->getOriginalFile();
-            if (f.existsAsFile())
-                primary->addTake (f);
-            maxEnd = juce::jmax (maxEnd, other->getPosition().getEnd().inSeconds());
-            other->removeFromParent();
-        }
+        auto outDir = refFile.getParentDirectory().getChildFile ("Bounced_Comps");
+        outDir.createDirectory();
+        auto bouncedFile = outDir.getChildFile (clip.getName().replaceCharacters (" /\\:", "____")
+                                                + "_Comp_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+        juce::WavAudioFormat wavFmt;
+        std::unique_ptr<juce::OutputStream> os (bouncedFile.createOutputStream());
+        if (os == nullptr) return false;
+        auto writer = wavFmt.createWriterFor (os, juce::AudioFormatWriterOptions()
+                                                      .withSampleRate (sr)
+                                                      .withNumChannels (nCh)
+                                                      .withBitsPerSample (24));
+        if (writer == nullptr) return false;
+        writer->writeFromAudioSampleBuffer (outBuf, 0, totalSamples);
+        writer.reset();
 
-        const double startS = primary->getPosition().getStart().inSeconds();
-        primary->setLength (te::TimeDuration::fromSeconds (juce::jmax (0.25, maxEnd - startS)), true);
-        const int numTakes = primary->getNumTakes (false);
-        if (numTakes > 0)
-            primary->setCurrentTake (numTakes - 1);
-        setTakeFolderExpanded (*primary, true);
-        return primary;
+        clip.clearTakes();
+        clip.getSourceFileReference().setToFile (bouncedFile, te::SourceFileReference::PathStyle::chooseBest, false);
+        clip.setOffset ({});
+        setTakeFolderExpanded (clip, false);
+        clip.edit.restartPlayback();
+
+        if (outMsg != nullptr)
+            *outMsg = "Bounced down Quick-Swipe Comp (" + juce::String (numSecs) + " sections) -> " + bouncedFile.getFileName();
+        return true;
     }
 
     /**
