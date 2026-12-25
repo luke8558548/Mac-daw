@@ -109,6 +109,9 @@ namespace
         kTransCountIn2Beats,
         kTransCountIn1Bar,
         kTransCountIn2Bars,
+        kTransOverlapTakeFolder,
+        kTransOverlapLayerTracks,
+        kTransOverlapReplace,
         kTransLowLatency,
         kTransBpmUp,
         kTransBpmDown,
@@ -242,6 +245,8 @@ MainComponent::MainComponent()
     addAndMakeVisible (playBtn);
 
     recBtn.onClick = [this] { onRecordToggle(); };
+    recBtn.onRightClick = [this] { showRecordModePopupMenu(); };
+    recBtn.setTooltip ("Record (R)  |  Right-click for Overlapping Audio Mode (Take Folder / Layer to Tracks / Replace)");
     addAndMakeVisible (recBtn);
 
     captureMidiBtn.onClick = [this] { captureRecentMidiNotes(); };
@@ -446,6 +451,26 @@ void MainComponent::buildWorkspaceViews()
         setBottomPane (isAud ? BottomPane::AudioEditor : BottomPane::PianoRoll);
     };
     timelineView->onAddTrack           = [this] { showNewTrackDialog(); };
+    timelineView->onImportAudioAtPosition = [this] (int ti, double startSec)
+    {
+        activeFileChooser = std::make_unique<juce::FileChooser> (
+            "Import Audio File onto Track",
+            juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+            "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a");
+        juce::Component::SafePointer<MainComponent> safeThis (this);
+        activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safeThis, ti, startSec] (const juce::FileChooser& fc)
+            {
+                if (safeThis == nullptr) return;
+                const auto f = fc.getResult();
+                if (f.existsAsFile() && safeThis->timelineView != nullptr)
+                {
+                    safeThis->timelineView->importMediaFile (f, ti, startSec);
+                    if (safeThis->inspectorView) safeThis->inspectorView->refreshFromEdit();
+                    safeThis->syncStatusLabel.setText ("Imported " + f.getFileName(), juce::dontSendNotification);
+                }
+            });
+    };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
     timelineView->onStatusMessage      = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
@@ -1169,6 +1194,19 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         ciMenu.addItem (kTransCountIn2Bars,  "2 Bars",                    true, curCi == te::Edit::CountIn::twoBar);
         m.addSubMenu ("Count-In", ciMenu);
 
+        {
+            const auto ov = TabLogicAudioRecording::getAudioOverlapMode (*edit);
+            juce::PopupMenu ovMenu;
+            ovMenu.addSectionHeader ("LOGIC PRO AUDIO RECORDING / LAYERING");
+            ovMenu.addItem (kTransOverlapTakeFolder,  "Create Take Folder (Quick-Swipe Comp)  [Logic Default]",
+                            true, ov == TabLogicAudioRecording::AudioOverlapMode::CreateTakeFolder);
+            ovMenu.addItem (kTransOverlapLayerTracks, "Layer to Parallel Tracks (Vocal Doubles / Harmonies)",
+                            true, ov == TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks);
+            ovMenu.addItem (kTransOverlapReplace,     "Replace / Punch-In",
+                            true, ov == TabLogicAudioRecording::AudioOverlapMode::Replace);
+            m.addSubMenu ("Overlapping Audio Recording", ovMenu);
+        }
+
         m.addItem (kTransLowLatency, "Low-Latency Monitoring Mode",       true, lowLatencyMode);
         m.addSeparator();
         m.addSectionHeader ("TEMPO");
@@ -1419,6 +1457,21 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTransCountIn2Beats: setCountInMode (te::Edit::CountIn::twoBeat); break;
         case kTransCountIn1Bar:   setCountInMode (te::Edit::CountIn::oneBar);  break;
         case kTransCountIn2Bars:  setCountInMode (te::Edit::CountIn::twoBar);  break;
+        case kTransOverlapTakeFolder:
+            TabLogicAudioRecording::setAudioOverlapMode (*edit, TabLogicAudioRecording::AudioOverlapMode::CreateTakeFolder);
+            menuItemsChanged();
+            syncStatusLabel.setText ("Audio Recording Mode: Create Logic Take Folder (Quick-Swipe Comping)", juce::dontSendNotification);
+            break;
+        case kTransOverlapLayerTracks:
+            TabLogicAudioRecording::setAudioOverlapMode (*edit, TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks);
+            menuItemsChanged();
+            syncStatusLabel.setText ("Audio Recording Mode: Layer Overlapping Passes to Parallel Tracks (Doubles / Harmonies)", juce::dontSendNotification);
+            break;
+        case kTransOverlapReplace:
+            TabLogicAudioRecording::setAudioOverlapMode (*edit, TabLogicAudioRecording::AudioOverlapMode::Replace);
+            menuItemsChanged();
+            syncStatusLabel.setText ("Audio Recording Mode: Replace / Punch-In", juce::dontSendNotification);
+            break;
         case kTransLowLatency:    toggleLowLatencyMode(); break;
         case kTransBpmUp:      adjustBpm (1.0); break;
         case kTransBpmDown:  adjustBpm (-1.0); break;
@@ -1604,6 +1657,12 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputC
                     monoChunk[static_cast<size_t> (i)] *= inv;
             }
             tunerCard.pushSamples (monoChunk.data(), n, sr);
+            float blkPeak = 0.0f;
+            for (int i = 0; i < n; ++i)
+                blkPeak = juce::jmax (blkPeak, std::abs (monoChunk[static_cast<size_t> (i)]));
+            float cur = liveAudioInputPeak.load (std::memory_order_relaxed);
+            while (blkPeak > cur && ! liveAudioInputPeak.compare_exchange_weak (cur, blkPeak, std::memory_order_relaxed))
+            {}
         }
 
         offset += n;
@@ -1999,6 +2058,9 @@ void MainComponent::timerCallback()
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     while (! recentLiveNotes.empty() && (nowSec - recentLiveNotes.front().timeSec) > 60.0)
         recentLiveNotes.erase (recentLiveNotes.begin());
+
+    if (timelineView != nullptr)
+        timelineView->pushLiveRecordPeak (liveAudioInputPeak.exchange (0.0f, std::memory_order_relaxed));
 
     if (boundMasterMeasurer != nullptr)
     {
@@ -2523,11 +2585,85 @@ void MainComponent::onRewindToStart()
 void MainComponent::onPlayToggle()
 {
     auto& transport = edit->getTransport();
-    if (transport.isPlaying())
+    const bool wasRec = transport.isRecording();
+    if (transport.isPlaying() || wasRec)
+    {
         transport.stop (false, false);
+        if (wasRec)
+            finishRecordingAndApplyOverlapMode();
+    }
     else
+    {
         transport.play (false);
+    }
     updateToolbarStates();
+}
+
+void MainComponent::finishRecordingAndApplyOverlapMode()
+{
+    if (edit == nullptr) return;
+    auto applyNow = [safeThis = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (safeThis == nullptr || safeThis->edit == nullptr) return;
+        const auto mode = TabLogicAudioRecording::getAudioOverlapMode (*safeThis->edit);
+        int packedFolders = 0, layeredTracks = 0;
+
+        for (auto* tr : TrackSendsState::getMusicalTracks (*safeThis->edit))
+        {
+            if (! TabLogicAudioRecording::isAudioTrack (*tr))
+                continue;
+            if (mode == TabLogicAudioRecording::AudioOverlapMode::CreateTakeFolder)
+            {
+                // Pack overlapping passes into a Take Folder (and auto-expand Cycle Take Folders!)
+                if (TabLogicAudioRecording::packOverlappingClipsIntoTakes (*tr) != nullptr)
+                    ++packedFolders;
+                for (auto* c : tr->getClips())
+                    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                        if (wc->hasAnyTakes() && wc->getNumTakes (false) > 1)
+                            TabLogicAudioRecording::setTakeFolderExpanded (*wc, true);
+            }
+            else if (mode == TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks)
+            {
+                layeredTracks += TabLogicAudioRecording::layerOverlappingClipsToNewTracks (*safeThis->edit, *tr);
+            }
+        }
+
+        if (safeThis->inspectorView) safeThis->inspectorView->refreshFromEdit();
+        if (safeThis->activeBottomPane == BottomPane::Mixer && safeThis->mixerView)
+            safeThis->mixerView->rebuildStrips();
+        if (safeThis->timelineView) safeThis->timelineView->repaint();
+
+        if (packedFolders > 0)
+            safeThis->syncStatusLabel.setText ("Stacked takes into Logic Take Folder - click to select or drag across lanes to Quick-Swipe Comp!", juce::dontSendNotification);
+        else if (layeredTracks > 0)
+            safeThis->syncStatusLabel.setText ("Layered " + juce::String (layeredTracks) + " new parallel audio track(s) (playing simultaneously)!", juce::dontSendNotification);
+    };
+
+    applyNow();
+    // Run a brief post-flush pass once Tracktion finalizes newly recorded WAV clips on disk
+    juce::Timer::callAfterDelay (110, applyNow);
+}
+
+void MainComponent::showRecordModePopupMenu()
+{
+    const auto ov = TabLogicAudioRecording::getAudioOverlapMode (*edit);
+    juce::PopupMenu m;
+    m.addSectionHeader ("OVERLAPPING AUDIO RECORDING (LOGIC PRO)");
+    m.addItem (1, "Create Take Folder (Quick-Swipe Comp)  [Default]",
+               true, ov == TabLogicAudioRecording::AudioOverlapMode::CreateTakeFolder);
+    m.addItem (2, "Layer to Parallel Tracks (Doubles / Harmonies)",
+               true, ov == TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks);
+    m.addItem (3, "Replace / Punch-In",
+               true, ov == TabLogicAudioRecording::AudioOverlapMode::Replace);
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&recBtn), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id <= 0) return;
+        if (id == 1)      safeThis->menuItemSelected (kTransOverlapTakeFolder, 4);
+        else if (id == 2) safeThis->menuItemSelected (kTransOverlapLayerTracks, 4);
+        else if (id == 3) safeThis->menuItemSelected (kTransOverlapReplace, 4);
+    });
 }
 
 void MainComponent::onRecordToggle()
@@ -2536,11 +2672,7 @@ void MainComponent::onRecordToggle()
     if (transport.isRecording())
     {
         transport.stop (false, false);
-        // Auto-stack overlapping recorded passes into a Take Folder on armed audio tracks!
-        for (auto* tr : TrackSendsState::getMusicalTracks (*edit))
-            if (TabLogicAudioRecording::isAudioTrack (*tr) && TabLogicAudioRecording::isTrackArmed (*edit, *tr))
-                TabLogicAudioRecording::packOverlappingClipsIntoTakes (*tr);
-        timelineView->repaint();
+        finishRecordingAndApplyOverlapMode();
     }
     else
     {
@@ -2558,6 +2690,7 @@ void MainComponent::onRecordToggle()
             if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
             timelineView->repaint();
         }
+        TabLogicAudioRecording::applyOverlapMergeModeToDevices (*edit, TabLogicAudioRecording::getAudioOverlapMode (*edit));
         transport.record (false);
     }
     updateToolbarStates();

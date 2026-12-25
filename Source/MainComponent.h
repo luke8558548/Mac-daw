@@ -338,6 +338,8 @@ private:
     void onRewindToStart();
     void onPlayToggle();
     void onRecordToggle();
+    void finishRecordingAndApplyOverlapMode();
+    void showRecordModePopupMenu();
     void onOpenProject();
     void onSaveAndSync();
     void onSaveProjectAs();
@@ -362,6 +364,7 @@ private:
     te::Engine engine { "TabLogicDAW", std::make_unique<TabLogicUIBehaviour>(), nullptr };
     std::unique_ptr<te::Edit> edit;
     std::atomic<double> audioSampleRate { 48000.0 };
+    std::atomic<float>  liveAudioInputPeak { 0.0f };
 
     // Flagship Vector Control Bar (Logic Pro segmented trays!)
     StudioIconButton inspToggleBtn  { "Inspector (I)",             StudioIconButton::Icon::Inspector,     TabLogicTheme::kMenuActive };

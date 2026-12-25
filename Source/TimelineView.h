@@ -65,6 +65,8 @@ public:
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
     bool deleteSelectedClip();
+    te::MidiClip* createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars = 4.0);
+    void pushLiveRecordPeak (float peak01) noexcept;
     void selectClip (te::Clip* clip) { selectedClip = clip; if (onClipSelected) onClipSelected (clip); repaint(); }
     bool setCycleToSelectedClip();
     int  getCachedWaveformBinsForFile (const juce::File& file);
@@ -93,6 +95,7 @@ public:
     std::function<void (int trackIdx)> onOpenClipInEditor;
     std::function<void ()>             onAddTrack;
     std::function<void ()>             onMixChanged;
+    std::function<void (int trackIdx, double startSec)> onImportAudioAtPosition;
     std::function<void (const juce::String&)> onStatusMessage;
 
 private:
@@ -160,6 +163,7 @@ private:
     const std::vector<float>& getWaveformPeaks (const juce::File& file);
     te::Clip* duplicateClipOntoTrack (te::Clip& src, double newStartSec);
     void showClipContextMenu (te::Clip& clip, int trackIdx);
+    void showEmptyGridContextMenu (int trackIdx, double clickSec);
 
     te::Edit& edit;
     int selectedTrackIdx = 0;
@@ -209,9 +213,13 @@ private:
     double cycleOrigEndSec = 0.0;
     bool cycleHasDragged = false;
 
-    // Live recording preview tracking
+    // Live recording preview tracking (scrolling real-time waveform + Cycle pass counter!)
     bool wasRecording = false;
     double recordStartSec = 0.0;
+    double lastRecPlayheadSec = 0.0;
+    int liveRecordPass = 1;
+    std::atomic<float> pendingLiveRecPeak { 0.0f };
+    std::vector<float> liveRecordPeaks;
 
     // Drag-and-drop highlight state
     bool isFileDragActive = false;

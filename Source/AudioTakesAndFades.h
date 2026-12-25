@@ -14,6 +14,36 @@ namespace te = tracktion;
  */
 namespace TabLogicAudioRecording
 {
+    /** Logic Pro Overlapping Audio Recording Modes */
+    enum class AudioOverlapMode
+    {
+        CreateTakeFolder = 0,       // Logic default: stack passes in collapsible Take Folder w/ Quick-Swipe Comp
+        LayerToParallelTracks = 1,  // Stack doubles/harmonies onto parallel playing tracks below
+        Replace = 2                 // Punch-in overwrite
+    };
+
+    inline AudioOverlapMode getAudioOverlapMode (const te::Edit& edit)
+    {
+        const int v = static_cast<int> (edit.state.getProperty ("audioOverlapMode", 0));
+        return static_cast<AudioOverlapMode> (juce::jlimit (0, 2, v));
+    }
+
+    inline void applyOverlapMergeModeToDevices (te::Edit& edit, AudioOverlapMode mode)
+    {
+        const auto modes = te::WaveInputDevice::getMergeModes();
+        if (modes.size() < 2) return;
+        const juce::String targetMode = (mode == AudioOverlapMode::Replace) ? modes[1] : modes[0];
+        for (auto* wi : edit.engine.getDeviceManager().getWaveInputDevices())
+            if (wi != nullptr)
+                wi->setMergeMode (targetMode);
+    }
+
+    inline void setAudioOverlapMode (te::Edit& edit, AudioOverlapMode mode)
+    {
+        edit.state.setProperty ("audioOverlapMode", static_cast<int> (mode), nullptr);
+        applyOverlapMergeModeToDevices (edit, mode);
+    }
+
     inline bool isAudioTrack (const te::AudioTrack& track)
     {
         if (track.state.getProperty ("trackKind", "").toString() == "audio")
@@ -69,12 +99,15 @@ namespace TabLogicAudioRecording
         if (chosen == nullptr)
             return false;
 
-        // Ensure WaveInputDevice uses overlay merge mode so multiple passes stack cleanly!
+        // Ensure WaveInputDevice uses the edit's active overlap merge mode (Overlay vs Replace)
         if (auto* waveDev = dynamic_cast<te::WaveInputDevice*> (&chosen->getInputDevice()))
         {
             const auto modes = te::WaveInputDevice::getMergeModes();
-            if (! modes.isEmpty())
-                waveDev->setMergeMode (modes[0]); // Overlay newly recorded clips onto edit
+            const auto ovMode = getAudioOverlapMode (edit);
+            if (modes.size() >= 2)
+                waveDev->setMergeMode (ovMode == AudioOverlapMode::Replace ? modes[1] : modes[0]);
+            else if (! modes.isEmpty())
+                waveDev->setMergeMode (modes[0]);
         }
 
         // Remove any previous wave input target on this track before binding the chosen one
@@ -251,6 +284,82 @@ namespace TabLogicAudioRecording
             primary->setCurrentTake (numTakes - 1);
         setTakeFolderExpanded (*primary, true);
         return primary;
+    }
+
+    /**
+     * Logic Pro–style Parallel Layering (Vocal Doubles / Harmonies / Stacked Guitars):
+     * Moves any overlapping WaveAudioClips on `track` onto newly created parallel audio tracks
+     * directly below so every recorded layer plays back simultaneously!
+     * Returns the number of new layered tracks created.
+     */
+    inline int layerOverlappingClipsToNewTracks (te::Edit& edit, te::AudioTrack& track)
+    {
+        std::vector<te::WaveAudioClip*> waves;
+        for (auto* c : track.getClips())
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                waves.push_back (wc);
+
+        if (waves.size() < 2)
+        {
+            // If Cycle recording packed multiple takes into 1 WaveAudioClip, unpack them to parallel tracks!
+            if (waves.size() == 1 && waves[0]->hasAnyTakes() && waves[0]->getNumTakes (false) > 1)
+            {
+                const int nT = waves[0]->getNumTakes (false);
+                waves[0]->unpackTakes (true);
+                return juce::jmax (0, nT - 1);
+            }
+            return 0;
+        }
+
+        std::sort (waves.begin(), waves.end(), [] (const te::WaveAudioClip* a, const te::WaveAudioClip* b)
+        {
+            return a->getPosition().getStart() < b->getPosition().getStart();
+        });
+
+        // Keep non-overlapping clips on the primary track; move overlapping passes onto new parallel tracks!
+        std::vector<te::WaveAudioClip*> kept;
+        std::vector<te::WaveAudioClip*> toLayer;
+        for (auto* wc : waves)
+        {
+            bool overlapsKept = false;
+            for (auto* k : kept)
+                if (k->getPosition().time.overlaps (wc->getPosition().time))
+                    { overlapsKept = true; break; }
+            if (overlapsKept) toLayer.push_back (wc);
+            else              kept.push_back (wc);
+        }
+
+        if (toLayer.empty())
+            return 0;
+
+        int createdCount = 0;
+        te::AudioTrack* insertAfter = &track;
+        const int baseCol = static_cast<int> (track.state.getProperty ("tabLogicColour", -1));
+        const float baseVol = track.getVolumePlugin() ? track.getVolumePlugin()->getVolumeDb() : 0.0f;
+
+        for (auto* ov : toLayer)
+        {
+            te::TrackInsertPoint tip (nullptr, insertAfter);
+            auto newTrack = edit.insertNewAudioTrack (tip, nullptr);
+            if (newTrack == nullptr) break;
+            insertAfter = newTrack.get();
+            ++createdCount;
+
+            newTrack->setName (track.getName() + " Layer " + juce::String (createdCount + 1));
+            newTrack->state.setProperty ("trackKind", "audio", nullptr);
+            if (baseCol >= 0)
+                newTrack->state.setProperty ("tabLogicColour", baseCol, nullptr);
+            if (auto* vp = newTrack->getVolumePlugin())
+                vp->setVolumeDb (baseVol);
+
+            const auto srcFile = ov->getOriginalFile();
+            const auto pos = ov->getPosition();
+            const auto nm = ov->getName();
+            if (srcFile.existsAsFile())
+                te::insertWaveClip (*newTrack, nm, srcFile, pos, te::DeleteExistingClips::no);
+            ov->removeFromParent();
+        }
+        return createdCount;
     }
 
     /**

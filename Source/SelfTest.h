@@ -1585,6 +1585,70 @@ namespace TabLogicSelfTest
                                  "Multi-Channel Hardware Rig Profiles (Focusrite Clarett 8PreX & Behringer 8-Ch)",
                                  "home=" + juce::String (homeOk ? 1 : 0) + ", church=" + juce::String (churchOk ? 1 : 0));
                     }
+
+                    // 4L. Double-Click MIDI Region Creation + Logic Take Folder & Parallel Layering
+                    {
+                        auto recEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("rec_takes.tracktionedit"));
+                        NewTrackSpec spMidi;
+                        spMidi.kind = NewTrackSpec::Kind::SoftwareInstrument;
+                        spMidi.count = 1;
+                        spMidi.namePrefix = "Keys";
+                        TabLogicTrackFactory::createTracks (*recEdit, spMidi);
+
+                        NewTrackSpec spAud;
+                        spAud.kind = NewTrackSpec::Kind::Audio;
+                        spAud.count = 1;
+                        spAud.namePrefix = "Lead Vocal";
+                        TabLogicTrackFactory::createTracks (*recEdit, spAud);
+
+                        TimelineView tl (*recEdit);
+                        tl.setSize (900, 320);
+                        auto* createdMidi = tl.createMidiRegionAtTime (0, 2.0, 4.0);
+                        const bool midiCreateOk = (createdMidi != nullptr && createdMidi->getPosition().getLength().inSeconds() > 7.5);
+
+                        // Create 2 overlapping audio takes on Track 2 and verify Parallel Layering creates Layer 2 track!
+                        auto wavA = tmpDir.getChildFile ("takeA.wav");
+                        auto wavB = tmpDir.getChildFile ("takeB.wav");
+                        juce::AudioBuffer<float> ab (1, 44100);
+                        for (int i = 0; i < 44100; ++i)
+                            ab.setSample (0, i, 0.3f * std::sin (2.0f * juce::MathConstants<float>::pi * 220.0f * static_cast<float> (i) / 44100.0f));
+                        for (const auto& wf : { wavA, wavB })
+                        {
+                            juce::WavAudioFormat fmt;
+                            std::unique_ptr<juce::OutputStream> os (wf.createOutputStream());
+                            if (os != nullptr)
+                            {
+                                auto w = fmt.createWriterFor (os, juce::AudioFormatWriterOptions()
+                                                                      .withSampleRate (44100.0)
+                                                                      .withNumChannels (1)
+                                                                      .withBitsPerSample (16));
+                                if (w != nullptr) w->writeFromAudioSampleBuffer (ab, 0, 44100);
+                            }
+                        }
+
+                        auto* voxTrack = TrackSendsState::getMusicalTracks (*recEdit).getLast();
+                        const int beforeTracks = TrackSendsState::getMusicalTracks (*recEdit).size();
+                        te::insertWaveClip (*voxTrack, "Vocal Take 1", wavA, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                        te::insertWaveClip (*voxTrack, "Vocal Take 2", wavB, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                        const int layered = TabLogicAudioRecording::layerOverlappingClipsToNewTracks (*recEdit, *voxTrack);
+                        const auto afterTracks = TrackSendsState::getMusicalTracks (*recEdit);
+                        const bool layerOk = (layered == 1
+                                              && afterTracks.size() == beforeTracks + 1
+                                              && afterTracks.getLast()->getClips().size() == 1);
+
+                        // Now test Logic Take Folder packing + Quick-Swipe Comping on Track 2!
+                        te::insertWaveClip (*voxTrack, "Vocal Pass 2", wavB, { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                        auto* tf = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*voxTrack);
+                        const bool tfOk = (tf != nullptr && tf->getNumTakes (false) == 2
+                                           && TabLogicAudioRecording::quickSwipeCompSection (*tf, 0, 0.1, 0.5)
+                                           && tf->getCompManager().isCurrentTakeComp());
+
+                        r.check (midiCreateOk && layerOk && tfOk,
+                                 "Grid MIDI Region Creation, Logic Take Folder Quick-Swipe Comp & Parallel Layering",
+                                 "midi=" + juce::String (midiCreateOk ? 1 : 0)
+                                 + ", layer=" + juce::String (layerOk ? 1 : 0)
+                                 + ", takeFolder=" + juce::String (tfOk ? 1 : 0));
+                    }
                 }
                 edit2.reset();
                 tmpDir.deleteRecursively();
