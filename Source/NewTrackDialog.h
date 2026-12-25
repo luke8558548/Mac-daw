@@ -83,7 +83,11 @@ namespace TabLogicTrackFactory
             {
                 created->state.setProperty ("audioChannels", spec.audioStereo ? 2 : 1, nullptr);
                 created->state.setProperty ("inputMonitoring", spec.enableInputMonitoring, nullptr);
-                TabLogicAudioRecording::assignAudioInputToTrack (edit, *created);
+                // Logic Pro Ascending Input Mapping: creating 2..16 audio tracks maps Ch 1, 2, 3...8+ automatically!
+                if (count > 1)
+                    TabLogicAudioRecording::assignAudioInputByIndex (edit, *created, i);
+                else
+                    TabLogicAudioRecording::assignAudioInputToTrack (edit, *created);
             }
             else if (hasInstDesc)
             {

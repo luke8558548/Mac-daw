@@ -22,7 +22,8 @@ public:
         WorshipKeysPads = 1,
         SongwritingSketch = 2,
         FullBandMultitrack = 3,
-        MasteringSuite = 4
+        MasteringSuite = 4,
+        ChurchMultitrack8Ch = 5
     };
 
     static juce::File getPrefsFile()
@@ -93,10 +94,12 @@ public:
     void refreshData (const juce::String& currentName,
                       double bpm,
                       const juce::String& keyStr,
-                      const std::vector<juce::File>& recents)
+                      const std::vector<juce::File>& recents,
+                      const juce::String& audioInterfaceBadge = {})
     {
         lastSessionName = currentName.replaceCharacter ('_', ' ');
-        lastSessionMeta = juce::String (bpm, 1) + " BPM   |   " + keyStr;
+        lastSessionMeta = juce::String (bpm, 1) + " BPM   |   " + keyStr
+                          + (audioInterfaceBadge.isNotEmpty() ? ("   |   " + audioInterfaceBadge) : "");
         recentFiles = recents;
         const bool isFreshClean = currentName.equalsIgnoreCase ("Untitled") || currentName.startsWithIgnoreCase ("Untitled_");
         continueBtn.setButtonText (isFreshClean ? "Start Clean Session" : ("Resume: " + lastSessionName));
@@ -231,22 +234,23 @@ public:
             g.drawText ("START FROM A STUDIO TEMPLATE", rightColBounds.getX(), rightColBounds.getY(), 280, 16, juce::Justification::centredLeft);
 
             struct TplSpec { const char* title; const char* desc; juce::Colour accent; TemplateId id; };
-            static const TplSpec kTpls[5] = {
+            static const TplSpec kTpls[6] = {
                 { "Empty Project",           "Clean Software Keys + Audio track, ready from scratch",               juce::Colour (0xff46b5d8), TemplateId::Empty },
                 { "Worship Keys & Pads",     "Grand Piano, Warm Pad, Synth Lead, Vocal + Reverb & Delay Aux Buses", juce::Colour (0xff9b66e0), TemplateId::WorshipKeysPads },
                 { "Songwriting Sketch",      "Piano, Acoustic Vocal, Drums, Bass + Intro/Verse/Chorus/Bridge",      TabLogicTheme::kAmberTape, TemplateId::SongwritingSketch },
                 { "Full Band & Multitrack",  "Drums, Bass, Keys, Guitars, Vocals, BGV + 4 Pre-wired Buses",         juce::Colour (0xff46c77c), TemplateId::FullBandMultitrack },
+                { "Church 8-Ch Live Capture","8 Audio Tracks ascending Ch 1-8 (Behringer 8-Ch / Clarett 8PreX)",    juce::Colour (0xff36c9b8), TemplateId::ChurchMultitrack8Ch },
                 { "Mastering & Stem Mix",    "Opens in MASTER Focus: Broadcast LUFS, 31-Band RTA, Ozone & Ref A/B", juce::Colour (0xffd96357), TemplateId::MasteringSuite }
             };
 
             templateHitRects.clear();
             auto area = rightColBounds.withTrimmedTop (22);
-            const int gap = 7;
-            const int cardH = (area.getHeight() - 4 * gap) / 5;
-            for (int i = 0; i < 5; ++i)
+            const int gap = 6;
+            const int cardH = (area.getHeight() - 5 * gap) / 6;
+            for (int i = 0; i < 6; ++i)
             {
                 auto r = area.removeFromTop (cardH);
-                if (i < 4) area.removeFromTop (gap);
+                if (i < 5) area.removeFromTop (gap);
                 templateHitRects.push_back (r);
 
                 const bool hov = (i == hoveredTemplateIdx);
@@ -263,12 +267,12 @@ public:
                 g.setColour (hov ? kTpls[i].accent : TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
                 g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 7.0f, hov ? 1.4f : 0.9f);
 
-                auto tx = r.reduced (14, 6);
+                auto tx = r.reduced (14, 4);
                 g.setColour (hov ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
-                g.setFont (TabLogicTheme::uiFont (12.5f, true));
-                g.drawText (kTpls[i].title, tx.removeFromTop (20), juce::Justification::centredLeft, true);
+                g.setFont (TabLogicTheme::uiFont (11.8f, true));
+                g.drawText (kTpls[i].title, tx.removeFromTop (18), juce::Justification::centredLeft, true);
                 g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.82f));
-                g.setFont (TabLogicTheme::uiFont (10.0f, false));
+                g.setFont (TabLogicTheme::uiFont (9.6f, false));
                 g.drawText (kTpls[i].desc, tx, juce::Justification::centredLeft, true);
             }
         }
@@ -303,7 +307,11 @@ public:
         for (int i = 0; i < static_cast<int> (templateHitRects.size()); ++i)
             if (templateHitRects[static_cast<size_t> (i)].contains (e.getPosition()))
             {
-                if (onCreateTemplate) onCreateTemplate (static_cast<TemplateId> (i));
+                static constexpr TemplateId kOrder[6] = {
+                    TemplateId::Empty, TemplateId::WorshipKeysPads, TemplateId::SongwritingSketch,
+                    TemplateId::FullBandMultitrack, TemplateId::ChurchMultitrack8Ch, TemplateId::MasteringSuite
+                };
+                if (onCreateTemplate && i < 6) onCreateTemplate (kOrder[i]);
                 return;
             }
         // Clicking outside the modal card dismisses cleanly

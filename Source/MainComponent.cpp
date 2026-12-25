@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "ArrangementMarkers.h"
+#include "AudioHardwareProfiles.h"
 #include "SessionSync.h"
 #include "SampleProject.h"
 #include "EqWindow.h"
@@ -31,6 +32,12 @@ namespace
         kFileSendToLive,
         kFileRevealSync,
         kFileAudioSettings,
+        kFileRigAuto,
+        kFileRigHomeClarett,
+        kFileRigChurchBehringer,
+        kFileRigBuiltIn,
+        kFileInputsMono,
+        kFileInputsStereo,
         kFileClearRecent,
         kFileRecentBase = 140,
         // Edit
@@ -157,7 +164,7 @@ MainComponent::MainComponent()
                             .getChildFile ("Music/LukeDAW");
     syncRootDir.createDirectory();
 
-    engine.getDeviceManager().initialise (2, 2);
+    ProsodyAudioHardware::initialiseMultiChannelAudio (engine, 18);
     TabLogicMidiFxPlugin::registerWithEngine (engine);
     TabLogicMidiControlPlugin::registerWithEngine (engine);
     engine.getPluginManager().createBuiltInType<TabLogicMetronomePlugin>();
@@ -698,8 +705,8 @@ void MainComponent::newProject (const juce::String& name)
 
 void MainComponent::createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl)
 {
-    static const char* kTplPrefixes[5] = { "Empty_Project", "Worship_Keys", "Song_Sketch", "Full_Band", "Master_Session" };
-    const int ti = juce::jlimit (0, 4, static_cast<int> (tpl));
+    static const char* kTplPrefixes[6] = { "Empty_Project", "Worship_Keys", "Song_Sketch", "Full_Band", "Master_Session", "Church_8Ch_Live" };
+    const int ti = juce::jlimit (0, 5, static_cast<int> (tpl));
     int n = 1;
     juce::String projName;
     do { projName = juce::String (kTplPrefixes[ti]) + "_" + juce::String (n++); }
@@ -764,6 +771,32 @@ void MainComponent::createProjectFromTemplate (StudioWelcomeOverlay::TemplateId 
         for (int b = 0; b < 4; ++b) TrackSendsState::ensureAuxBusTrack (*edit, b);
         setFocusMode (1);
     }
+    else if (tpl == StudioWelcomeOverlay::TemplateId::ChurchMultitrack8Ch)
+    {
+        ProsodyAudioHardware::setInputChannelGrouping (engine, true);
+        static const char* kChNames[8] = {
+            "Ch 1 Drums / Kick", "Ch 2 Bass", "Ch 3 Acoustic Gtr", "Ch 4 Electric Gtr",
+            "Ch 5 Keys L", "Ch 6 Keys R", "Ch 7 Lead Vocal", "Ch 8 Room / Ambient"
+        };
+        static const int kChCols[8] = { 2, 6, 4, 5, 0, 0, 1, 7 };
+        if (! trs0.isEmpty())
+        {
+            trs0[0]->setName (kChNames[0]);
+            trs0[0]->state.setProperty ("trackKind", "audio", nullptr);
+            trs0[0]->state.setProperty ("tabLogicColour", kChCols[0], nullptr);
+            TabLogicAudioRecording::assignAudioInputByIndex (*edit, *trs0[0], 0);
+        }
+        for (int ch = 1; ch < 8; ++ch)
+        {
+            addNamedTrack (kChNames[ch], true, kChCols[ch]);
+            auto allT = TrackSendsState::getMusicalTracks (*edit);
+            if (! allT.isEmpty())
+                TabLogicAudioRecording::assignAudioInputByIndex (*edit, *allT.getLast(), ch);
+        }
+        TrackSendsState::ensureAuxBusTrack (*edit, 0);
+        TrackSendsState::ensureAuxBusTrack (*edit, 1);
+        setFocusMode (1);
+    }
     else if (tpl == StudioWelcomeOverlay::TemplateId::MasteringSuite)
     {
         if (! trs0.isEmpty()) { trs0[0]->setName ("Stereo Mix Stem"); trs0[0]->state.setProperty ("tabLogicColour", 5, nullptr); }
@@ -812,7 +845,8 @@ void MainComponent::openWelcomeHub()
         };
         addChildComponent (*welcomeOverlay);
     }
-    welcomeOverlay->refreshData (currentSongName, getBpm(), currentMusicalKey, getRecentSessions());
+    welcomeOverlay->refreshData (currentSongName, getBpm(), currentMusicalKey, getRecentSessions(),
+                                 ProsodyAudioHardware::getActiveInterfaceSummary (engine).toShortBadge());
     welcomeOverlay->setBounds (getLocalBounds());
     welcomeOverlay->setVisible (true);
     welcomeOverlay->toFront (true);
@@ -954,6 +988,22 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewLoadReferenceTrack, "Load Reference Track for Master A/B...");
 
         m.addSeparator();
+        {
+            const auto hwSum = ProsodyAudioHardware::getActiveInterfaceSummary (engine);
+            juce::PopupMenu rigMenu;
+            rigMenu.addSectionHeader ("ACTIVE: " + hwSum.toShortBadge());
+            rigMenu.addItem (kFileRigAuto,            "Auto-Detect Active Interface");
+            rigMenu.addItem (kFileRigHomeClarett,     "Home Studio: Focusrite Clarett 8PreX (48k / 128)",
+                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX);
+            rigMenu.addItem (kFileRigChurchBehringer, "Church Live/Rec: Behringer 8-Ch (48k / 128)",
+                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch);
+            rigMenu.addItem (kFileRigBuiltIn,         "MacBook Built-In (Portable)",
+                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::PortableBuiltIn);
+            rigMenu.addSeparator();
+            rigMenu.addItem (kFileInputsMono,         "Configure Inputs: Individual Mono Preamps (Ch 1-8+)");
+            rigMenu.addItem (kFileInputsStereo,       "Configure Inputs: Stereo Pairs (1-2, 3-4, 5-6, 7-8)");
+            m.addSubMenu ("Audio Interface Rig", rigMenu);
+        }
         m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
         m.addItem (kFileAudioSettings, "Audio / MIDI Settings...   Cmd+,");
     }
@@ -1193,6 +1243,35 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFilePullMix:        onPullTabletMix(); break;
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
+        case kFileRigAuto:
+        case kFileRigHomeClarett:
+        case kFileRigChurchBehringer:
+        case kFileRigBuiltIn:
+        {
+            const auto prof = (id == kFileRigHomeClarett)     ? ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX
+                            : (id == kFileRigChurchBehringer) ? ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch
+                            : (id == kFileRigBuiltIn)         ? ProsodyAudioHardware::RigProfile::PortableBuiltIn
+                                                              : ProsodyAudioHardware::RigProfile::Auto;
+            juce::String msg;
+            ProsodyAudioHardware::switchToRigProfile (engine, prof, &msg);
+            edit->getTransport().ensureContextAllocated();
+            if (inspectorView) inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            menuItemsChanged();
+            syncStatusLabel.setText (msg, juce::dontSendNotification);
+            break;
+        }
+        case kFileInputsMono:
+        case kFileInputsStereo:
+        {
+            juce::String msg;
+            ProsodyAudioHardware::setInputChannelGrouping (engine, id == kFileInputsMono, &msg);
+            edit->getTransport().ensureContextAllocated();
+            if (inspectorView) inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            syncStatusLabel.setText (msg, juce::dontSendNotification);
+            break;
+        }
         case kFileClearRecent:    clearRecentSessions(); break;
 
         case kEditUndo:             edit->getUndoManager().undo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
@@ -1790,6 +1869,10 @@ void MainComponent::openCommandPalette()
         { "Save & Sync (.lukedaw Package)",         "File",      [this] { onSaveAndSync(); } },
         { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
         { "Audio / MIDI Device Settings...",        "Settings",  [this] { if (pluginHostView) pluginHostView->openAudioSettings(); } },
+        { "Audio Rig: Home Focusrite Clarett 8PreX","Hardware",  [this] { menuItemSelected (kFileRigHomeClarett, 0); } },
+        { "Audio Rig: Church Behringer 8-Ch",       "Hardware",  [this] { menuItemSelected (kFileRigChurchBehringer, 0); } },
+        { "Audio Inputs: 8x Mono Preamps (Ch 1-8)", "Hardware",  [this] { menuItemSelected (kFileInputsMono, 0); } },
+        { "New Church 8-Ch Live Capture Template",  "Template",  [this] { createProjectFromTemplate (StudioWelcomeOverlay::TemplateId::ChurchMultitrack8Ch); } },
         { "Click / Metronome Settings...",          "Transport", [this] { TabLogicClick::openSettingsDialog (*edit, [this] { menuItemsChanged(); }); } },
         { "MIDI Panic (All Notes Off)",             "MIDI",      [this] { sendMidiPanic(); } },
     };

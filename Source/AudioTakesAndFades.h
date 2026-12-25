@@ -86,7 +86,33 @@ namespace TabLogicAudioRecording
         auto res = chosen->setTarget (track.itemID, false, nullptr);
         juce::ignoreUnused (res);
         track.state.setProperty ("preferredAudioInput", chosen->getInputDevice().getName(), nullptr);
+        track.state.setProperty ("audioInputName", chosen->getInputDevice().getName(), nullptr);
         return true;
+    }
+
+    /** Assigns the Nth available hardware Wave input (0-based, wrapping safely) for ascending 8-ch multitrack setup! */
+    inline bool assignAudioInputByIndex (te::Edit& edit, te::AudioTrack& track, int waveIndex)
+    {
+        edit.getTransport().ensureContextAllocated();
+        auto* ctx = edit.getCurrentPlaybackContext();
+        if (ctx == nullptr)
+            return false;
+
+        juce::Array<te::InputDeviceInstance*> waveIns;
+        for (auto* inInst : ctx->getAllInputs())
+        {
+            if (inInst->getInputDevice().getDeviceType() == te::InputDevice::waveDevice)
+            {
+                if (! inInst->getInputDevice().isEnabled())
+                    inInst->getInputDevice().setEnabled (true);
+                waveIns.add (inInst);
+            }
+        }
+        if (waveIns.isEmpty())
+            return false;
+
+        auto* chosen = waveIns[juce::jmax (0, waveIndex) % waveIns.size()];
+        return assignAudioInputToTrack (edit, track, chosen->getInputDevice().getName());
     }
 
     inline bool isTrackArmed (te::Edit& edit, const te::AudioTrack& track)

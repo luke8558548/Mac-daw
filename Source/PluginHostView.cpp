@@ -660,21 +660,21 @@ void PluginHostView::openAudioSettings()
 {
     auto* selector = new juce::AudioDeviceSelectorComponent (
         engine.getDeviceManager().deviceManager,
-        0, 2,   // min/max inputs
-        0, 2,   // min/max outputs
+        0, 18,  // min/max inputs (supports 8-ch Behringer & 18-ch Focusrite Clarett 8PreX + ADAT!)
+        0, 18,  // min/max outputs (supports FOH 1-2, IEM 3-4, Stems 5-6, Aux 7-8+)
         true,   // show MIDI inputs
         true,   // show MIDI outputs
-        true,   // stereo pairs
+        false,  // show individual mono preamp channels 1..8+ as well as pairs
         false);
-    selector->setSize (520, 440);
+    selector->setSize (560, 520);
 
     juce::DialogWindow::LaunchOptions opts;
     opts.content.setOwned (selector);
-    opts.dialogTitle = "Audio / MIDI Device Settings";
+    opts.dialogTitle = "Audio / MIDI Device Settings (Focusrite Clarett 8PreX / Behringer 8-Ch)";
     opts.dialogBackgroundColour = kPanelBg;
     opts.escapeKeyTriggersCloseButton = true;
     opts.useNativeTitleBar = true;
-    opts.resizable = false;
+    opts.resizable = true;
     opts.launchAsync();
 }
 

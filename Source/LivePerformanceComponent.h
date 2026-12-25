@@ -8,6 +8,7 @@
 #include "LiveMidiFeedback.h"
 #include "LiveStageRigSerializer.h"
 #include "StageWelcomeOverlay.h"
+#include "AudioHardwareProfiles.h"
 #include "LiveControllerVisualWindow.h"
 #include "LiveBluetoothRemote.h"
 #include "LiveKeysEngine.h"
@@ -637,6 +638,7 @@ public:
     {
         setLookAndFeel (&lookAndFeel);
 
+        ProsodyAudioHardware::initialiseMultiChannelAudio (engine, 18);
         engine.getPluginManager().createBuiltInType<LiveKeysLayerFilterPlugin>();
         engine.getPluginManager().createBuiltInType<LiveKeysNordFxPlugin>();
         loadSharedScannedPlugins();
@@ -1642,7 +1644,8 @@ public:
             sums.push_back ({ s.title, s.bpm, s.key, static_cast<int> (s.patches.size()) });
         const int midiIns = juce::MidiInput::getAvailableDevices().size();
         const int midiOuts = LiveHardwareMidiFeedback::instance().getConnectedOutputCount();
-        welcomeOverlay->refreshRigInfo (sums, currentSongIdx, midiIns, midiOuts, droneEngine.getNumOptions(), true);
+        welcomeOverlay->refreshRigInfo (sums, currentSongIdx, midiIns, midiOuts, droneEngine.getNumOptions(), true,
+                                        ProsodyAudioHardware::getActiveInterfaceSummary (engine).toShortBadge());
         welcomeOverlay->setBounds (getLocalBounds());
         welcomeOverlay->setVisible (true);
         welcomeOverlay->toFront (true);
@@ -4274,13 +4277,14 @@ private:
     void openAudioMidiSettings()
     {
         auto* comp = new juce::AudioDeviceSelectorComponent (
-            engine.getDeviceManager().deviceManager, 0, 2, 2, 8, true, false, true, false);
-        comp->setSize (520, 420);
+            engine.getDeviceManager().deviceManager, 0, 18, 2, 18, true, true, false, false);
+        comp->setSize (560, 500);
         juce::DialogWindow::LaunchOptions o;
         o.content.setOwned (comp);
-        o.dialogTitle = "Prosody Stage - Audio & MIDI Setup";
+        o.dialogTitle = "Prosody Stage - Audio & MIDI Setup (Clarett 8PreX / Behringer 8-Ch)";
         o.dialogBackgroundColour = TabLogicTheme::kPanelBg;
         o.useNativeTitleBar = true;
+        o.resizable = true;
         o.launchAsync();
     }
 

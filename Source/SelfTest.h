@@ -1570,6 +1570,21 @@ namespace TabLogicSelfTest
                                  + ", del=" + juce::String (delOk ? 1 : 0)
                                  + ", masterAssist=" + juce::String (masterAssistOk ? 1 : 0));
                     }
+
+                    // 4K. Multi-Channel Audio Hardware Rig Detection (Focusrite Clarett 8PreX & Behringer 8-Ch)
+                    {
+                        const bool homeOk = (ProsodyAudioHardware::detectRigFromName ("Focusrite Clarett 8PreX")
+                                             == ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX);
+                        const bool churchOk = (ProsodyAudioHardware::detectRigFromName ("Behringer UMC1820")
+                                               == ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch)
+                                              && (ProsodyAudioHardware::detectRigFromName ("Behringer X-USB")
+                                                  == ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch);
+                        const bool builtInOk = (ProsodyAudioHardware::detectRigFromName ("MacBook Pro Speakers")
+                                                == ProsodyAudioHardware::RigProfile::PortableBuiltIn);
+                        r.check (homeOk && churchOk && builtInOk,
+                                 "Multi-Channel Hardware Rig Profiles (Focusrite Clarett 8PreX & Behringer 8-Ch)",
+                                 "home=" + juce::String (homeOk ? 1 : 0) + ", church=" + juce::String (churchOk ? 1 : 0));
+                    }
                 }
                 edit2.reset();
                 tmpDir.deleteRecursively();

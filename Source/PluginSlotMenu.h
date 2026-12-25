@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "TabLogicLookAndFeel.h"
+#include "AudioHardwareProfiles.h"
 #include "MidiFxPlugin.h"
 
 #include <algorithm>
@@ -1604,11 +1605,35 @@ namespace TabLogicPluginSlots
         if (waveInputs.isEmpty())
             m.addItem (999, "No Audio Inputs Enabled (Check Audio Settings)", false);
 
+        m.addSeparator();
+        m.addSectionHeader ("8-CH INTERFACE I/O  (CLARETT 8PREX / BEHRINGER)");
+        m.addItem (900, "Inputs as Individual Mono Preamps (Ch 1-8+)");
+        m.addItem (901, "Inputs as Stereo Pairs (1-2, 3-4, 5-6, 7-8)");
+        m.addItem (902, "Switch Rig: Home Focusrite Clarett 8PreX");
+        m.addItem (903, "Switch Rig: Church Behringer 8-Ch");
+
         auto safeTrack = te::AudioTrack::Ptr (&track);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
                          [&edit, safeTrack, onChanged] (int id)
         {
             if (safeTrack == nullptr || id <= 0) return;
+            if (id == 900 || id == 901)
+            {
+                ProsodyAudioHardware::setInputChannelGrouping (edit.engine, id == 900);
+                edit.getTransport().ensureContextAllocated();
+                if (onChanged) onChanged();
+                return;
+            }
+            if (id == 902 || id == 903)
+            {
+                ProsodyAudioHardware::switchToRigProfile (
+                    edit.engine,
+                    id == 902 ? ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX
+                              : ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch);
+                edit.getTransport().ensureContextAllocated();
+                if (onChanged) onChanged();
+                return;
+            }
             if (auto* ctx = edit.getCurrentPlaybackContext())
             {
                 // Clear previous wave input targets for this track

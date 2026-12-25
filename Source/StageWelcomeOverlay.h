@@ -101,14 +101,16 @@ public:
                          int midiInCount,
                          int midiOutCount,
                          int droneCount,
-                         bool bleActive)
+                         bool bleActive,
+                         const juce::String& audioInterfaceBadge = {})
     {
         songs = songsList;
         currentSongIdx = activeSongIdx;
-        readinessText = "MIDI In: " + juce::String (midiInCount)
-                      + "  |  Feedback Out: " + juce::String (midiOutCount)
-                      + "  |  Drone Pads: " + juce::String (droneCount)
-                      + "  |  Bluetooth Remote: " + juce::String (bleActive ? "READY" : "OFF");
+        readinessText = (audioInterfaceBadge.isNotEmpty() ? ("Audio: " + audioInterfaceBadge + "  |  ") : "")
+                      + "MIDI In: " + juce::String (midiInCount)
+                      + "  |  Out: " + juce::String (midiOutCount)
+                      + "  |  Drones: " + juce::String (droneCount)
+                      + "  |  BLE: " + juce::String (bleActive ? "READY" : "OFF");
         if (activeSongIdx >= 0 && activeSongIdx < static_cast<int> (songs.size()))
             resumeBtn.setButtonText ("Resume Rig:  " + songs[static_cast<size_t> (activeSongIdx)].title);
         repaint();
