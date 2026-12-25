@@ -343,6 +343,11 @@ InspectorView::InspectorView (te::Edit& editToUse)
     outputRow.onAuxCreated = [this] { if (onMixChanged) onMixChanged(); };
     addAndMakeVisible (outputRow);
 
+    groupBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    groupBtn.setTooltip ("Multi-Track Group (Phase-Locked Drums / Stereo Guitars Editing + Linked Volume / Mute / Solo)");
+    groupBtn.onClick = [this] { openTrackGroupMenu(); };
+    addAndMakeVisible (groupBtn);
+
     rightStripBackBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
     rightStripBackBtn.setTooltip ("Return right channel strip to Stereo Out (Master)");
     rightStripBackBtn.onClick = [this] { setFocusedAuxBus (-1); };
@@ -458,7 +463,12 @@ InspectorView::InspectorView (te::Edit& editToUse)
         if (isSyncingControls) return;
         if (auto* t = getSelectedTrack())
             if (auto* vp = t->getVolumePlugin())
-                vp->setVolumeDb (static_cast<float> (trackFader.getValue()));
+            {
+                const float prevDb = vp->getVolumeDb();
+                const float nextDb = static_cast<float> (trackFader.getValue());
+                vp->setVolumeDb (nextDb);
+                ProsodyTrackGroups::propagateVolumeDelta (edit, *t, nextDb - prevDb);
+            }
         trackDbLabel.setText (formatDb (trackFader.getValue()), juce::dontSendNotification);
         if (onMixChanged) onMixChanged();
     };
@@ -515,12 +525,30 @@ InspectorView::InspectorView (te::Edit& editToUse)
 
     muteBtn.setClickingTogglesState (true);
     muteBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.15f));
-    muteBtn.onClick = [this] { if (auto* t = getSelectedTrack()) t->setMute (muteBtn.getToggleState()); if (onMixChanged) onMixChanged(); };
+    muteBtn.onClick = [this]
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            const bool m = muteBtn.getToggleState();
+            t->setMute (m);
+            ProsodyTrackGroups::propagateMute (edit, *t, m);
+        }
+        if (onMixChanged) onMixChanged();
+    };
     addAndMakeVisible (muteBtn);
 
     soloBtn.setClickingTogglesState (true);
     soloBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kPurplePlay);
-    soloBtn.onClick = [this] { if (auto* t = getSelectedTrack()) t->setSolo (soloBtn.getToggleState()); if (onMixChanged) onMixChanged(); };
+    soloBtn.onClick = [this]
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            const bool s = soloBtn.getToggleState();
+            t->setSolo (s);
+            ProsodyTrackGroups::propagateSolo (edit, *t, s);
+        }
+        if (onMixChanged) onMixChanged();
+    };
     addAndMakeVisible (soloBtn);
 
     armBtn.setClickingTogglesState (true);
@@ -589,6 +617,55 @@ void InspectorView::loadChannelStripPresetFromFile()
         safeThis->refreshFromEdit();
         if (safeThis->onMixChanged) safeThis->onMixChanged();
         if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+    });
+}
+
+void InspectorView::openTrackGroupMenu()
+{
+    auto* t = getSelectedTrack();
+    if (t == nullptr) return;
+    const int curG = ProsodyTrackGroups::getTrackGroup (*t);
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("MULTI-TRACK GROUP  (" + t->getName() + ")");
+    m.addItem (100, "No Group (Independent)", true, curG == 0);
+    m.addSeparator();
+    for (int g = 1; g <= ProsodyTrackGroups::kMaxGroups; ++g)
+        m.addItem (100 + g, ProsodyTrackGroups::defaultGroupName (g), true, curG == g);
+
+    if (curG > 0)
+    {
+        const auto gs = ProsodyTrackGroups::getGroupSettings (edit, curG);
+        m.addSeparator();
+        m.addSectionHeader (ProsodyTrackGroups::defaultGroupName (curG) + " LINK OPTIONS");
+        m.addItem (201, "Phase-Locked Editing (Split / Move / Trim)", true, gs.linkEditing);
+        m.addItem (202, "Link Volume Faders", true, gs.linkVolume);
+        m.addItem (203, "Link Mute & Solo", true, gs.linkMuteSolo);
+    }
+
+    juce::Component::SafePointer<InspectorView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&groupBtn), [safeThis, t, curG] (int id)
+    {
+        if (safeThis == nullptr || id <= 0) return;
+        if (id >= 100 && id <= 108)
+        {
+            const int nextG = id - 100;
+            ProsodyTrackGroups::setTrackGroup (*t, nextG);
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage (nextG > 0
+                    ? ("Assigned '" + t->getName() + "' to " + ProsodyTrackGroups::defaultGroupName (nextG) + " (Phase-Locked)")
+                    : ("Removed '" + t->getName() + "' from track group"));
+        }
+        else if (curG > 0 && id >= 201 && id <= 203)
+        {
+            auto gs = ProsodyTrackGroups::getGroupSettings (safeThis->edit, curG);
+            if (id == 201) gs.linkEditing  = ! gs.linkEditing;
+            if (id == 202) gs.linkVolume   = ! gs.linkVolume;
+            if (id == 203) gs.linkMuteSolo = ! gs.linkMuteSolo;
+            ProsodyTrackGroups::setGroupSettings (safeThis->edit, curG, gs);
+        }
+        safeThis->refreshFromEdit();
+        if (safeThis->onMixChanged) safeThis->onMixChanged();
     });
 }
 
@@ -1034,6 +1111,10 @@ void InspectorView::refreshFromEdit()
 
         busKnobBank.bind (t);
         outputRow.bind (t);
+        const int grp = ProsodyTrackGroups::getTrackGroup (*t);
+        groupBtn.setButtonText (ProsodyTrackGroups::shortBadge (grp));
+        groupBtn.setColour (juce::TextButton::buttonColourId,
+                            grp > 0 ? TrackSendsState::busColour (grp - 1).darker (0.45f) : TabLogicTheme::kPanelDark);
 
         if (auto* vp = t->getVolumePlugin())
         {
@@ -1270,9 +1351,12 @@ void InspectorView::resized()
         }
     }
 
-    // Output routing pill (Bus Send Knobs live right below Pan!)
+    // Output routing + Logic Multi-Track Group slot side-by-side (clean & compact!)
     a.removeFromTop (4);
-    outputRow.setBounds (a.removeFromTop (17));
+    auto outGrpRow = a.removeFromTop (18);
+    groupBtn.setBounds (outGrpRow.removeFromRight (56));
+    outGrpRow.removeFromRight (4);
+    outputRow.setBounds (outGrpRow);
 
     a.removeFromTop (6);
 

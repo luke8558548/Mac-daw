@@ -8,6 +8,7 @@
 #include "PluginSlotMenu.h"
 #include "MidiFxPlugin.h"
 #include "ChannelStripPresets.h"
+#include "StudioProWorkflows.h"
 
 #include <array>
 #include <functional>
@@ -58,6 +59,7 @@ public:
 private:
     void timerCallback() override;
     void openSettingPresetMenu();
+    void openTrackGroupMenu();
     te::AudioTrack* getSelectedTrack() const;
     te::AudioTrack* getFocusedAuxTrack() const;
 
@@ -92,8 +94,9 @@ private:
     TabLogicPluginSlots::SlotButton instSlot;
     std::array<TabLogicPluginSlots::SlotButton, 5> fxSlots;
 
-    // Track Output Routing (above channel strips)
+    // Track Output Routing & Logic Multi-Track Group slot (above channel strips)
     TabLogicOutputRow   outputRow;
+    juce::TextButton    groupBtn { "Group" };
 
     // Selected track strip (Pan Wheel -> Creative Colour-Coded Bus Knobs -> Tall Fader!)
     juce::Label trackStripTitle;

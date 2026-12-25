@@ -2230,6 +2230,100 @@ namespace TabLogicSelfTest
                                      + ", bins=" + juce::String (hdBins)
                                      + ", noOverlap=" + juce::String (dragToggleOk ? 1 : 0)
                                      + ", weighted=" + juce::String (faderFeelOk ? 1 : 0));
+
+                            // 4Y. B1-B6 Pro Studio Upgrades: Collapsible Stacks, Time Sig Track, Phase-Locked Groups,
+                            //     Crash Recovery Sentinel, Multi-Track Stem Exporter & Studio Remote EQ/FX Bypass
+                            {
+                                auto bEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("b_upgrades.tracktionedit"));
+                                bEdit->ensureNumberOfAudioTracks (3);
+                                auto bTracks = TrackSendsState::getMusicalTracks (*bEdit);
+                                bTracks[0]->setName ("Kick");
+                                bTracks[1]->setName ("Snare");
+                                bTracks[2]->setName ("Overhead");
+                                for (int ti = 0; ti < 2; ++ti)
+                                    te::insertWaveClip (*bTracks[ti], bTracks[ti]->getName(), fpWav,
+                                        { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} },
+                                        te::DeleteExistingClips::no);
+
+                                // B1: Collapsible Track Stack Folder toggle
+                                auto* stackBus = ProsodySummingStacks::createSummingStack (*bEdit, { bTracks[0], bTracks[1] }, "Drums Stack");
+                                const int stackBusIdx = stackBus != nullptr ? TrackSendsState::getAuxBusIndex (*stackBus) : -1;
+                                const bool stackBefore = (stackBus != nullptr && stackBusIdx >= 0 && ProsodySummingStacks::isStackExpanded (*stackBus));
+                                ProsodySummingStacks::toggleStackExpanded (*bEdit, stackBusIdx);
+                                const bool stackCollapsed = (stackBus != nullptr && ! ProsodySummingStacks::isStackExpanded (*stackBus));
+                                ProsodySummingStacks::toggleStackExpanded (*bEdit, stackBusIdx);
+                                const bool b1Ok = (stackBefore && stackCollapsed
+                                                   && ProsodySummingStacks::findStackBusTrack (*bEdit, stackBusIdx) == stackBus
+                                                   && ProsodySummingStacks::getStackMembers (*bEdit, stackBusIdx).size() == 2);
+
+                                // B2: Crash-Safe Recovery Sentinel
+                                auto recDir = tmpDir.getChildFile ("recovery_test");
+                                recDir.createDirectory();
+                                ProsodyCrashRecovery::markSessionActive ("WorshipDemo", recDir);
+                                juce::String recSong;
+                                const bool uncleanSeen = ProsodyCrashRecovery::hasUncleanShutdown (recSong, recDir)
+                                                         && recSong == "WorshipDemo";
+                                ProsodyCrashRecovery::markSessionClean (recDir);
+                                const bool cleanAfter = ! ProsodyCrashRecovery::hasUncleanShutdown (recSong, recDir);
+                                const bool b2Ok = (uncleanSeen && cleanAfter);
+
+                                // B3: Global Time Signature Track (4/4 -> 6/8 at Bar 5)
+                                TimelineView sigTl (*bEdit);
+                                sigTl.setSize (900, 380);
+                                sigTl.toggleSignatureTrack();
+                                auto* newSig = bEdit->tempoSequence.insertTimeSig (te::BeatPosition::fromBeats (16.0)).get();
+                                if (newSig != nullptr) { newSig->numerator = 6; newSig->denominator = 8; }
+                                const bool b3Ok = (sigTl.isSignatureTrackVisible()
+                                                   && bEdit->tempoSequence.getNumTimeSigs() >= 2
+                                                   && newSig != nullptr && newSig->numerator.get() == 6
+                                                   && newSig->denominator.get() == 8);
+
+                                // B4: Phase-Locked Multi-Track Group Editing (Mute + Volume Delta + Split)
+                                ProsodyTrackGroups::setTrackGroup (*bTracks[0], 1);
+                                ProsodyTrackGroups::setTrackGroup (*bTracks[1], 1);
+                                bTracks[0]->setMute (true);
+                                ProsodyTrackGroups::propagateMute (*bEdit, *bTracks[0], true);
+                                const bool grpMuteOk = bTracks[1]->isMuted (false);
+                                bTracks[0]->setMute (false);
+                                ProsodyTrackGroups::propagateMute (*bEdit, *bTracks[0], false);
+                                const float beforeDb = bTracks[1]->getVolumePlugin()->getVolumeDb();
+                                ProsodyTrackGroups::propagateVolumeDelta (*bEdit, *bTracks[0], -3.0f);
+                                const bool grpVolOk = (std::abs (bTracks[1]->getVolumePlugin()->getVolumeDb() - (beforeDb - 3.0f)) < 0.1f);
+                                const int grpSplits = ProsodyTrackGroups::propagateSplitAtTime (*bEdit, *bTracks[0], te::TimePosition::fromSeconds (0.4));
+                                const bool b4Ok = (grpMuteOk && grpVolOk && grpSplits >= 1 && bTracks[1]->getClips().size() >= 2);
+
+                                // B5: Studio Remote EQ / FX Bypass JSON + Command Parsing
+                                StudioRemoteServer::StateSnapshot b5Snap;
+                                StudioRemoteServer::TrackSnap b5t;
+                                b5t.index = 0; b5t.name = "Kick"; b5t.eqOn = true; b5t.fxOn = true; b5t.fxCount = 2;
+                                b5Snap.tracks.push_back (b5t);
+                                const auto b5Json = StudioRemoteServer::toCompactJson (b5Snap);
+                                const auto b5Parsed = juce::JSON::parse (b5Json);
+                                const auto b5Tr0 = b5Parsed.getProperty ("tracks", {})[0];
+                                const auto pcEq = StudioRemoteServer::parseQueryString ("c=teq&a=0");
+                                const auto pcFx = StudioRemoteServer::parseQueryString ("c=tfx&a=0");
+                                const bool b5Ok = (static_cast<bool> (b5Tr0.getProperty ("eqOn", false))
+                                                   && static_cast<bool> (b5Tr0.getProperty ("fxOn", false))
+                                                   && static_cast<int> (b5Tr0.getProperty ("fxCnt", 0)) == 2
+                                                   && pcEq.cmd == "teq" && pcFx.cmd == "tfx");
+
+                                // B6: Multi-Track 24-bit WAV Stem Exporter
+                                auto stemsDir = tmpDir.getChildFile ("stems_out");
+                                juce::String stemSummary;
+                                const int nStems = ProsodyStemExporter::exportAllTracksAsWav (*bEdit, eng2, stemsDir, true, false, &stemSummary);
+                                const bool b6Ok = (nStems == 2
+                                                   && stemsDir.getChildFile ("01_Kick.wav").existsAsFile()
+                                                   && stemsDir.getChildFile ("02_Snare.wav").existsAsFile());
+
+                                r.check (b1Ok && b2Ok && b3Ok && b4Ok && b5Ok && b6Ok,
+                                         "B1-B6 Upgrades: Collapsible Stacks, Crash Recovery, Time Sig Track, Group Edit, Remote EQ/FX & Stems",
+                                         "b1=" + juce::String (b1Ok ? 1 : 0)
+                                         + ", b2=" + juce::String (b2Ok ? 1 : 0)
+                                         + ", b3=" + juce::String (b3Ok ? 1 : 0)
+                                         + ", b4=" + juce::String (b4Ok ? 1 : 0)
+                                         + ", b5=" + juce::String (b5Ok ? 1 : 0)
+                                         + ", b6=" + juce::String (b6Ok ? 1 : 0));
+                            }
                         }
                     }
                 }

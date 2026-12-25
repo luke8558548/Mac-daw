@@ -15,7 +15,10 @@ data class StudioTrackState(
     val inputMon: Boolean = false,
     val send1Db: Float = -60f,   // Bus 1 Reverb
     val send2Db: Float = -60f,   // Bus 2 Delay
-    val peak: Float = 0f         // 0..1 live meter
+    val peak: Float = 0f,        // 0..1 live meter
+    val eqOn: Boolean = false,
+    val fxOn: Boolean = false,
+    val fxCount: Int = 0
 )
 
 data class StudioMidiNote(
@@ -60,14 +63,14 @@ data class StudioSessionState(
             selectedTrackIdx = 0,
             masterVolDb = 0f,
             tracks = listOf(
-                StudioTrackState(0, "Grand Piano", "#46B5D8", true,  -1.2f, -0.08f, send1Db = -14f, send2Db = -24f),
-                StudioTrackState(1, "Warm Pad",    "#9B66E0", true,  -4.5f,  0.12f, send1Db = -10f),
-                StudioTrackState(2, "Bass Synth",  "#E08B3E", true,  -2.0f,  0.00f),
-                StudioTrackState(3, "Drums Kit",   "#D96357", true,  -0.5f,  0.00f, send1Db = -20f),
-                StudioTrackState(4, "Lead Vocal",  "#46C77C", false,  0.0f,  0.00f, send1Db = -12f, send2Db = -16f),
-                StudioTrackState(5, "Electric L",  "#E5C14B", false, -3.5f, -0.45f, send1Db = -15f, send2Db = -14f),
-                StudioTrackState(6, "Electric R",  "#36C9B8", false, -3.5f,  0.45f, send1Db = -15f, send2Db = -14f),
-                StudioTrackState(7, "Acoustic",    "#B56EF5", false, -4.0f,  0.20f, send1Db = -18f)
+                StudioTrackState(0, "Grand Piano", "#46B5D8", true,  -1.2f, -0.08f, send1Db = -14f, send2Db = -24f, eqOn = true,  fxOn = true,  fxCount = 2),
+                StudioTrackState(1, "Warm Pad",    "#9B66E0", true,  -4.5f,  0.12f, send1Db = -10f,                 eqOn = true,  fxOn = true,  fxCount = 1),
+                StudioTrackState(2, "Bass Synth",  "#E08B3E", true,  -2.0f,  0.00f,                                 eqOn = true,  fxOn = false, fxCount = 1),
+                StudioTrackState(3, "Drums Kit",   "#D96357", true,  -0.5f,  0.00f, send1Db = -20f,                 eqOn = true,  fxOn = true,  fxCount = 2),
+                StudioTrackState(4, "Lead Vocal",  "#46C77C", false,  0.0f,  0.00f, send1Db = -12f, send2Db = -16f, eqOn = true,  fxOn = true,  fxCount = 3),
+                StudioTrackState(5, "Electric L",  "#E5C14B", false, -3.5f, -0.45f, send1Db = -15f, send2Db = -14f, eqOn = false, fxOn = true,  fxCount = 2),
+                StudioTrackState(6, "Electric R",  "#36C9B8", false, -3.5f,  0.45f, send1Db = -15f, send2Db = -14f, eqOn = false, fxOn = true,  fxCount = 2),
+                StudioTrackState(7, "Acoustic",    "#B56EF5", false, -4.0f,  0.20f, send1Db = -18f,                 eqOn = true,  fxOn = false, fxCount = 1)
             ),
             clipName = "Grand Piano — Demo Chord Progression",
             clipStartBeat = 0f,
@@ -113,7 +116,10 @@ data class StudioSessionState(
                             inputMon = t.optBoolean("mon", false),
                             send1Db = t.optDouble("s1", -60.0).toFloat(),
                             send2Db = t.optDouble("s2", -60.0).toFloat(),
-                            peak = t.optDouble("peak", 0.0).toFloat()
+                            peak = t.optDouble("peak", 0.0).toFloat(),
+                            eqOn = t.optBoolean("eqOn", false),
+                            fxOn = t.optBoolean("fxOn", false),
+                            fxCount = t.optInt("fxCnt", 0)
                         )
                     }
                 } else fallback.tracks

@@ -538,8 +538,125 @@ te::WaveAudioClip* TimelineView::findTakeFolderClipOnTrack (const te::AudioTrack
     return nullptr;
 }
 
+void TimelineView::toggleSignatureTrack()
+{
+    showSigTrack = ! showSigTrack;
+    repaint();
+}
+
+void TimelineView::addTimeSigAtPlayhead (int numerator, int denominator)
+{
+    if (! showSigTrack)
+        showSigTrack = true;
+    const auto pos = edit.getTransport().getPosition();
+    const double curBeats = std::floor (edit.tempoSequence.toBeats (pos).inBeats() / 4.0) * 4.0;
+    const auto beatPos = te::BeatPosition::fromBeats (juce::jmax (0.0, curBeats));
+    if (auto ts = edit.tempoSequence.insertTimeSig (beatPos))
+    {
+        ts->numerator = juce::jlimit (1, 16, numerator);
+        ts->denominator = juce::jlimit (2, 16, denominator);
+        if (onStatusMessage)
+            onStatusMessage ("Set Time Signature " + juce::String (numerator) + "/" + juce::String (denominator)
+                             + " at Bar " + juce::String (static_cast<int> (curBeats / 4.0) + 1));
+    }
+    repaint();
+}
+
+void TimelineView::showSignatureContextMenu (double beatPos, int existingSigIdx)
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("GLOBAL TIME SIGNATURE");
+    struct SigOpt { int id; const char* lbl; int n; int d; };
+    static constexpr SigOpt kOpts[] = {
+        { 1, "4/4  (Common Time)",      4, 4 },
+        { 2, "3/4  (Waltz)",            3, 4 },
+        { 3, "6/8  (Worship Compound)", 6, 8 },
+        { 4, "2/4  (Turnaround Bar)",   2, 4 },
+        { 5, "5/4  (Odd Meter)",        5, 4 },
+        { 6, "7/8  (Progressive)",      7, 8 },
+        { 7, "12/8 (Slow Ballad)",     12, 8 }
+    };
+    for (const auto& o : kOpts)
+        m.addItem (o.id, o.lbl);
+
+    if (existingSigIdx > 0 && existingSigIdx < edit.tempoSequence.getNumTimeSigs())
+    {
+        m.addSeparator();
+        m.addItem (99, "Delete This Time Signature Change");
+    }
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, beatPos, existingSigIdx] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if (id == 99 && existingSigIdx > 0 && existingSigIdx < safeThis->edit.tempoSequence.getNumTimeSigs())
+        {
+            safeThis->edit.tempoSequence.removeTimeSig (existingSigIdx);
+            safeThis->repaint();
+            return;
+        }
+        for (const auto& o : kOpts)
+        {
+            if (o.id == id)
+            {
+                if (existingSigIdx >= 0 && existingSigIdx < safeThis->edit.tempoSequence.getNumTimeSigs())
+                {
+                    if (auto* ts = safeThis->edit.tempoSequence.getTimeSig (existingSigIdx))
+                    {
+                        ts->numerator = o.n;
+                        ts->denominator = o.d;
+                    }
+                }
+                else
+                {
+                    const double barBeat = std::floor (juce::jmax (0.0, beatPos) / 4.0) * 4.0;
+                    if (auto ts = safeThis->edit.tempoSequence.insertTimeSig (te::BeatPosition::fromBeats (barBeat)))
+                    {
+                        ts->numerator = o.n;
+                        ts->denominator = o.d;
+                    }
+                }
+                if (safeThis->onStatusMessage)
+                    safeThis->onStatusMessage ("Time Signature: " + juce::String (o.n) + "/" + juce::String (o.d));
+                safeThis->repaint();
+                return;
+            }
+        }
+    });
+}
+
+bool TimelineView::isFirstMemberOfStack (const te::AudioTrack& track) const
+{
+    const int busIdx = ProsodySummingStacks::getMemberStackBusIndex (track);
+    if (busIdx < 0) return false;
+    for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+        if (tr != nullptr && ProsodySummingStacks::getMemberStackBusIndex (*tr) == busIdx)
+            return tr == &track;
+    return false;
+}
+
+float TimelineView::getTrackStackHeaderH (const te::AudioTrack& track) const
+{
+    return isFirstMemberOfStack (track) ? kStackHdrH : 0.0f;
+}
+
 float TimelineView::getTrackRowHeight (const te::AudioTrack& track) const
 {
+    const int busIdx = ProsodySummingStacks::getMemberStackBusIndex (track);
+    if (busIdx >= 0)
+    {
+        auto* bus = ProsodySummingStacks::findStackBusTrack (edit, busIdx);
+        const bool collapsed = (bus != nullptr && ! ProsodySummingStacks::isStackExpanded (*bus));
+        const bool first = isFirstMemberOfStack (track);
+        if (collapsed)
+            return first ? kStackHdrH : 0.0f;
+        const float baseH = trackHeight + (showAutomation ? 22.0f : 0.0f);
+        float h = (first ? kStackHdrH : 0.0f) + baseH;
+        if (auto* wc = getExpandedTakeClip (track))
+            h += static_cast<float> (wc->getNumTakes (false)) * kTakeLaneH;
+        return h;
+    }
+
     const float baseH = trackHeight + (showAutomation ? 22.0f : 0.0f);
     if (auto* wc = getExpandedTakeClip (track))
         return baseH + static_cast<float> (wc->getNumTakes (false)) * kTakeLaneH;
@@ -1020,6 +1137,7 @@ bool TimelineView::applyGridToolAt (GridTool tool, const juce::MouseEvent& e, fl
                 if (auto* tr = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
                 {
                     tr->splitClip (*clip, splitPos);
+                    ProsodyTrackGroups::propagateSplitAtTime (edit, *tr, splitPos);
                     ProsodyAutoCrossfade::applyMicroFadesOnTrack (*tr, 0.008);
                 }
                 repaint();
@@ -3099,6 +3217,53 @@ void TimelineView::paint (juce::Graphics& g)
         g.drawHorizontalLine (static_cast<int> (ty + kTempoLaneH - 1.0f), 0.0f, bounds.getWidth());
     }
 
+    // Collapsible Logic Pro Global Time Signature Track (4/4 -> 6/8 -> 2/4 mid-song meter changes!)
+    if (showSigTrack)
+    {
+        const float sy = getSigLaneY();
+        const juce::Colour sigViolet (0xff8a6be8);
+
+        g.setColour (TabLogicTheme::kPanelDark.brighter (0.02f));
+        g.fillRect (0.0f, sy, kHeaderW - 1.0f, kSigLaneH);
+        g.setColour (sigViolet);
+        g.fillRect (0.0f, sy, 4.0f, kSigLaneH);
+        g.setColour (sigViolet.brighter (0.30f));
+        g.setFont (TabLogicTheme::uiFont (9.2f, true));
+        g.drawText ("SIGNATURE", 10, static_cast<int> (sy), 120, static_cast<int> (kSigLaneH), juce::Justification::centredLeft);
+
+        const auto addSigR = getAddSigBtnBounds();
+        g.setColour (sigViolet.darker (0.22f));
+        g.fillRoundedRectangle (addSigR, 3.5f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::uiFont (11.0f, true));
+        g.drawText ("+", addSigR.toNearestInt(), juce::Justification::centred);
+
+        g.setColour (juce::Colour (0xff161420));
+        g.fillRect (gridX, sy, gridW, kSigLaneH);
+
+        const auto& sigs = edit.tempoSequence.getTimeSigs();
+        for (int si = 0; si < sigs.size(); ++si)
+        {
+            auto* ts = sigs[si];
+            if (ts == nullptr) continue;
+            const float sx = timeToX (edit.tempoSequence.toTime (ts->getStartBeat()).inSeconds(), gridX, gridW);
+            if (sx < gridX - 30.0f || sx > gridX + gridW + 10.0f) continue;
+
+            juce::Rectangle<float> pill (juce::jmax (gridX + 2.0f, sx), sy + 2.5f, 34.0f, kSigLaneH - 5.0f);
+            g.setColour (sigViolet.darker (0.35f).withAlpha (0.92f));
+            g.fillRoundedRectangle (pill, 3.5f);
+            g.setColour (sigViolet.brighter (0.25f));
+            g.drawRoundedRectangle (pill, 3.5f, 0.9f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::lcdFont (9.2f));
+            g.drawText (juce::String (ts->numerator.get()) + "/" + juce::String (ts->denominator.get()),
+                        pill.toNearestInt(), juce::Justification::centred);
+        }
+
+        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.drawHorizontalLine (static_cast<int> (sy + kSigLaneH - 1.0f), 0.0f, bounds.getWidth());
+    }
+
     // Track rows & Logic Pro headers + MIDI/Audio Regions + Expandable Take Folder Lanes (vertically scrollable!)
     {
     juce::Graphics::ScopedSaveState tracksScrollSs (g);
@@ -3106,10 +3271,96 @@ void TimelineView::paint (juce::Graphics& g)
     for (int i = 0; i < tracks.size(); ++i)
     {
         auto* track = tracks[i];
-        const float y = getTrackRowY (i, tracks);
         const float totalRowH = getTrackRowHeight (*track);
+        if (totalRowH <= 0.5f)
+            continue;
+        float y = getTrackRowY (i, tracks);
         if (y + totalRowH < tracksY || y > bounds.getBottom())
             continue;
+
+        // Logic Pro Collapsible Summing Stack Folder Row (drawn above the first member of each Stack!)
+        const int stackBusIdx = ProsodySummingStacks::getMemberStackBusIndex (*track);
+        const float stackHdrH = getTrackStackHeaderH (*track);
+        if (stackHdrH > 0.5f && stackBusIdx >= 0)
+        {
+            auto* busTr = ProsodySummingStacks::findStackBusTrack (edit, stackBusIdx);
+            const bool expanded = (busTr == nullptr) || ProsodySummingStacks::isStackExpanded (*busTr);
+            const auto stCol = TrackSendsState::busColour (stackBusIdx);
+            const auto members = ProsodySummingStacks::getStackMembers (edit, stackBusIdx);
+            const juce::String stackTitle = (busTr != nullptr && busTr->getName().isNotEmpty())
+                                                ? busTr->getName()
+                                                : ("Stack " + juce::String (stackBusIdx + 1));
+
+            g.setColour (stCol.darker (0.72f));
+            g.fillRect (0.0f, y, kHeaderW - 1.0f, stackHdrH - 1.0f);
+            g.setColour (stCol);
+            g.fillRect (0.0f, y, 5.0f, stackHdrH - 1.0f);
+
+            juce::Path tri;
+            const float tx = 16.0f, tyC = y + stackHdrH * 0.5f;
+            if (expanded)
+                tri.addTriangle (tx - 4.5f, tyC - 2.5f, tx + 4.5f, tyC - 2.5f, tx, tyC + 3.8f);
+            else
+                tri.addTriangle (tx - 2.5f, tyC - 4.5f, tx - 2.5f, tyC + 4.5f, tx + 3.8f, tyC);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.fillPath (tri);
+
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (11.0f, true));
+            g.drawText (stackTitle, 26, static_cast<int> (y), 130, static_cast<int> (stackHdrH), juce::Justification::centredLeft, true);
+
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.80f));
+            g.setFont (TabLogicTheme::lcdFont (8.2f));
+            g.drawText (juce::String (static_cast<int> (members.size())) + " trks", 158, static_cast<int> (y), 46, static_cast<int> (stackHdrH), juce::Justification::centredRight);
+
+            const bool busMuted = (busTr != nullptr && busTr->isMuted (false));
+            const bool busSolo  = (busTr != nullptr && busTr->isSolo (false));
+            auto drawStackBtn = [&g] (float bx, float by, const char* lbl, bool on, juce::Colour c)
+            {
+                juce::Rectangle<float> r (bx, by, 18.0f, 16.0f);
+                g.setColour (on ? c : TabLogicTheme::kPanelDark);
+                g.fillRoundedRectangle (r, 3.0f);
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (on ? 0.95f : 0.45f));
+                g.drawRoundedRectangle (r, 3.0f, 0.8f);
+                g.setFont (TabLogicTheme::uiFont (8.6f, true));
+                g.drawText (lbl, r.toNearestInt(), juce::Justification::centred);
+            };
+            drawStackBtn (kHeaderW - 44.0f, y + 4.5f, "M", busMuted, TabLogicTheme::kAmberTape.darker (0.2f));
+            drawStackBtn (kHeaderW - 23.0f, y + 4.5f, "S", busSolo,  TabLogicTheme::kPurplePlay);
+
+            g.setColour (stCol.darker (0.82f).withAlpha (0.75f));
+            g.fillRect (gridX, y, gridW, stackHdrH - 1.0f);
+            double minS = 1e9, maxE = -1.0;
+            for (auto* m : members)
+                for (auto* c : m->getClips())
+                {
+                    minS = juce::jmin (minS, c->getPosition().getStart().inSeconds());
+                    maxE = juce::jmax (maxE, c->getPosition().getEnd().inSeconds());
+                }
+            if (maxE > minS)
+            {
+                const float sx1 = juce::jmax (gridX, timeToX (minS, gridX, gridW));
+                const float sx2 = juce::jmin (gridX + gridW, timeToX (maxE, gridX, gridW));
+                if (sx2 > sx1 + 4.0f)
+                {
+                    juce::Rectangle<float> ov (sx1, y + 3.0f, sx2 - sx1, stackHdrH - 7.0f);
+                    g.setColour (stCol.withAlpha (0.48f));
+                    g.fillRoundedRectangle (ov, 4.0f);
+                    g.setColour (stCol.brighter (0.25f).withAlpha (0.82f));
+                    g.drawRoundedRectangle (ov, 4.0f, 0.9f);
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.setFont (TabLogicTheme::uiFont (9.2f, true));
+                    g.drawText (stackTitle, ov.reduced (6.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, true);
+                }
+            }
+            g.setColour (TabLogicTheme::kGridSub);
+            g.drawHorizontalLine (static_cast<int> (y + stackHdrH - 1.0f), 0.0f, bounds.getWidth());
+
+            if (! expanded)
+                continue;
+            y += stackHdrH;
+        }
+
         const auto tCol = TabLogicTheme::colourForTrack (*track, i);
         const bool isSel = (i == selectedTrackIdx || selectedTrackIndices.count (i) > 0);
 
@@ -3141,8 +3392,9 @@ void TimelineView::paint (juce::Graphics& g)
         g.setColour (isSel ? TabLogicTheme::kAmberTape : tCol);
         g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, trackHeight - 1.0f);
 
-        // Logic Pro Summing Stack Nested Indicator Rail & Badge for grouped tracks!
+        // Logic Pro Summing Stack Nested Indicator Rail & Badge + Multi-Track Group Badge (G1..G8)!
         const int stackBus = ProsodySummingStacks::getMemberStackBusIndex (*track);
+        const int editGrp  = ProsodyTrackGroups::getTrackGroup (*track);
         if (stackBus >= 0)
         {
             const auto stCol = TrackSendsState::busColour (stackBus);
@@ -3156,6 +3408,18 @@ void TimelineView::paint (juce::Graphics& g)
             g.setColour (TabLogicTheme::kCreamText);
             g.setFont (TabLogicTheme::lcdFont (7.4f));
             g.drawText ("STK " + juce::String (stackBus + 1), sbR.toNearestInt(), juce::Justification::centred);
+        }
+        else if (editGrp > 0)
+        {
+            const auto gCol = TrackSendsState::busColour (editGrp - 1);
+            juce::Rectangle<float> gbR (128.0f, y + 23.0f, 34.0f, 13.0f);
+            g.setColour (gCol.darker (0.55f).withAlpha (0.88f));
+            g.fillRoundedRectangle (gbR, 3.0f);
+            g.setColour (gCol.withAlpha (0.85f));
+            g.drawRoundedRectangle (gbR, 3.0f, 0.75f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::lcdFont (7.6f));
+            g.drawText ("GRP " + juce::String (editGrp), gbR.toNearestInt(), juce::Justification::centred);
         }
 
         // Crisp Track Type Icon badge (Piano keys for Software/MIDI, Waveform for Audio)
@@ -4698,6 +4962,7 @@ void TimelineView::showViewLocalMenu()
     m.addSeparator();
     m.addItem (4, "Show Flex Time & Rhythm   Cmd+F", true, showFlexView);
     m.addItem (5, "Show Global Tempo Track   G", true, showTempoTrack);
+    m.addItem (10, "Show Global Time Signature Track", true, showSigTrack);
     m.addItem (6, "Snap to Grid   Cmd+Shift+G", true, snapToGrid);
     m.addSeparator();
     m.addItem (7, "Zoom to 8 Bars");
@@ -4713,6 +4978,7 @@ void TimelineView::showViewLocalMenu()
         else if (id == 3) safeThis->setAutomationParam (AutomationParam::Pan);
         else if (id == 4) safeThis->toggleFlexView();
         else if (id == 5) safeThis->toggleTempoTrack();
+        else if (id == 10) safeThis->toggleSignatureTrack();
         else if (id == 6) safeThis->setSnapToGrid (! safeThis->snapToGrid);
         else if (id == 7) safeThis->setVisibleBars (8.0);
         else if (id == 8) safeThis->setVisibleBars (16.0);
@@ -4976,7 +5242,32 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     const float gridX   = kHeaderW;
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
 
-    // 0. 'Bar'/'Free' Marker Snap toggle + '+' Add Marker button + '+' Add Tempo button
+    // 0. 'Bar'/'Free' Marker Snap toggle + '+' Add Marker button + '+' Add Tempo button + Global Time Signature lane
+    if (showSigTrack && e.position.y >= getSigLaneY() && e.position.y < getSigLaneY() + kSigLaneH)
+    {
+        if (getAddSigBtnBounds().expanded (2.0f).contains (e.position))
+        {
+            const double playB = edit.tempoSequence.toBeats (edit.getTransport().getPosition()).inBeats();
+            showSignatureContextMenu (playB, -1);
+            return;
+        }
+        if (e.position.x >= gridX)
+        {
+            const double clickSec = xToTime (e.position.x, gridX, gridW);
+            const double clickBeat = edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (clickSec)).inBeats();
+            int hitSig = -1;
+            const auto& sigs = edit.tempoSequence.getTimeSigs();
+            for (int si = 0; si < sigs.size(); ++si)
+            {
+                const float sx = timeToX (edit.tempoSequence.toTime (sigs[si]->getStartBeat()).inSeconds(), gridX, gridW);
+                if (e.position.x >= sx - 4.0f && e.position.x <= sx + 38.0f) { hitSig = si; break; }
+            }
+            showSignatureContextMenu (clickBeat, hitSig);
+            return;
+        }
+        return;
+    }
+
     if (getMarkerSnapBtnBounds().contains (e.position))
     {
         markerSnapToBar = ! markerSnapToBar;
@@ -5160,7 +5451,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
 
             auto* track = tracks[ti];
             const float rowY = getTrackRowY (ti, tracks);
-            const float localY = e.position.y - rowY;
+            float localY = e.position.y - rowY;
 
             // Click on an expanded Take Lane header selects that take immediately!
             if (localY >= trackHeight)
@@ -5182,6 +5473,31 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 showTrackHeaderContextMenu (ti);
                 return;
             }
+
+            const float stackHdrH = getTrackStackHeaderH (*track);
+            if (stackHdrH > 0.5f && localY < stackHdrH)
+            {
+                const int sBus = ProsodySummingStacks::getMemberStackBusIndex (*track);
+                auto* busTr = ProsodySummingStacks::findStackBusTrack (edit, sBus);
+                if (e.position.x >= kHeaderW - 46.0f && e.position.x <= kHeaderW - 26.0f && busTr != nullptr)
+                {
+                    busTr->setMute (! busTr->isMuted (false));
+                    if (onMixChanged) onMixChanged();
+                    repaint();
+                    return;
+                }
+                if (e.position.x >= kHeaderW - 25.0f && e.position.x <= kHeaderW - 4.0f && busTr != nullptr)
+                {
+                    busTr->setSolo (! busTr->isSolo (false));
+                    if (onMixChanged) onMixChanged();
+                    repaint();
+                    return;
+                }
+                ProsodySummingStacks::toggleStackExpanded (edit, sBus);
+                repaint();
+                return;
+            }
+            localY -= stackHdrH;
 
             // 1-Click Track-Header Take Folder Expand/Collapse pill ('v 3 Takes' / '> 3 Takes')
             if (localY >= 20.0f && localY <= 39.0f && e.position.x >= 94.0f && e.position.x <= 162.0f)
@@ -5300,14 +5616,18 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             {
                 if (e.position.x >= 10.0f && e.position.x <= 28.0f)
                 {
-                    track->setMute (! track->isMuted (false));
+                    const bool nextM = ! track->isMuted (false);
+                    track->setMute (nextM);
+                    ProsodyTrackGroups::propagateMute (edit, *track, nextM);
                     if (onMixChanged) onMixChanged();
                     repaint();
                     return;
                 }
                 if (e.position.x >= 30.0f && e.position.x <= 48.0f)
                 {
-                    track->setSolo (! track->isSolo (false));
+                    const bool nextS = ! track->isSolo (false);
+                    track->setSolo (nextS);
+                    ProsodyTrackGroups::propagateSolo (edit, *track, nextS);
                     if (onMixChanged) onMixChanged();
                     repaint();
                     return;
@@ -5370,7 +5690,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         if (ti >= 0 && ti < tracks.size())
         {
             const float rowY = getTrackRowY (ti, tracks);
-            const float localY = e.position.y - rowY;
+            float localY = e.position.y - rowY;
             if (localY >= trackHeight)
             {
                 if (auto* expClip = getExpandedTakeClip (*tracks[ti]))
@@ -5924,8 +6244,10 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
             const double rawDb = juce::jlimit (-60.0, 6.0, static_cast<double> (headerVolOrigDb) + static_cast<double> (dx) * sens);
             if (auto* vp = tracks[draggedTrackIdx]->getVolumePlugin())
             {
+                const float prevDb = vp->getVolumeDb();
                 const float db = static_cast<float> (TabLogicFaderDetent::applyUnityDetent (rawDb, e.mods.isShiftDown()));
                 vp->setVolumeDb (db);
+                ProsodyTrackGroups::propagateVolumeDelta (edit, *tracks[draggedTrackIdx], db - prevDb);
                 if (getAutoWriteModeForTrack (*tracks[draggedTrackIdx]) > 0 && edit.getTransport().isPlaying() && vp->volParam != nullptr)
                     vp->volParam->getCurve().addPoint (edit.getTransport().getPosition(), vp->volParam->getCurrentValue(), 0.0f, nullptr);
             }
@@ -6027,7 +6349,16 @@ void TimelineView::mouseUp (const juce::MouseEvent&)
         if (auto* tr = dynamic_cast<te::AudioTrack*> (draggedClip->getTrack()))
         {
             if (dragMode == DragMode::MoveClip)
+            {
+                const double movedDelta = draggedClip->getPosition().getStart().inSeconds() - dragOriginStartSec;
+                ProsodyTrackGroups::propagateMoveDelta (edit, *tr, dragOriginStartSec, movedDelta);
                 enforceNoOverlapForClip (*tr, *draggedClip);
+            }
+            else if (dragMode == DragMode::ResizeClip)
+            {
+                ProsodyTrackGroups::propagateResizeEnd (edit, *tr, dragOriginStartSec + dragOriginLenSec,
+                                                        draggedClip->getPosition().getEnd().inSeconds());
+            }
             ProsodyAutoCrossfade::applyMicroFadesOnTrack (*tr, 0.008);
         }
     }

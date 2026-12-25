@@ -149,6 +149,7 @@ fun StudioRemoteRoot(
             currentUrl = savedUrl,
             connected = connected,
             status = status,
+            onAutoDiscover = { onFound -> studioConn.discoverNow(onFound) },
             onConnect = { url ->
                 studioConn.connectToUrl(url)
                 showConnectDialog = false
@@ -354,7 +355,9 @@ private fun StudioMixerScreen(
                     onMute = { studioConn.sendCommand("tmute", track.index.toString()) },
                     onSolo = { studioConn.sendCommand("tsolo", track.index.toString()) },
                     onArm  = { studioConn.sendCommand("tarm", track.index.toString()) },
-                    onMon  = { studioConn.sendCommand("tmon", track.index.toString()) }
+                    onMon  = { studioConn.sendCommand("tmon", track.index.toString()) },
+                    onToggleEq = { studioConn.sendCommand("teq", track.index.toString()) },
+                    onToggleFx = { studioConn.sendCommand("tfx", track.index.toString()) }
                 )
             }
         }
@@ -390,7 +393,9 @@ private fun MixerChannelStripCard(
     onMute: () -> Unit,
     onSolo: () -> Unit,
     onArm: () -> Unit,
-    onMon: () -> Unit
+    onMon: () -> Unit,
+    onToggleEq: () -> Unit,
+    onToggleFx: () -> Unit
 ) {
     val tCol = remember(track.colourHex) { parseTrackColor(track.colourHex) }
     val haptic = LocalHapticFeedback.current
@@ -429,6 +434,17 @@ private fun MixerChannelStripCard(
         // Mini Aux Bus 1 (REV) & Bus 2 (DLY) Send Bars
         MiniSendBar("BUS 1", track.send1Db, Color(0xFF36C9B8)) { onSendChange(0, it) }
         MiniSendBar("BUS 2", track.send2Db, Color(0xFFB56EF5)) { onSendChange(1, it) }
+
+        // Per-Track EQ & Audio FX Bypass Chips (instant A/B from the tablet!)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            MixerPadBtn("EQ", track.eqOn, StCyan, Modifier.weight(1f)) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onToggleEq()
+            }
+            val fxLabel = if (track.fxCount > 0) "FX${track.fxCount}" else "FX"
+            MixerPadBtn(fxLabel, track.fxOn, StEmerald, Modifier.weight(1f)) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onToggleFx()
+            }
+        }
 
         // Pan Bar with Center Detent + Double-Tap Center
         MiniPanBar(track.pan) { onPanChange(it) }
@@ -586,16 +602,18 @@ private fun VerticalMagneticFader(
                 )
             }
             .pointerInput(Unit) {
+                var rawDbAccum = localDb
                 detectVerticalDragGestures(
+                    onDragStart = { rawDbAccum = localDb },
                     onDragEnd = { onCommit(localDb) },
-                    onVerticalDrag = { change, _ ->
+                    onVerticalDrag = { change, dragAmount ->
                         change.consume()
                         val h = size.height.toFloat().coerceAtLeast(1f)
-                        val pad = 16f
-                        val usable = (h - pad * 2f).coerceAtLeast(1f)
-                        val norm = (1f - ((change.position.y - pad) / usable)).coerceIn(0f, 1f)
-                        val rawDb = -60f + norm * 66f
-                        val snapped = magneticDbSnap(rawDb)
+                        val usable = (h - 32f).coerceAtLeast(1f)
+                        // Weighted relative fader drag (0.58x): smooth console feel, never jumps on touch-down!
+                        val deltaDb = (-dragAmount * 0.58f / usable) * 66f
+                        rawDbAccum = (rawDbAccum + deltaDb).coerceIn(-60f, 6f)
+                        val snapped = magneticDbSnap(rawDbAccum)
                         val isDetent = snapped == 0f || snapped == -6f || snapped == -12f || snapped == -24f
                         if (isDetent && snapped != lastDetent) {
                             lastDetent = snapped
@@ -705,6 +723,7 @@ private fun VerticalPeakMeter(peak: Float, modifier: Modifier) {
 @Composable
 private fun MiniSendBar(label: String, gainDb: Float, accent: Color, onChange: (Float) -> Unit) {
     val norm = ((gainDb + 60f) / 66f).coerceIn(0f, 1f)
+    var localDb by remember(gainDb) { mutableFloatStateOf(gainDb) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -713,14 +732,18 @@ private fun MiniSendBar(label: String, gainDb: Float, accent: Color, onChange: (
             .background(StCardDark)
             .border(1.dp, StWalnutEdge.copy(alpha = 0.8f), RoundedCornerShape(5.dp))
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
+                detectHorizontalDragGestures { change, dragAmount ->
                     change.consume()
-                    val n = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    onChange(-60f + n * 66f)
+                    val deltaDb = (dragAmount * 0.62f / size.width.toFloat().coerceAtLeast(1f)) * 66f
+                    localDb = (localDb + deltaDb).coerceIn(-60f, 6f)
+                    onChange(localDb)
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { onChange(-60f) })
+                detectTapGestures(onDoubleTap = {
+                    localDb = -60f
+                    onChange(-60f)
+                })
             },
         contentAlignment = Alignment.CenterStart
     ) {
@@ -752,6 +775,7 @@ private fun MiniSendBar(label: String, gainDb: Float, accent: Color, onChange: (
 @Composable
 private fun MiniPanBar(pan: Float, onChange: (Float) -> Unit) {
     val haptic = LocalHapticFeedback.current
+    var localPan by remember(pan) { mutableFloatStateOf(pan) }
     val panText = when {
         abs(pan) < 0.04f -> "C"
         pan < 0f         -> "L${(abs(pan) * 100).roundToInt()}"
@@ -767,16 +791,23 @@ private fun MiniPanBar(pan: Float, onChange: (Float) -> Unit) {
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    localPan = 0f
                     onChange(0f)
                 })
             }
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    val raw = ((change.position.x / size.width.toFloat().coerceAtLeast(1f)) * 2f - 1f).coerceIn(-1f, 1f)
-                    val snapped = if (abs(raw) < 0.07f) 0f else raw
-                    onChange(snapped)
-                }
+                var rawPanAccum = localPan
+                detectHorizontalDragGestures(
+                    onDragStart = { rawPanAccum = localPan },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val delta = (dragAmount * 0.62f / size.width.toFloat().coerceAtLeast(1f)) * 2f
+                        rawPanAccum = (rawPanAccum + delta).coerceIn(-1f, 1f)
+                        val snapped = if (abs(rawPanAccum) < 0.08f) 0f else rawPanAccum
+                        localPan = snapped
+                        onChange(snapped)
+                    }
+                )
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1237,10 +1268,11 @@ private fun StudioConnectDialog(
     currentUrl: String,
     connected: Boolean,
     status: String,
+    onAutoDiscover: ((String) -> Unit) -> Unit,
     onConnect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var urlText by remember { mutableStateOf(currentUrl) }
+    var urlText by remember(currentUrl) { mutableStateOf(currentUrl) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = StCardBg,
@@ -1250,10 +1282,17 @@ private fun StudioConnectDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Status: $status\nOn your Mac inside Prosody Studio, click View → Prosody Remote to view your Mac's local address (port 8766).",
+                    text = "Status: $status\nTap AUTO-FIND MAC for zero-typing Wi-Fi discovery (UDP 8767), or enter your Mac's local address (port 8766).",
                     fontSize = 12.sp,
                     color = StMuted
                 )
+                Button(
+                    onClick = { onAutoDiscover { found -> urlText = found } },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF234D66))
+                ) {
+                    Text("AUTO-FIND MAC ON WI-FI", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                }
                 OutlinedTextField(
                     value = urlText,
                     onValueChange = { urlText = it },

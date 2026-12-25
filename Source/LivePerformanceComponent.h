@@ -171,7 +171,7 @@ public:
     void mouseDrag  (const juce::MouseEvent& e) override
     {
         if (! dragging) return;
-        const float sens = e.mods.isShiftDown() ? 0.0025f : 0.0075f;
+        const float sens = e.mods.isShiftDown() ? 0.0014f : 0.0038f;
         setValue (startVal + static_cast<float> (startY - e.y) * sens, true);
         pulseActivity (accent);
     }
@@ -182,7 +182,7 @@ public:
         const float d = (std::abs (w.deltaX) > std::abs (w.deltaY)) ? -w.deltaX : w.deltaY;
         if (std::abs (d) > 0.001f)
         {
-            setValue (value + d * (e.mods.isShiftDown() ? 0.04f : 0.16f), true);
+            setValue (value + d * (e.mods.isShiftDown() ? 0.025f : 0.08f), true);
             pulseActivity (accent);
         }
     }
@@ -754,6 +754,9 @@ public:
         clickVolSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         clickVolSlider.setRange (-40.0, 6.0, 0.1);
         clickVolSlider.setSkewFactorFromMidPoint (-10.0);
+        clickVolSlider.setSliderSnapsToMousePosition (false);
+        clickVolSlider.setVelocityBasedMode (true);
+        clickVolSlider.setVelocityModeParameters (0.45, 1, 0.08, false);
         clickVolSlider.setValue (-1.5, juce::dontSendNotification);
         clickVolSlider.setDoubleClickReturnValue (true, 0.0);
         clickVolSlider.setTooltip ("Click Track Volume (snaps magnetically at 0.0 dB; double-click for 0 dB)");
@@ -998,6 +1001,9 @@ public:
             L.volSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
             L.volSlider.setRange (-60.0, 6.0, 0.1);
             L.volSlider.setSkewFactorFromMidPoint (-12.0);
+            L.volSlider.setSliderSnapsToMousePosition (false);
+            L.volSlider.setVelocityBasedMode (true);
+            L.volSlider.setVelocityModeParameters (0.45, 1, 0.08, false);
             L.volSlider.setValue (i == 0 ? 0.0 : -4.0, juce::dontSendNotification);
             L.volSlider.setDoubleClickReturnValue (true, 0.0);
             L.volSlider.onValueChange = [this, i] { syncKeysLayerToTrack (i); };
@@ -2261,6 +2267,9 @@ private:
             fader.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
             fader.setRange (-60.0, 6.0, 0.1);
             fader.setSkewFactorFromMidPoint (-12.0);
+            fader.setSliderSnapsToMousePosition (false);
+            fader.setVelocityBasedMode (true);
+            fader.setVelocityModeParameters (0.45, 1, 0.08, false);
             fader.setDoubleClickReturnValue (true, 0.0);
             if (auto* vp = t.getVolumePlugin()) fader.setValue (vp->getVolumeDb(), juce::dontSendNotification);
             fader.onValueChange = [this] { if (track) if (auto* vp = track->getVolumePlugin()) vp->setVolumeDb (static_cast<float> (fader.getValue())); };

@@ -32,6 +32,8 @@ namespace
         kFileImportLogic,
         kFilePullMix,
         kFileBounceWav,
+        kFileExportStemsWet,
+        kFileExportStemsDry,
         kFileSendToLive,
         kFileRevealSync,
         kFileAudioSettings,
@@ -49,6 +51,7 @@ namespace
         // Edit
         kEditUndo = 200,
         kEditRedo,
+        kEditUndoHistory,
         kEditSelectAllNotes,
         kEditSplitAtPlayhead,
         kEditGlueClips,
@@ -97,6 +100,7 @@ namespace
         kViewToggleAutomation,
         kViewToggleFlex,
         kViewToggleTempoTrack,
+        kViewToggleSigTrack,
         kViewAddMarker,
         kViewToggleMusicalTyping,
         kViewToggleCatchPlayhead,
@@ -407,6 +411,8 @@ MainComponent::MainComponent()
     studioRemoteServer.startServer (8766);
     publishStudioRemoteSnapshot();
 
+    checkCrashRecoveryOnLaunch();
+
     startTimerHz (20);
     setSize (1440, 880);
 }
@@ -414,6 +420,9 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
+    if (! cmdLine.contains ("--self-test") && ! cmdLine.contains ("--render-audit"))
+        ProsodyCrashRecovery::markSessionClean();
     studioRemoteServer.stopServer();
     releaseAllMusicalTypingNotes();
     musicalTypingWindow.reset();
@@ -1117,8 +1126,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSubMenu ("Import", importMenu);
 
         juce::PopupMenu bounceMenu;
-        bounceMenu.addItem (kFileBounceWav, "Bounce Mix to WAV...   Cmd+B");
-        bounceMenu.addItem (kFileSaveSync,  "Export Package for Prosody Touch (.lukedaw)");
+        bounceMenu.addItem (kFileBounceWav,      "Bounce Stereo Mix to WAV...   Cmd+B");
+        bounceMenu.addSeparator();
+        bounceMenu.addItem (kFileExportStemsWet, "Export All Tracks as Audio Files (24-bit WAV, With FX)...");
+        bounceMenu.addItem (kFileExportStemsDry, "Export All Tracks as Audio Files (24-bit WAV, Dry / No FX)...");
+        bounceMenu.addSeparator();
+        bounceMenu.addItem (kFileSaveSync,       "Export Package for Prosody Touch (.lukedaw)");
         m.addSubMenu ("Bounce", bounceMenu);
 
         m.addItem (kFileSendToLive,    "Send Song to Prosody Stage (Live App)...");
@@ -1149,6 +1162,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSectionHeader ("HISTORY");
         m.addItem (kEditUndo,            "Undo   Cmd+Z",         edit->getUndoManager().canUndo());
         m.addItem (kEditRedo,            "Redo   Cmd+Shift+Z",   edit->getUndoManager().canRedo());
+        m.addItem (kEditUndoHistory,     "Undo History...");
         m.addSeparator();
         m.addSectionHeader ("CLIPS & NOTES");
         m.addItem (kEditSelectAllNotes,  "Select All Notes in Editor   Cmd+A");
@@ -1272,6 +1286,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewToggleAutomation,    "Show Track Automation   A",          true, timelineView->isAutomationVisible());
         m.addItem (kViewToggleFlex,          "Show Flex Rhythm on Audio Tracks   Cmd+F", true, timelineView->isFlexViewEnabled());
         m.addItem (kViewToggleTempoTrack,    "Show Global Tempo Track   G",        true, timelineView->isTempoTrackVisible());
+        m.addItem (kViewToggleSigTrack,      "Show Global Time Signature Track",   true, timelineView->isSignatureTrackVisible());
         m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead   M");
         m.addItem (kViewToggleMusicalTyping, "Musical Typing Keyboard   Cmd+K",    true, musicalTypingEnabled);
         m.addItem (kViewToggleCatchPlayhead, "Catch Playhead in Editor",           true, pianoRollView->isCatchEnabled());
@@ -1401,6 +1416,8 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileImportMedia:    onImportMediaFile(); break;
         case kFileImportLogic:    onImportLogicProject(); break;
         case kFileBounceWav:      onBounceMixToWav(); break;
+        case kFileExportStemsWet: onExportAllStems (true); break;
+        case kFileExportStemsDry: onExportAllStems (false); break;
         case kFileSendToLive:
         {
             onSaveAndSync();
@@ -1478,6 +1495,15 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
 
         case kEditUndo:             edit->getUndoManager().undo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
         case kEditRedo:             edit->getUndoManager().redo(); timelineView->repaint(); pianoRollView->repaint(); inspectorView->refreshFromEdit(); break;
+        case kEditUndoHistory:
+            ProsodyCrashRecovery::showUndoHistoryDialog (*edit, [this]
+            {
+                if (timelineView) timelineView->repaint();
+                if (pianoRollView) pianoRollView->repaint();
+                if (inspectorView) inspectorView->refreshFromEdit();
+                if (mixerView) mixerView->rebuildStrips();
+            });
+            break;
         case kEditSelectAllNotes:   pianoRollView->selectAllNotes(); break;
         case kEditSplitAtPlayhead:  pianoRollView->splitAtPlayhead(); timelineView->repaint(); break;
         case kEditGlueClips:        pianoRollView->glueTrackClips();  timelineView->repaint(); break;
@@ -1606,6 +1632,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewToggleAutomation:    timelineView->toggleAutomation(); break;
         case kViewToggleFlex:          timelineView->toggleFlexView(); break;
         case kViewToggleTempoTrack:    timelineView->toggleTempoTrack(); menuItemsChanged(); break;
+        case kViewToggleSigTrack:      timelineView->toggleSignatureTrack(); menuItemsChanged(); break;
         case kViewAddMarker:           timelineView->addMarkerAtPlayhead(); break;
         case kViewToggleMusicalTyping: toggleMusicalTyping(); break;
         case kViewToggleCatchPlayhead: pianoRollView->setCatchEnabled (! pianoRollView->isCatchEnabled()); break;
@@ -2131,6 +2158,10 @@ void MainComponent::openCommandPalette()
         { "Send Song to Prosody Stage (Live App)",  "Stage",     [this] { menuItemSelected (kFileSendToLive, 0); } },
         { "Save & Sync (.lukedaw Package)",         "File",      [this] { onSaveAndSync(); } },
         { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
+        { "Export All Tracks as Stems (Wet w/ FX)...","File",    [this] { onExportAllStems (true); } },
+        { "Export All Tracks as Stems (Dry)... ",   "File",      [this] { onExportAllStems (false); } },
+        { "Undo History...",                        "Edit",      [this] { menuItemSelected (kEditUndoHistory, 1); } },
+        { "Toggle Global Time Signature Track",     "View",      [this] { menuItemSelected (kViewToggleSigTrack, 4); } },
         { "Audio / MIDI Device Settings...",        "Settings",  [this] { if (pluginHostView) pluginHostView->openAudioSettings(); } },
         { "Audio Rig: Home Focusrite Clarett 8PreX","Hardware",  [this] { menuItemSelected (kFileRigHomeClarett, 0); } },
         { "Audio Rig: Church Behringer 8-Ch",       "Hardware",  [this] { menuItemSelected (kFileRigChurchBehringer, 0); } },
@@ -3099,6 +3130,79 @@ void MainComponent::onBounceMixToWav()
         });
 }
 
+void MainComponent::onExportAllStems (bool includeTrackFx)
+{
+    auto defaultDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                          .getChildFile (SessionSync::sanitiseFileName (currentSongName)
+                                         + (includeTrackFx ? "_Stems_Wet" : "_Stems_Dry"));
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        includeTrackFx ? "Export All Tracks as 24-bit WAV Stems (With FX) - Choose Folder"
+                       : "Export All Tracks as 24-bit WAV Stems (Dry) - Choose Folder",
+        defaultDir);
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis, includeTrackFx] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr || safeThis->edit == nullptr) return;
+            auto destDir = fc.getResult();
+            if (destDir == juce::File()) return;
+
+            juce::String summary;
+            const int n = ProsodyStemExporter::exportAllTracksAsWav (*safeThis->edit, safeThis->engine, destDir,
+                                                                     includeTrackFx, false, &summary);
+            safeThis->syncStatusLabel.setText (summary, juce::dontSendNotification);
+            if (n > 0) destDir.revealToUser();
+        });
+}
+
+void MainComponent::checkCrashRecoveryOnLaunch()
+{
+    const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
+    if (cmdLine.contains ("--self-test") || cmdLine.contains ("--render-audit"))
+        return;
+
+    juce::String prevSong;
+    if (ProsodyCrashRecovery::hasUncleanShutdown (prevSong))
+    {
+        const auto bks = ProsodyAutoBackup::listBackups (prevSong);
+        if (! bks.isEmpty() && bks[0].existsAsFile())
+        {
+            const auto latestBackup = bks[0];
+            juce::Component::SafePointer<MainComponent> safeThis (this);
+            juce::MessageManager::callAsync ([safeThis, prevSong, latestBackup]
+            {
+                if (safeThis == nullptr) return;
+                juce::AlertWindow::showOkCancelBox (
+                    juce::AlertWindow::QuestionIcon,
+                    "Prosody Studio - Crash Recovery",
+                    "The previous session ('" + prevSong + "') closed unexpectedly.\n\n"
+                    "Restore the latest Auto-Save backup?\n" + latestBackup.getFileName(),
+                    "Restore Backup", "Start Fresh", safeThis.getComponent(),
+                    juce::ModalCallbackFunction::create ([safeThis, latestBackup] (int res)
+                    {
+                        if (res == 1 && safeThis != nullptr && latestBackup.existsAsFile())
+                        {
+                            if (auto loaded = te::loadEditFromFile (safeThis->engine, latestBackup))
+                            {
+                                safeThis->releaseAllMusicalTypingNotes();
+                                if (safeThis->edit != nullptr) safeThis->edit->getTransport().stop (false, false);
+                                safeThis->destroyWorkspaceViews();
+                                safeThis->llmBypassedPlugins.clear();
+                                safeThis->edit = std::move (loaded);
+                                safeThis->edit->getTransport().ensureContextAllocated();
+                                safeThis->buildWorkspaceViews();
+                                safeThis->syncStatusLabel.setText ("Recovered Auto-Save backup: " + latestBackup.getFileName(),
+                                                                   juce::dontSendNotification);
+                            }
+                        }
+                    }));
+            });
+        }
+    }
+    ProsodyCrashRecovery::markSessionActive (currentSongName);
+}
+
 juce::Rectangle<int> MainComponent::getLcdPosBounds() const
 {
     auto inner = lcdBounds.reduced (6, 2);
@@ -4037,6 +4141,16 @@ void MainComponent::publishStudioRemoteSnapshot()
         if (sends.slots[0].enabled) tsSnap.send1Db = static_cast<float> (sends.slots[0].gainDb);
         if (sends.slots[1].enabled) tsSnap.send2Db = static_cast<float> (sends.slots[1].gainDb);
 
+        auto* pq = TabLogicPluginSlots::getTrackProQ4 (*t);
+        const auto revEq = RevampEqState::loadFromTrack (*t);
+        tsSnap.eqOn = (pq != nullptr ? pq->isEnabled() : revEq.enabled);
+        auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+        tsSnap.fxCount = fxs.size();
+        bool anyFxOn = false;
+        for (auto* fx : fxs)
+            if (fx != nullptr && fx->isEnabled()) { anyFxOn = true; break; }
+        tsSnap.fxOn = anyFxOn;
+
         if (auto* lm = t->getLevelMeterPlugin())
         {
             auto& clientPtr = remoteTrackMeters[&lm->measurer];
@@ -4221,6 +4335,40 @@ void MainComponent::handleStudioRemoteCommand (const StudioRemoteServer::ParsedC
             TrackSendsState::saveToTrack (*t, s);
             TrackSendsState::syncTrackAuxSends (*edit, *t, s);
             mixDirty = true;
+        }
+    }
+    else if (cmd == "teq")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            if (auto* pq = TabLogicPluginSlots::getTrackProQ4 (*t))
+            {
+                pq->setEnabled (! pq->isEnabled());
+            }
+            else
+            {
+                auto revEq = RevampEqState::loadFromTrack (*t);
+                revEq.enabled = ! revEq.enabled;
+                RevampEqState::saveToTrack (*t, revEq);
+            }
+            mixDirty = true;
+        }
+    }
+    else if (cmd == "tfx")
+    {
+        if (auto* t = getTrack (pc.a.getIntValue()))
+        {
+            auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+            if (! fxs.isEmpty())
+            {
+                bool anyEnabled = false;
+                for (auto* fx : fxs)
+                    if (fx != nullptr && fx->isEnabled()) { anyEnabled = true; break; }
+                const bool targetState = ! anyEnabled;
+                for (auto* fx : fxs)
+                    if (fx != nullptr) fx->setEnabled (targetState);
+                mixDirty = true;
+            }
         }
     }
     else if (cmd == "mvol")

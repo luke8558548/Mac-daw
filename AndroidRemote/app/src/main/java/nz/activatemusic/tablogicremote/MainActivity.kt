@@ -1236,25 +1236,21 @@ private fun FatStageFader(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onChange(resetVal)
                         onChangeFinished(resetVal)
-                    },
-                    onTap = { offset ->
-                        val raw = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val (snapped, detentId) = applyDbLatch(raw)
-                        latestVal = snapped
-                        haptic.performHapticFeedback(if (detentId == 0) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
-                        onChange(snapped)
-                        onChangeFinished(snapped)
                     }
                 )
             }
             .pointerInput(enabled, showUnityTick) {
+                var rawAccum = latestVal
                 detectHorizontalDragGestures(
+                    onDragStart = { rawAccum = latestVal },
                     onDragEnd = { onChangeFinished(latestVal) },
                     onDragCancel = { onChangeFinished(latestVal) },
-                    onHorizontalDrag = { change, _ ->
+                    onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        val raw = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val (snapped, detentId) = applyDbLatch(raw)
+                        // Weighted relative drag (0.58x): smooth, calm precision with zero sudden jump on touch-down!
+                        val delta = (dragAmount * 0.58f) / size.width.coerceAtLeast(1)
+                        rawAccum = (rawAccum + delta).coerceIn(0f, 1f)
+                        val (snapped, detentId) = applyDbLatch(rawAccum)
                         if (detentId != -1 && detentId != lastDetentId) {
                             haptic.performHapticFeedback(
                                 if (detentId == 0) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove

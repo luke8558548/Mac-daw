@@ -99,6 +99,9 @@ public:
 
     bool isNoOverlapDragEnabled() const noexcept { return noOverlapDrag; }
     void setNoOverlapDragEnabled (bool enabled);
+    void toggleSignatureTrack();
+    bool isSignatureTrackVisible() const noexcept { return showSigTrack; }
+    void addTimeSigAtPlayhead (int numerator = 6, int denominator = 8);
 
     bool reverseClip (te::Clip& clip);
     std::function<void (int trackIdx)> onTrackSelected;
@@ -118,10 +121,14 @@ private:
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
 
-    static constexpr float kTakeLaneH = 58.0f;
+    static constexpr float kTakeLaneH   = 58.0f;
+    static constexpr float kStackHdrH   = 26.0f;
+    bool  isFirstMemberOfStack (const te::AudioTrack& track) const;
+    float getTrackStackHeaderH (const te::AudioTrack& track) const;
     float getTrackRowHeight (const te::AudioTrack& track) const;
     float getTrackRowY (int trackIdx, const juce::Array<te::AudioTrack*>& tracks) const;
     int   trackIndexAtY (float y, const juce::Array<te::AudioTrack*>& tracks) const;
+    void  showSignatureContextMenu (double beatPos, int existingSigIdx);
     float getMaxScrollY() const;
     void  setScrollY (float y);
     te::WaveAudioClip* getExpandedTakeClip (const te::AudioTrack& track) const;
@@ -131,7 +138,12 @@ private:
 
     float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
     float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
-    float getTracksY()     const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH + (showTempoTrack ? kTempoLaneH : 0.0f); }
+    float getSigLaneY()    const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH + (showTempoTrack ? kTempoLaneH : 0.0f); }
+    float getTracksY()     const noexcept { return getSigLaneY() + (showSigTrack ? kSigLaneH : 0.0f); }
+    juce::Rectangle<float> getAddSigBtnBounds() const noexcept
+    {
+        return { kHeaderW - 26.0f, getSigLaneY() + 3.0f, 18.0f, kSigLaneH - 6.0f };
+    }
     juce::Rectangle<float> getAddMarkerBtnBounds() const noexcept
     {
         return { kHeaderW - 26.0f, getMarkerLaneY() + 3.0f, 18.0f, kMarkerH - 6.0f };
@@ -196,6 +208,7 @@ private:
     bool showAutomation = false;
     bool showFlexView = false;
     bool showTempoTrack = false;
+    bool showSigTrack = false;
     bool snapToGrid = true;
     bool noOverlapDrag = true;
     AutomationParam autoParam = AutomationParam::Volume;
@@ -205,6 +218,7 @@ private:
     static constexpr float kRulerH      = 22.0f;
     static constexpr float kMarkerH     = 22.0f;
     static constexpr float kTempoLaneH  = 54.0f;
+    static constexpr float kSigLaneH    = 22.0f;
     static constexpr float kHeaderW     = 258.0f;
 
     GridTool leftTool  = GridTool::Pointer;

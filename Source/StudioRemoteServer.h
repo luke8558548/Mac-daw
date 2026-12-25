@@ -36,6 +36,9 @@ public:
         float send1Db = -60.0f;  // Bus 1 Reverb Send (-60..+6 dB)
         float send2Db = -60.0f;  // Bus 2 Delay Send (-60..+6 dB)
         float peak = 0.0f;       // 0..1 normalized live meter
+        bool eqOn = false;       // Track EQ active (Pro-Q 4 or Revamp EQ)
+        bool fxOn = false;       // Track Audio FX active (not bypassed)
+        int fxCount = 0;         // Number of Audio FX inserts on track
     };
 
     struct NoteSnap
@@ -112,6 +115,9 @@ public:
             to->setProperty ("s1", std::round (t.send1Db * 10.0f) * 0.1f);
             to->setProperty ("s2", std::round (t.send2Db * 10.0f) * 0.1f);
             to->setProperty ("peak", std::round (t.peak * 1000.0f) * 0.001f);
+            to->setProperty ("eqOn", t.eqOn);
+            to->setProperty ("fxOn", t.fxOn);
+            to->setProperty ("fxCnt", t.fxCount);
             tracksArr.add (juce::var (to));
         }
         o->setProperty ("tracks", tracksArr);
@@ -170,6 +176,8 @@ public:
         port = listenPort;
         if (! listener.createListener (port))
             return false;
+        // Also bind UDP auto-discovery responder (port 8767) so Android tablets find Mac with ZERO IP typing!
+        udpDiscovery.bindToPort (listenPort + 1);
         running.store (true);
         startThread();
         return true;
@@ -179,6 +187,7 @@ public:
     {
         running.store (false);
         listener.close();
+        udpDiscovery.shutdown();
         signalThreadShouldExit();
         stopThread (800);
     }
@@ -218,11 +227,33 @@ public:
     std::function<void (const ParsedCommand&)> onCommand;
 
 private:
+    void pollUdpDiscovery()
+    {
+        if (udpDiscovery.getBoundPort() <= 0) return;
+        if (udpDiscovery.waitUntilReady (true, 0) <= 0) return;
+        char buf[256] = {};
+        juce::String senderIp;
+        int senderPort = 0;
+        const int n = udpDiscovery.read (buf, sizeof (buf) - 1, false, senderIp, senderPort);
+        if (n > 0 && juce::String (buf, static_cast<size_t> (n)).contains ("PROSODY_STUDIO_DISCOVER"))
+        {
+            juce::String song;
+            {
+                const juce::SpinLock::ScopedLockType sl (snapLock);
+                song = snapshot.songTitle;
+            }
+            const juce::String reply = "{\"app\":\"Prosody Studio\",\"port\":" + juce::String (port)
+                                     + ",\"song\":\"" + song.replace ("\"", "") + "\"}";
+            udpDiscovery.write (senderIp, senderPort, reply.toRawUTF8(), static_cast<int> (reply.getNumBytesAsUTF8()));
+        }
+    }
+
     void run() override
     {
         while (! threadShouldExit() && running.load())
         {
-            if (listener.waitUntilReady (true, 220) <= 0)
+            pollUdpDiscovery();
+            if (listener.waitUntilReady (true, 120) <= 0)
                 continue;
             std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
             if (client == nullptr) continue;
@@ -289,6 +320,7 @@ private:
     }
 
     juce::StreamingSocket listener;
+    juce::DatagramSocket udpDiscovery { true };
     int port = 8766;
     std::atomic<bool> running { false };
     std::atomic<double> lastClientPollSec { 0.0 };

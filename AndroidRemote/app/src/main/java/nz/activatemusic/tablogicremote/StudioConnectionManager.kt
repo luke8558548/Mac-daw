@@ -12,9 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -59,6 +63,50 @@ class StudioConnectionManager(context: Context) {
         if (activePolling) startPolling()
     }
 
+    /** Broadcasts UDP discovery ping on port 8767 to auto-find Prosody Studio on the local Wi-Fi network. */
+    fun discoverNow(onFound: ((String) -> Unit)? = null) {
+        _statusText.value = "Scanning Wi-Fi for Mac..."
+        scope.launch {
+            val found = discoverMacViaUdp(850)
+            if (found != null) {
+                _baseUrl.value = found
+                prefs.edit().putString("studio_url", found).apply()
+                _statusText.value = "Found Mac: $found"
+                onFound?.invoke(found)
+                if (activePolling) startPolling()
+            } else {
+                _statusText.value = "No Mac replied on Wi-Fi (check Studio is open)"
+            }
+        }
+    }
+
+    private fun discoverMacViaUdp(timeoutMs: Int = 600): String? {
+        var sock: DatagramSocket? = null
+        return try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = timeoutMs
+            }
+            val msg = "PROSODY_STUDIO_DISCOVER".toByteArray(Charsets.UTF_8)
+            val bcastAddr = InetAddress.getByName("255.255.255.255")
+            sock.send(DatagramPacket(msg, msg.size, bcastAddr, 8767))
+
+            val buf = ByteArray(512)
+            val rx = DatagramPacket(buf, buf.size)
+            sock.receive(rx)
+            val reply = String(rx.data, 0, rx.length, Charsets.UTF_8).trim()
+            val senderIp = rx.address?.hostAddress ?: return null
+            if (reply.contains("Prosody Studio")) {
+                val port = try { JSONObject(reply).optInt("port", 8766) } catch (_: Exception) { 8766 }
+                "http://$senderIp:$port"
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { sock?.close() } catch (_: Exception) {}
+        }
+    }
+
     private fun normalizeUrl(raw: String): String {
         var u = raw.trim().trimEnd('/')
         if (u.isEmpty()) return "http://192.168.1.76:8766"
@@ -91,15 +139,22 @@ class StudioConnectionManager(context: Context) {
                     if (failCount >= 3) {
                         _connected.value = false
                         _statusText.value = "Demo Mode (Mac offline)"
-                        // Probe fallback candidates gently when offline
-                        if (failCount % 5 == 0) {
-                            for (cand in fallbackCandidates) {
-                                if (cand == target) continue
-                                val probe = fetchGet("$cand/api/ping", 350)
-                                if (probe != null && probe.contains("Prosody Studio")) {
-                                    _baseUrl.value = cand
-                                    prefs.edit().putString("studio_url", cand).apply()
-                                    break
+                        // Auto-discover Mac via UDP (port 8767) & probe fallback candidates gently when offline
+                        if (failCount == 3 || failCount % 5 == 0) {
+                            val udpFound = discoverMacViaUdp(550)
+                            if (udpFound != null) {
+                                _baseUrl.value = udpFound
+                                prefs.edit().putString("studio_url", udpFound).apply()
+                                _statusText.value = "Auto-Found Mac ($udpFound)"
+                            } else {
+                                for (cand in fallbackCandidates) {
+                                    if (cand == target) continue
+                                    val probe = fetchGet("$cand/api/ping", 350)
+                                    if (probe != null && probe.contains("Prosody Studio")) {
+                                        _baseUrl.value = cand
+                                        prefs.edit().putString("studio_url", cand).apply()
+                                        break
+                                    }
                                 }
                             }
                         }
@@ -183,6 +238,14 @@ class StudioConnectionManager(context: Context) {
             "tmon" -> {
                 val idx = a.toIntOrNull() ?: return
                 _session.value = cur.copy(tracks = cur.tracks.map { if (it.index == idx) it.copy(inputMon = !it.inputMon) else it })
+            }
+            "teq" -> {
+                val idx = a.toIntOrNull() ?: return
+                _session.value = cur.copy(tracks = cur.tracks.map { if (it.index == idx) it.copy(eqOn = !it.eqOn) else it })
+            }
+            "tfx" -> {
+                val idx = a.toIntOrNull() ?: return
+                _session.value = cur.copy(tracks = cur.tracks.map { if (it.index == idx) it.copy(fxOn = !it.fxOn) else it })
             }
             "tsend" -> {
                 val idx = a.toIntOrNull() ?: return

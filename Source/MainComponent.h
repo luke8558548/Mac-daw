@@ -370,6 +370,8 @@ private:
     void onImportMediaFile();
     void onImportLogicProject();
     void onBounceMixToWav();
+    void onExportAllStems (bool includeTrackFx);
+    void checkCrashRecoveryOnLaunch();
     void buildWorkspaceViews();
     void destroyWorkspaceViews();
     void recordRecentSession (const juce::File& packageDir);
