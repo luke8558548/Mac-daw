@@ -8,6 +8,7 @@
 #include "TrackVersions.h"
 #include "AudioStemMidiEngine.h"
 #include "MelodyneAraIntegration.h"
+#include "StudioProWorkflows.h"
 #include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
 
@@ -135,6 +136,18 @@ TimelineView::TimelineView (te::Edit& editToUse)
 TimelineView::~TimelineView()
 {
     stopTimer();
+}
+
+std::vector<te::AudioTrack*> TimelineView::getSelectedMusicalTracks() const
+{
+    std::vector<te::AudioTrack*> res;
+    auto all = TrackSendsState::getMusicalTracks (edit);
+    for (int idx : selectedTrackIndices)
+        if (idx >= 0 && idx < all.size())
+            res.push_back (all[idx]);
+    if (res.empty() && selectedTrackIdx >= 0 && selectedTrackIdx < all.size())
+        res.push_back (all[selectedTrackIdx]);
+    return res;
 }
 
 void TimelineView::setSelectedTrackIndex (int idx)
@@ -975,7 +988,10 @@ bool TimelineView::applyGridToolAt (GridTool tool, const juce::MouseEvent& e, fl
             if (clip->getPosition().getStart() < splitPos && clip->getPosition().getEnd() > splitPos)
             {
                 if (auto* tr = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
+                {
                     tr->splitClip (*clip, splitPos);
+                    ProsodyAutoCrossfade::applyMicroFadesOnTrack (*tr, 0.008);
+                }
                 repaint();
             }
             return true;
@@ -2683,6 +2699,19 @@ void TimelineView::paint (juce::Graphics& g)
             g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.45f));
             g.drawRoundedRectangle (loopRect, 3.5f, 1.0f);
         }
+
+        // Auto-Punch In/Out crimson indicator bar when Transport -> Auto-Punch is active!
+        if (edit.recordingPunchInOut.get())
+        {
+            g.setColour (TabLogicTheme::kRecordRed.withAlpha (0.90f));
+            g.fillRoundedRectangle (loopRect.getX(), loopRect.getBottom() - 4.5f, loopRect.getWidth(), 4.5f, 2.0f);
+            if (loopRect.getWidth() >= 72.0f)
+            {
+                g.setColour (TabLogicTheme::kCreamText);
+                g.setFont (TabLogicTheme::lcdFont (7.6f));
+                g.drawText ("PUNCH IN/OUT", loopRect.toNearestInt().reduced (6, 0), juce::Justification::centredRight);
+            }
+        }
     }
 
     // Crisp architectural grid lines + alternating bar shading + bar numbers (follows real TempoSequence!)
@@ -3195,7 +3224,7 @@ void TimelineView::paint (juce::Graphics& g)
         bool isArmed = false;
         for (auto* inDev : edit.getAllInputDevices())
             if (inDev->isRecordingEnabled (track->itemID)) { isArmed = true; break; }
-        const bool isMonOn = static_cast<bool> (track->state.getProperty ("inputMonitoring", false));
+        const bool isMonOn = ProsodyInputMonitor::isEnabled (edit, *track);
         const bool isFrozen = TabLogicTrackFreeze::isTrackFrozen (*track);
 
         const bool isAudTrack = TabLogicPluginSlots::isAudioTrack (*track);
@@ -4893,13 +4922,12 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 }
                 if (e.position.x >= 70.0f && e.position.x <= 88.0f)
                 {
-                    const bool nextMon = ! static_cast<bool> (track->state.getProperty ("inputMonitoring", false));
+                    const bool nextMon = ! ProsodyInputMonitor::isEnabled (edit, *track);
+                    ProsodyInputMonitor::setEnabled (edit, *track, nextMon);
                     track->state.setProperty ("inputMonitoring", nextMon, nullptr);
-                    if (auto* ctx = edit.getCurrentPlaybackContext())
-                        for (auto* inInst : ctx->getAllInputs())
-                            if (inInst->getTargets().contains (track->itemID))
-                                inInst->getInputDevice().setMonitorMode (nextMon ? te::InputDevice::MonitorMode::on
-                                                                                 : te::InputDevice::MonitorMode::automatic);
+                    if (onStatusMessage)
+                        onStatusMessage (nextMon ? ("Input Monitoring (I) ON for '" + track->getName() + "' (hear wet FX live without recording)")
+                                                 : ("Input Monitoring (I) OFF for '" + track->getName() + "'"));
                     if (onMixChanged) onMixChanged();
                     repaint();
                     return;
@@ -5595,6 +5623,12 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
 
 void TimelineView::mouseUp (const juce::MouseEvent&)
 {
+    if ((dragMode == DragMode::MoveClip || dragMode == DragMode::ResizeClip) && draggedClip != nullptr)
+    {
+        if (auto* tr = dynamic_cast<te::AudioTrack*> (draggedClip->getTrack()))
+            ProsodyAutoCrossfade::applyMicroFadesOnTrack (*tr, 0.008);
+    }
+
     if (dragMode == DragMode::SlideCompBoundary)
     {
         swipedTakeClip = nullptr;

@@ -823,30 +823,47 @@ private fun PresetsAndSectionsCard(stage: StageState, conn: StageConnectionManag
                 }
             }
         }
-        // Song Patches strip (synced with MainStage Song -> Patch tree!)
+        // Song Patches strip + 1-Tap Prev/Next Patch Step (synced with Mac Up/Down Setlist stepping!)
         if (stage.patches.isNotEmpty()) {
             Spacer(Modifier.height(7.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(stage.patches) { idx, pName ->
-                    val sel = idx == stage.patchIdx
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (sel) Color(0xFF244D60) else CardDark)
-                            .border(if (sel) 1.5.dp else 1.dp, if (sel) CyanAccent else WalnutEdge, RoundedCornerShape(7.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                conn.sendCommand("patch", idx.toString())
-                            }
-                            .padding(horizontal = 11.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = pName,
-                            color = if (sel) Color.White else CreamText,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp
-                        )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                StageActionButton("▲ PREV", CardDark, CyanAccent) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    conn.sendCommand("stepPatch", "-1")
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    itemsIndexed(stage.patches) { idx, pName ->
+                        val sel = idx == stage.patchIdx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (sel) Color(0xFF244D60) else CardDark)
+                                .border(if (sel) 1.5.dp else 1.dp, if (sel) CyanAccent else WalnutEdge, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    conn.sendCommand("patch", idx.toString())
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = pName,
+                                color = if (sel) Color.White else CreamText,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
+                }
+                StageActionButton("NEXT ▼", Color(0xFF1C4659), Color.White) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    conn.sendCommand("stepPatch", "1")
                 }
             }
         }
@@ -1062,14 +1079,14 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager) {
 
 @Composable
 private fun NordFxRackCard(stage: StageState, conn: StageConnectionManager, columns: Int) {
-    // Knob index mapping matching LivePerformanceComponent.h fxval[0..11]
+    // Knob index mapping matching LivePerformanceComponent.h fxval[0..13] (includes H-Delay LoPass & Valhalla HighCut!)
     val knobSpecs = listOf(
-        listOf(0 to "RATE", 1 to "DEPTH"),          // 0: Modulation
-        listOf(2 to "DRIVE", 3 to "TONE"),          // 1: Amp / Drive
-        listOf(4 to "LOW", 5 to "MID", 6 to "HIGH"),// 2: Stage EQ
-        listOf(7 to "FDBK", 8 to "MIX"),            // 3: Delay
-        listOf(9 to "DECAY", 10 to "MIX"),          // 4: Reverb
-        listOf(11 to "COMP")                        // 5: Compressor
+        listOf(0 to "RATE", 1 to "DEPTH"),                       // 0: Modulation
+        listOf(2 to "DRIVE", 3 to "TONE"),                       // 1: Amp / Drive
+        listOf(4 to "LOW", 5 to "MID", 6 to "HIGH"),             // 2: Stage EQ
+        listOf(7 to "FDBK", 12 to "LOPASS", 8 to "MIX"),         // 3: Delay (Waves H-Delay LoPass)
+        listOf(9 to "DECAY", 13 to "HIGHCUT", 10 to "MIX"),      // 4: Reverb (Valhalla HighCut)
+        listOf(11 to "COMP")                                     // 5: Compressor
     )
 
     ConsoleCard(title = "NORD FX RACK  (BUILT-IN + MY PLUGINS)", topAccent = NordRed) {

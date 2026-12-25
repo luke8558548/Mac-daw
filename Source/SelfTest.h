@@ -28,6 +28,7 @@
 #include "StageTracksAndEqEngine.h"
 #include "StageLibraryVault.h"
 #include "StageAiCopilot.h"
+#include "StudioProWorkflows.h"
 #include "MelodyneAraIntegration.h"
 #include "MainComponent.h"
 
@@ -197,7 +198,7 @@ namespace TabLogicSelfTest
         r.check (eqJsonOk, "Live 7-band Revamp EQ exported accurately into project.json");
 
         auto t0Sends = projJson.getProperty ("tracks", {})[0].getProperty ("sends", {});
-        const bool sendsOk = t0Sends.isArray() && t0Sends.size() == 2
+        const bool sendsOk = t0Sends.isArray() && t0Sends.size() >= 2
                              && std::abs (static_cast<double> (t0Sends[0].getProperty ("gainDb", -60.0)) - (-12.0)) < 0.01
                              && std::abs (static_cast<double> (t0Sends[1].getProperty ("gainDb", -60.0)) - (-18.5)) < 0.01;
         r.check (sendsOk, "Live Aux Sends (Bus 1/2) exported accurately into project.json");
@@ -2101,6 +2102,57 @@ namespace TabLogicSelfTest
                                      + ", vol=" + juce::String (volAiOk ? 1 : 0)
                                      + ", funk80s=" + juce::String (funkAiOk ? 1 : 0)
                                      + ", timing=" + juce::String (timingAiOk ? 1 : 0));
+                        }
+
+                        // 4V. Summing Stacks, Rig Templates (Clarett/Behringer), Auto-Crossfade, Rolling Backups, Cue Sheet & AI Reverse/Strip
+                        {
+                            auto proEdit = te::createEmptyEdit (eng2, tmpDir.getChildFile ("pro_workflows.tracktionedit"));
+                            const int nChurch = ProsodyRigTemplates::applyHardwareRigTemplate (*proEdit, ProsodyRigTemplates::TemplateId::ChurchBehringer8Ch);
+                            auto pTracks = TrackSendsState::getMusicalTracks (*proEdit);
+                            const bool rigTplOk = (nChurch == 8 && pTracks.size() == 8);
+
+                            // Summing Stack grouping first 3 drum tracks (Kick, Snare, OH L)
+                            auto* stackBus = ProsodySummingStacks::createSummingStack (*proEdit, { pTracks[0], pTracks[1], pTracks[2] }, "Drum Stack");
+                            const bool stackOk = (stackBus != nullptr
+                                                  && ProsodySummingStacks::isStackBusTrack (*stackBus)
+                                                  && ProsodySummingStacks::getMemberStackBusIndex (*pTracks[0]) == TrackSendsState::getAuxBusIndex (*stackBus));
+
+                            // Auto-Crossfade micro-fades + Studio AI Reverse Audio
+                            auto xClip = te::insertWaveClip (*pTracks[0], "KickClip", fpWav,
+                                { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} }, te::DeleteExistingClips::no);
+                            const int fadedCnt = ProsodyAutoCrossfade::applyMicroFadesOnTrack (*pTracks[0], 0.008);
+                            const bool xfadeOk = (fadedCnt >= 1 && xClip != nullptr && xClip->getFadeIn().inSeconds() >= 0.007);
+
+                            AiAssistantView revAi (*proEdit);
+                            revAi.setSize (900, 300);
+                            revAi.setSelectedTrackIndex (0);
+                            revAi.executeQuickPrompt ("Reverse audio on Kick", true);
+                            const bool revOk = (xClip != nullptr && xClip->getIsReversed());
+
+                            // Rolling Auto-Save Backup + Cue Sheet HTML Export + MD Notes Vault persistence
+                            auto bkDir = tmpDir.getChildFile ("backups_test");
+                            bkDir.createDirectory();
+                            ProsodyAutoBackup::saveRollingBackup (*proEdit, "SundayMix", 5, bkDir);
+                            const auto bks = ProsodyAutoBackup::listBackups ("SundayMix", bkDir);
+                            const bool backupOk = (bks.size() == 1 && bks[0].existsAsFile());
+
+                            StageLibraryVault::SavedSongRecord cueSong;
+                            cueSong.title = "Gratitude"; cueSong.bpm = 78.0; cueSong.key = "B major";
+                            cueSong.mdNotes = "Intro 4x | Drop to piano on Chorus 3";
+                            StageLibraryVault::SavedPatchRecord cp; cp.name = "1. Warm Felt Piano";
+                            cueSong.patches.push_back (cp);
+                            auto cueFile = tmpDir.getChildFile ("Sunday_Cue_Sheet.html");
+                            const bool cueOk = StageLibraryVault::exportSundayCueSheetHtml ({ cueSong }, cueFile, "Sunday AM")
+                                               && cueFile.loadFileAsString().contains ("Drop to piano on Chorus 3");
+
+                            r.check (rigTplOk && stackOk && xfadeOk && revOk && backupOk && cueOk,
+                                     "Summing Stacks, Behringer 8-Ch Rig Template, Auto-Crossfade, Rolling Backups & Cue Sheet",
+                                     "rig8=" + juce::String (nChurch)
+                                     + ", stack=" + juce::String (stackOk ? 1 : 0)
+                                     + ", xfade=" + juce::String (xfadeOk ? 1 : 0)
+                                     + ", aiRev=" + juce::String (revOk ? 1 : 0)
+                                     + ", backup=" + juce::String (backupOk ? 1 : 0)
+                                     + ", cueHtml=" + juce::String (cueOk ? 1 : 0));
                         }
                     }
                 }

@@ -68,6 +68,7 @@ public:
     bool deleteSelectedClip();
     int  getSelectedClipCount() const noexcept { return static_cast<int> (selectedClips.size()); }
     int  getSelectedTrackCount() const noexcept { return static_cast<int> (selectedTrackIndices.size()); }
+    std::vector<te::AudioTrack*> getSelectedMusicalTracks() const;
     int  selectRegionBox (double startSec, double endSec, int firstTrackIdx, int lastTrackIdx);
     te::MidiClip* createMidiRegionAtTime (int trackIdx, double startSec, double lengthBars = 1.0);
     bool isSnapToGridEnabled() const noexcept { return snapToGrid; }

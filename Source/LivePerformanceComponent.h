@@ -646,6 +646,7 @@ public:
         std::vector<SongPatch> patches;
         int activePatchIdx = 0;
         bool patchesExpanded = false;
+        juce::String mdNotes; // Per-song MD cues / chord reminders
     };
 
     LivePerformanceComponent()
@@ -1910,27 +1911,33 @@ public:
                 {
                     if (row.isSongHeader)
                     {
-                        if (row.songIdx == currentSongIdx
-                            && currentSongIdx >= 0
-                            && currentSongIdx < static_cast<int> (setlist.size()))
+                        if (e.mods.isPopupMenu())
                         {
-                            // Clicking the already-active song toggles its patches open/compressed under the arrow!
-                            auto& cur = setlist[static_cast<size_t> (currentSongIdx)];
-                            cur.patchesExpanded = ! cur.patchesExpanded;
-                            ensureActiveSetlistRowVisible();
-                            repaint (setlistBounds);
+                            showSongContextMenu (row.songIdx);
+                            return;
                         }
-                        else
-                        {
-                            loadSongByIndex (row.songIdx, true);
-                        }
+                        draggedSetlistIsSong = true;
+                        draggedSetlistSongIdx = row.songIdx;
+                        draggedSetlistPatchIdx = -1;
+                        dragSetlistStartY = e.y;
+                        dragSetlistCurY = e.y;
+                        dragSetlistActive = false;
                     }
                     else
                     {
                         if (row.songIdx != currentSongIdx)
                             loadSongByIndex (row.songIdx);
-                        if (e.mods.isPopupMenu()) showPatchContextMenu (row.patchIdx);
-                        else                      selectSongPatch (row.patchIdx);
+                        if (e.mods.isPopupMenu())
+                        {
+                            showPatchContextMenu (row.patchIdx);
+                            return;
+                        }
+                        draggedSetlistIsSong = false;
+                        draggedSetlistSongIdx = row.songIdx;
+                        draggedSetlistPatchIdx = row.patchIdx;
+                        dragSetlistStartY = e.y;
+                        dragSetlistCurY = e.y;
+                        dragSetlistActive = false;
                     }
                     return;
                 }
@@ -1966,12 +1973,91 @@ public:
             keyboardHeightPx = juce::jlimit (115, 360, kbResizeStartH + (e.y - kbResizeStartY));
             resized();
             repaint();
+            return;
+        }
+        if (draggedSetlistSongIdx >= 0)
+        {
+            dragSetlistCurY = e.y;
+            if (std::abs (e.y - dragSetlistStartY) > 6)
+                dragSetlistActive = true;
+            repaint (setlistBounds);
         }
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
         draggingKbResize = false;
+        if (draggedSetlistSongIdx >= 0)
+        {
+            const bool wasDrag = dragSetlistActive;
+            const bool isSong  = draggedSetlistIsSong;
+            const int srcSong  = draggedSetlistSongIdx;
+            const int srcPatch = draggedSetlistPatchIdx;
+            draggedSetlistSongIdx = -1;
+            draggedSetlistPatchIdx = -1;
+            dragSetlistActive = false;
+
+            if (wasDrag)
+            {
+                // Drag-to-Reorder Songs or Patches directly in the Setlist sidebar!
+                if (isSong && srcSong >= 0 && srcSong < static_cast<int> (setlist.size()))
+                {
+                    int destSong = srcSong;
+                    for (const auto& row : setlistTreeRows)
+                        if (row.isSongHeader && e.y >= row.bounds.getCentreY())
+                            destSong = row.songIdx;
+                    if (destSong != srcSong && destSong >= 0 && destSong < static_cast<int> (setlist.size()))
+                    {
+                        auto moved = std::move (setlist[static_cast<size_t> (srcSong)]);
+                        setlist.erase (setlist.begin() + srcSong);
+                        setlist.insert (setlist.begin() + destSong, std::move (moved));
+                        if (currentSongIdx == srcSong) currentSongIdx = destSong;
+                        else if (srcSong < currentSongIdx && destSong >= currentSongIdx) --currentSongIdx;
+                        else if (srcSong > currentSongIdx && destSong <= currentSongIdx) ++currentSongIdx;
+                    }
+                }
+                else if (! isSong && srcSong == currentSongIdx && currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+                {
+                    auto& s = setlist[static_cast<size_t> (currentSongIdx)];
+                    int destPatch = srcPatch;
+                    for (const auto& row : setlistTreeRows)
+                        if (! row.isSongHeader && row.songIdx == currentSongIdx && e.y >= row.bounds.getCentreY())
+                            destPatch = row.patchIdx;
+                    if (destPatch != srcPatch && srcPatch >= 0 && srcPatch < static_cast<int> (s.patches.size())
+                        && destPatch >= 0 && destPatch < static_cast<int> (s.patches.size()))
+                    {
+                        auto moved = std::move (s.patches[static_cast<size_t> (srcPatch)]);
+                        s.patches.erase (s.patches.begin() + srcPatch);
+                        s.patches.insert (s.patches.begin() + destPatch, std::move (moved));
+                        if (s.activePatchIdx == srcPatch) s.activePatchIdx = destPatch;
+                        else if (srcPatch < s.activePatchIdx && destPatch >= s.activePatchIdx) --s.activePatchIdx;
+                        else if (srcPatch > s.activePatchIdx && destPatch <= s.activePatchIdx) ++s.activePatchIdx;
+                    }
+                }
+            }
+            else
+            {
+                // Normal single click on Song header or Patch row!
+                if (isSong)
+                {
+                    if (srcSong == currentSongIdx && currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+                    {
+                        auto& cur = setlist[static_cast<size_t> (currentSongIdx)];
+                        cur.patchesExpanded = ! cur.patchesExpanded;
+                        ensureActiveSetlistRowVisible();
+                    }
+                    else
+                    {
+                        loadSongByIndex (srcSong, true);
+                    }
+                }
+                else if (srcPatch >= 0)
+                {
+                    selectSongPatch (srcPatch);
+                }
+            }
+            repaint (setlistBounds);
+        }
     }
 
     bool keyPressed (const juce::KeyPress& key) override
@@ -2746,6 +2832,7 @@ private:
             sg->setAttribute ("title", song.title);
             sg->setAttribute ("bpm", song.bpm);
             sg->setAttribute ("key", song.key);
+            sg->setAttribute ("mdNotes", song.mdNotes);
             sg->setAttribute ("dir", song.packageDir.getFullPathName());
             sg->setAttribute ("demo", song.isBuiltInDemo);
             sg->setAttribute ("activePatch", song.activePatchIdx);
@@ -2830,6 +2917,7 @@ private:
             s.title = sg->getStringAttribute ("title", "Song");
             s.bpm   = sg->getDoubleAttribute ("bpm", 120.0);
             s.key   = sg->getStringAttribute ("key", "G major");
+            s.mdNotes = sg->getStringAttribute ("mdNotes", "");
             const auto dp = sg->getStringAttribute ("dir");
             if (dp.isNotEmpty()) s.packageDir = juce::File (dp);
             s.isBuiltInDemo = sg->getBoolAttribute ("demo", ! s.packageDir.isDirectory());
@@ -2875,15 +2963,19 @@ private:
         juce::String songTitle = "Prosody Stage";
         juce::String patchName = "Live Patch";
         juce::String nextPatchName;
+        juce::String curMdNotes;
         if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
         {
             const auto& s = setlist[static_cast<size_t> (currentSongIdx)];
             songTitle = s.title;
+            curMdNotes = s.mdNotes.trim();
             if (s.activePatchIdx >= 0 && s.activePatchIdx < static_cast<int> (s.patches.size()))
             {
                 patchName = s.patches[static_cast<size_t> (s.activePatchIdx)].name;
                 if (s.activePatchIdx + 1 < static_cast<int> (s.patches.size()))
                     nextPatchName = s.patches[static_cast<size_t> (s.activePatchIdx + 1)].name;
+                else if (currentSongIdx + 1 < static_cast<int> (setlist.size()))
+                    nextPatchName = "NEXT SONG: " + setlist[static_cast<size_t> (currentSongIdx + 1)].title;
             }
         }
 
@@ -2922,6 +3014,22 @@ private:
         g.drawText (juce::String (getCurrentBpm(), 0) + " BPM  |  " + currentSongKey + trStr,
                     right.toNearestInt(), juce::Justification::centredRight, true);
 
+        // Per-Song MD Notes / Chord Cue Strip in Perform Mode!
+        if (curMdNotes.isNotEmpty())
+        {
+            pa.removeFromTop (8);
+            auto noteBar = pa.removeFromTop (34).toFloat();
+            g.setColour (juce::Colour (0xff17201c));
+            g.fillRoundedRectangle (noteBar, 6.0f);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.75f));
+            g.fillRoundedRectangle (noteBar.withWidth (4.0f), 2.0f);
+            g.drawRoundedRectangle (noteBar, 6.0f, 0.9f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (13.0f, false));
+            g.drawText ("MD CUES:  " + curMdNotes, noteBar.reduced (14.0f, 4.0f).toNearestInt(),
+                        juce::Justification::centredLeft, true);
+        }
+
         // Paint 4 oversized Layer Cards for Perform Mode (with Bitwig modulation ring highlight!)
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
         for (int i = 0; i < 4; ++i)
@@ -2949,7 +3057,45 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& msg) override
     {
         if (msg.isController())
-            StageMidiMapper::instance().pushHardwareCc (msg.getChannel(), msg.getControllerNumber(), msg.getControllerValue());
+        {
+            const int ccNum = msg.getControllerNumber();
+            const int ccVal = msg.getControllerValue();
+            StageMidiMapper::instance().pushHardwareCc (msg.getChannel(), ccNum, ccVal);
+
+            // Hands-Free Footswitch / Button Patch Advance (learnable CC or default CC 67 Soft Pedal / CC 80!)
+            if (learningFootswitchNext && ccVal >= 64)
+            {
+                learningFootswitchNext = false;
+                footswitchNextCc = ccNum;
+                juce::Component::SafePointer<LivePerformanceComponent> safe (this);
+                juce::MessageManager::callAsync ([safe, ccNum]
+                {
+                    if (safe && safe->stageAiPanel)
+                        safe->stageAiPanel->setReplyText ("Learned Hands-Free Next Patch Footswitch -> CC " + juce::String (ccNum) + "!");
+                });
+                return;
+            }
+            if (footswitchNextCc >= 0 && ccNum == footswitchNextCc && ccVal >= 64)
+            {
+                const double nowMs = juce::Time::getMillisecondCounterHiRes();
+                if (nowMs - lastFootswitchMs > 280.0)
+                {
+                    lastFootswitchMs = nowMs;
+                    juce::Component::SafePointer<LivePerformanceComponent> safe (this);
+                    juce::MessageManager::callAsync ([safe] { if (safe) safe->stepSetlistUpDown (+1); });
+                }
+            }
+        }
+        else if (msg.isProgramChange())
+        {
+            // Hands-Free MIDI Program Change -> switch directly to Patch N inside current song!
+            const int pc = msg.getProgramChangeNumber();
+            juce::Component::SafePointer<LivePerformanceComponent> safe (this);
+            juce::MessageManager::callAsync ([safe, pc]
+            {
+                if (safe) safe->selectSongPatch (pc);
+            });
+        }
     }
 
     void openAbletonMidiMapWindow()
@@ -3368,6 +3514,8 @@ private:
         else if (cmd == "next")   loadSongByIndex (currentSongIdx + 1);
         else if (cmd == "song")   loadSongByIndex (a1.getIntValue());
         else if (cmd == "patch")  selectSongPatch (a1.getIntValue());
+        else if (cmd == "stepPatch") stepSetlistUpDown (a1.getIntValue() >= 0 ? 1 : -1);
+        else if (cmd == "tap")    handleTapTempo();
         else if (cmd == "panic")  sendAllNotesOff();
         else if (cmd == "click")  clickBtn.triggerClick();
         else if (cmd == "loop")   loopSectionBtn.triggerClick();
@@ -3417,12 +3565,13 @@ private:
         {
             const int ki = a1.getIntValue();
             const float val = juce::jlimit (0.0f, 1.0f, a2.getFloatValue() / 100.0f);
-            NordRotaryKnob* knobs[12] = {
+            NordRotaryKnob* knobs[14] = {
                 fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
                 fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
-                fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get()
+                fxDelayMixK.get(), fxRevDecayK.get(), fxRevMixK.get(), fxCompAmtK.get(),
+                fxDelayLoPassK.get(), fxRevHighCutK.get()
             };
-            if (ki >= 0 && ki < 12 && knobs[ki] != nullptr)
+            if (ki >= 0 && ki < 14 && knobs[ki] != nullptr)
                 knobs[ki]->setValue (val, true);
         }
         else if (cmd == "macro")
@@ -3945,7 +4094,7 @@ private:
             }
         }
         if (setlist.empty())
-            setlist.push_back ({ {}, "Sunday Opener (Live Set)", 120.0, "G major", 4, true, {}, 0 });
+            setlist.push_back ({ {}, "Sunday Opener (Live Set)", 120.0, "G major", 4, true, {}, 0, true, "" });
         for (auto& s : setlist)
             ensureSongHasDefaultPatches (s);
         repaint();
@@ -4292,6 +4441,14 @@ private:
         const bool hwOpen = (hwControllerWindow != nullptr && hwControllerWindow->isVisible());
         m.addItem (201, "Hardware Rig View (Visual Replica)", true, hwOpen);
         m.addItem (202, "Ableton MIDI Map Mode   (Cmd+M)", true, StageMidiMapper::instance().isMidiMapMode());
+        m.addItem (203, learningFootswitchNext ? "Listening for Footswitch Press... (Cancel)"
+                                               : ("Hands-Free Footswitch -> Next Patch  [CC " + juce::String (footswitchNextCc) + "]"));
+
+        m.addSeparator();
+        m.addSectionHeader ("SETLIST, MD CUES & EXPORT");
+        m.addItem (250, "Edit Song MD Notes / Chord Cues...");
+        m.addItem (251, "Export Sunday Setlist Cue Sheet (HTML / Print)...");
+        m.addItem (252, "Open Reusable Songs & Patches Vault...");
 
         m.addSeparator();
         m.addSectionHeader ("TEMPO, CLICK, TRANSPOSE & ROUTING");
@@ -4323,6 +4480,22 @@ private:
             else if (r == 202)
             {
                 safeThis->ctrlInfoBtn.setToggleState (! safeThis->ctrlInfoBtn.getToggleState(), juce::sendNotificationSync);
+            }
+            else if (r == 203)
+            {
+                safeThis->learningFootswitchNext = ! safeThis->learningFootswitchNext;
+            }
+            else if (r == 250)
+            {
+                safeThis->editSongMdNotes (safeThis->currentSongIdx);
+            }
+            else if (r == 251)
+            {
+                safeThis->exportCurrentSetlistCueSheet();
+            }
+            else if (r == 252)
+            {
+                safeThis->toggleStageVault();
             }
             else if (r == 300)
             {
@@ -5251,6 +5424,13 @@ private:
                 y += 3;
             }
         }
+        // Drag-to-reorder insertion indicator line inside Setlist sidebar
+        if (dragSetlistActive && draggedSetlistSongIdx >= 0)
+        {
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.fillRect (setlistBounds.getX() + 10, juce::jlimit (listTop, listBottom - 2, dragSetlistCurY),
+                        setlistBounds.getWidth() - 20, 2);
+        }
         g.restoreState();
 
         // Sleek scrollbar thumb when the Setlist overflows
@@ -5742,6 +5922,14 @@ private:
     struct SetlistTreeRow { bool isSongHeader = false; int songIdx = 0; int patchIdx = -1; juce::Rectangle<int> bounds; };
     std::vector<SetlistTreeRow> setlistTreeRows;
     int setlistScrollOffset = 0;
+    bool draggedSetlistIsSong = false;
+    int draggedSetlistSongIdx = -1;
+    int draggedSetlistPatchIdx = -1;
+    int dragSetlistStartY = 0, dragSetlistCurY = 0;
+    bool dragSetlistActive = false;
+    bool learningFootswitchNext = false;
+    int footswitchNextCc = 67; // Default Soft Pedal / Footswitch CC 67 -> Hands-Free Next Patch!
+    double lastFootswitchMs = 0.0;
     juce::Component::SafePointer<juce::Component> boundKeyWindow;
 
     // Unified MainStage Setlist (Songs & Patches) + Drone sidebar
@@ -5901,6 +6089,7 @@ private:
         rec.category = category.isNotEmpty() ? category : "Church";
         rec.bpm = s.bpm;
         rec.key = s.key;
+        rec.mdNotes = s.mdNotes;
         rec.packageDir = s.packageDir;
         rec.isBuiltInDemo = s.isBuiltInDemo;
         rec.activePatchIdx = s.activePatchIdx;
@@ -5927,6 +6116,7 @@ private:
         s.title = rec.title;
         s.bpm = rec.bpm;
         s.key = rec.key;
+        s.mdNotes = rec.mdNotes;
         s.isBuiltInDemo = rec.isBuiltInDemo;
         s.activePatchIdx = rec.activePatchIdx;
         for (const auto& p : rec.patches)
@@ -6090,18 +6280,59 @@ private:
         {
             if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size()))
                 return;
-            auto& song = setlist[static_cast<size_t> (currentSongIdx)];
-            SongPatch p;
-            p.name      = act.patchName.isNotEmpty() ? act.patchName : "AI Stage Patch";
-            p.sceneA    = act.sceneA;
-            p.sceneB    = act.sceneB;
-            p.sceneMode = act.sceneMode;
-            p.droneKey  = (act.droneKey >= 0) ? act.droneKey : droneEngine.getKeyIndex();
-            song.patches.push_back (p);
-            song.activePatchIdx = static_cast<int> (song.patches.size()) - 1;
-            selectSongPatch (song.activePatchIdx);
-            if (stageAiPanel) stageAiPanel->setReplyText (act.replyText);
-            repaint();
+            auto applyPatchAction = [this] (const StageAiEngine::StageAiAction& a, bool replaceLast)
+            {
+                if (currentSongIdx < 0 || currentSongIdx >= static_cast<int> (setlist.size())) return;
+                auto& song = setlist[static_cast<size_t> (currentSongIdx)];
+                SongPatch p;
+                p.name      = a.patchName.isNotEmpty() ? a.patchName : "AI Stage Patch";
+                p.sceneA    = a.sceneA;
+                p.sceneB    = a.sceneB;
+                p.sceneMode = a.sceneMode;
+                p.droneKey  = (a.droneKey >= 0) ? a.droneKey : droneEngine.getKeyIndex();
+                if (replaceLast && ! song.patches.empty())
+                    song.patches.back() = p;
+                else
+                    song.patches.push_back (p);
+                song.activePatchIdx = static_cast<int> (song.patches.size()) - 1;
+                selectSongPatch (song.activePatchIdx);
+                autoLoadRealPluginsForStageAi (a);
+                if (stageAiPanel) stageAiPanel->setReplyText (a.replyText);
+                repaint();
+            };
+
+            applyPatchAction (act, false);
+
+            // If a shared Gemini API key is configured, also refine open-ended requests live via Gemini 2.5 Flash!
+            if (StageAiEngine::loadSharedGeminiApiKey().isNotEmpty())
+            {
+                juce::StringArray plugHints;
+                for (const auto& d : engine.getPluginManager().knownPluginList.getTypes())
+                    if (plugHints.size() < 28 && (d.isInstrument || d.name.containsIgnoreCase ("Valhalla") || d.name.containsIgnoreCase ("Delay") || d.name.containsIgnoreCase ("Chorus")))
+                        plugHints.addIfNotAlreadyThere (d.name);
+
+                juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+                StageAiEngine::queryGeminiStagePatchAsync (
+                    prompt, plugHints.joinIntoString (", "), scenes[0], scenes[1],
+                    [safeThis] (bool ok, StageAiEngine::StageAiAction gemAct)
+                    {
+                        if (! ok || safeThis == nullptr) return;
+                        if (safeThis->currentSongIdx < 0 || safeThis->currentSongIdx >= static_cast<int> (safeThis->setlist.size())) return;
+                        auto& song = safeThis->setlist[static_cast<size_t> (safeThis->currentSongIdx)];
+                        if (! song.patches.empty())
+                        {
+                            auto& p = song.patches.back();
+                            p.name = gemAct.patchName;
+                            p.sceneA = gemAct.sceneA;
+                            p.sceneB = gemAct.sceneB;
+                            p.sceneMode = gemAct.sceneMode;
+                            if (gemAct.droneKey >= 0) p.droneKey = gemAct.droneKey;
+                            safeThis->selectSongPatch (static_cast<int> (song.patches.size()) - 1);
+                            safeThis->autoLoadRealPluginsForStageAi (gemAct);
+                            if (safeThis->stageAiPanel) safeThis->stageAiPanel->setReplyText (gemAct.replyText);
+                        }
+                    });
+            }
             return;
         }
 
@@ -6158,6 +6389,131 @@ private:
             pushHardwareMidiFeedback();
             repaint();
         }
+    }
+
+    void autoLoadRealPluginsForStageAi (const StageAiEngine::StageAiAction& act)
+    {
+        if (edit == nullptr) return;
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto& q = act.layerPluginQueries[static_cast<size_t> (i)];
+            auto* tr = keysLayerTracks[static_cast<size_t> (i)];
+            if (q.isEmpty() || tr == nullptr || ! act.sceneA.layers[static_cast<size_t> (i)].enabled)
+                continue;
+            // Only auto-insert if this layer doesn't already have an instrument plugin loaded!
+            if (TabLogicPluginSlots::getTrackInstrument (*tr) != nullptr)
+                continue;
+            juce::PluginDescription desc;
+            if (TabLogicPluginSlots::findPluginByQuery (engine, q, true, desc, true))
+            {
+                if (auto* loaded = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *tr, desc, TabLogicPluginSlots::SlotKind::Instrument, nullptr, false, nullptr))
+                {
+                    auto& L = keysLayers[static_cast<size_t> (i)];
+                    L.pluginBtn.setButtonText (loaded->getName());
+                    L.loadedInstrumentName = loaded->getName();
+                    capturePluginThumbnailDelayed (i, te::ExternalPlugin::Ptr (loaded));
+                }
+            }
+        }
+        if (keysBusTrack != nullptr && act.reverbPluginQuery.isNotEmpty() && externalFxPlugins[4] == nullptr)
+        {
+            juce::PluginDescription desc;
+            if (TabLogicPluginSlots::findPluginByQuery (engine, act.reverbPluginQuery, false, desc, true))
+                if (auto* loaded = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *keysBusTrack, desc, TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr))
+                {
+                    externalFxPlugins[4] = loaded;
+                    fxParams.reverbExternal = true;
+                    fxGuiBtns[4].setEnabled (true);
+                    fxGuiBtns[4].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+                }
+        }
+        if (keysBusTrack != nullptr && act.delayPluginQuery.isNotEmpty() && externalFxPlugins[3] == nullptr)
+        {
+            juce::PluginDescription desc;
+            if (TabLogicPluginSlots::findPluginByQuery (engine, act.delayPluginQuery, false, desc, true))
+                if (auto* loaded = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *keysBusTrack, desc, TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr))
+                {
+                    externalFxPlugins[3] = loaded;
+                    fxParams.delayExternal = true;
+                    fxGuiBtns[3].setEnabled (true);
+                    fxGuiBtns[3].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+                }
+        }
+        pushNordFxToBus();
+    }
+
+    void showSongContextMenu (int songIdx)
+    {
+        if (songIdx < 0 || songIdx >= static_cast<int> (setlist.size())) return;
+        juce::PopupMenu m;
+        m.addSectionHeader (setlist[static_cast<size_t> (songIdx)].title.toUpperCase());
+        m.addItem (1, "Edit Song MD Notes / Chord Cues...");
+        m.addItem (2, "Save Song to Church Vault");
+        m.addItem (3, "Save Song to Band Vault");
+        m.addSeparator();
+        m.addItem (4, "Export Sunday Setlist Cue Sheet (HTML)...");
+        if (setlist.size() > 1)
+        {
+            m.addSeparator();
+            m.addItem (5, "Remove Song from Setlist");
+        }
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, songIdx] (int r)
+        {
+            if (safeThis == nullptr || r == 0) return;
+            if (r == 1) safeThis->editSongMdNotes (songIdx);
+            else if (r == 2) { safeThis->loadSongByIndex (songIdx); safeThis->saveCurrentSongToVault ("Church"); }
+            else if (r == 3) { safeThis->loadSongByIndex (songIdx); safeThis->saveCurrentSongToVault ("Band"); }
+            else if (r == 4) safeThis->exportCurrentSetlistCueSheet();
+            else if (r == 5 && safeThis->setlist.size() > 1 && songIdx < static_cast<int> (safeThis->setlist.size()))
+            {
+                safeThis->setlist.erase (safeThis->setlist.begin() + songIdx);
+                safeThis->loadSongByIndex (juce::jlimit (0, static_cast<int> (safeThis->setlist.size()) - 1, safeThis->currentSongIdx));
+            }
+        });
+    }
+
+    void editSongMdNotes (int songIdx)
+    {
+        if (songIdx < 0 || songIdx >= static_cast<int> (setlist.size())) return;
+        auto* aw = new juce::AlertWindow ("Song MD Notes & Chord Cues",
+                                          "Enter arrangement/chord cues for '" + setlist[static_cast<size_t> (songIdx)].title + "':",
+                                          juce::MessageBoxIconType::NoIcon);
+        aw->addTextEditor ("notes", setlist[static_cast<size_t> (songIdx)].mdNotes, "Cues:");
+        aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, aw, songIdx] (int ok)
+        {
+            if (ok == 1 && safeThis != nullptr && songIdx >= 0 && songIdx < static_cast<int> (safeThis->setlist.size()))
+            {
+                safeThis->setlist[static_cast<size_t> (songIdx)].mdNotes = aw->getTextEditorContents ("notes").trim();
+                safeThis->saveAutoRigState();
+                safeThis->repaint();
+            }
+            delete aw;
+        }), true);
+    }
+
+    void exportCurrentSetlistCueSheet()
+    {
+        std::vector<StageLibraryVault::SavedSongRecord> recs;
+        for (const auto& s : setlist)
+        {
+            StageLibraryVault::SavedSongRecord r;
+            r.title = s.title; r.bpm = s.bpm; r.key = s.key; r.mdNotes = s.mdNotes;
+            for (const auto& p : s.patches)
+            {
+                StageLibraryVault::SavedPatchRecord pr;
+                pr.name = p.name;
+                r.patches.push_back (pr);
+            }
+            recs.push_back (std::move (r));
+        }
+        auto outDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
+        auto outFile = outDir.getChildFile ("Prosody_Sunday_Cue_Sheet.html");
+        if (StageLibraryVault::exportSundayCueSheetHtml (recs, outFile, "Prosody Stage - Sunday Live Setlist"))
+            outFile.startAsProcess();
     }
 
     int globalTransposeSt = 0;

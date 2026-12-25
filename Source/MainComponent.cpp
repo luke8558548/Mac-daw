@@ -10,6 +10,7 @@
 #include "TrackVersions.h"
 #include "ProsodyModulatorPlugin.h"
 #include "MelodyneAraIntegration.h"
+#include "StudioProWorkflows.h"
 
 #include <array>
 #include <cmath>
@@ -41,7 +42,10 @@ namespace
         kFileInputsMono,
         kFileInputsStereo,
         kFileClearRecent,
+        kFileTemplateHomeClarett,
+        kFileTemplateChurchBehringer,
         kFileRecentBase = 140,
+        kFileBackupBase = 180,
         // Edit
         kEditUndo = 200,
         kEditRedo,
@@ -116,6 +120,7 @@ namespace
         kTransOverlapLayerTracks,
         kTransOverlapReplace,
         kTransReturnToLocateAfterRec,
+        kTransAutoPunch,
         kTransLowLatency,
         kTransBpmUp,
         kTransBpmDown,
@@ -1027,6 +1032,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSectionHeader ("PROJECT");
         m.addItem (kFileWelcomeHub,    "Welcome Hub / Templates...");
         m.addItem (kFileNewProject,    "New Project   Shift+Cmd+N");
+        {
+            juce::PopupMenu rigTplMenu;
+            rigTplMenu.addItem (kFileTemplateHomeClarett,     "Home Studio - Focusrite Clarett 8PreX (Vox + Guitar + Keys + Bass)");
+            rigTplMenu.addItem (kFileTemplateChurchBehringer, "Church Live - Behringer 8-Ch Multi-Track (Inputs 1-8)");
+            m.addSubMenu ("New from Studio Rig Template", rigTplMenu);
+        }
         m.addItem (kFileNewTrack,      "New Track...   Cmd+N");
         m.addItem (kFileOpen,          "Open Project...   Cmd+O");
 
@@ -1071,7 +1082,15 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         juce::PopupMenu revertMenu;
         revertMenu.addItem (kFileRevertSaved, "Saved Revision (Reload from Disk)");
         revertMenu.addItem (kFilePullMix,     "Pull Prosody Touch Mix (.lukedaw)");
-        m.addSubMenu ("Revert To", revertMenu);
+        cachedBackups = ProsodyAutoBackup::listBackups (currentSongName);
+        if (! cachedBackups.isEmpty())
+        {
+            revertMenu.addSeparator();
+            revertMenu.addSectionHeader ("AUTO-SAVE BACKUPS (LAST 10)");
+            for (int bi = 0; bi < juce::jmin (10, cachedBackups.size()); ++bi)
+                revertMenu.addItem (kFileBackupBase + bi, "Backup: " + cachedBackups[bi].getFileNameWithoutExtension());
+        }
+        m.addSubMenu ("Revert To / Restore Backup", revertMenu);
 
         m.addSeparator();
         m.addSectionHeader ("IMPORT, BOUNCE & STAGE");
@@ -1287,6 +1306,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
 
         m.addItem (kTransReturnToLocateAfterRec, "Return Playhead to Last Start After Recording",
                    true, returnToLocateAfterRec);
+        m.addItem (kTransAutoPunch, "Auto-Punch In/Out (Record Only Inside Cycle Bar)",
+                   true, edit->recordingPunchInOut.get());
         m.addItem (kTransLowLatency, "Low-Latency Monitoring Mode",       true, lowLatencyMode);
         m.addSeparator();
         m.addSectionHeader ("TEMPO");
@@ -1311,11 +1332,31 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     te::AudioTrack* curTrack = tracks.isEmpty() ? nullptr : tracks[juce::jlimit (0, tracks.size() - 1, selectedTrackIdx)];
 
-    if (id >= kFileRecentBase && id < kFileRecentBase + 60)
+    if (id >= kFileRecentBase && id < kFileRecentBase + 35)
     {
         const size_t idx = static_cast<size_t> (id - kFileRecentBase);
         if (idx < cachedRecentSessions.size())
             openSessionPackage (cachedRecentSessions[idx]);
+        return;
+    }
+
+    if (id >= kFileBackupBase && id < kFileBackupBase + 16)
+    {
+        const int idx = id - kFileBackupBase;
+        if (idx >= 0 && idx < cachedBackups.size() && cachedBackups[idx].existsAsFile())
+        {
+            if (auto loaded = te::loadEditFromFile (engine, cachedBackups[idx]))
+            {
+                releaseAllMusicalTypingNotes();
+                if (edit != nullptr) edit->getTransport().stop (false, false);
+                destroyWorkspaceViews();
+                llmBypassedPlugins.clear();
+                edit = std::move (loaded);
+                edit->getTransport().ensureContextAllocated();
+                buildWorkspaceViews();
+                syncStatusLabel.setText ("Restored Auto-Save Backup: " + cachedBackups[idx].getFileName(), juce::dontSendNotification);
+            }
+        }
         return;
     }
 
@@ -1399,6 +1440,21 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             if (inspectorView) inspectorView->refreshFromEdit();
             if (mixerView) mixerView->rebuildStrips();
             syncStatusLabel.setText (msg, juce::dontSendNotification);
+            break;
+        }
+        case kFileTemplateHomeClarett:
+        case kFileTemplateChurchBehringer:
+        {
+            const auto tpl = (id == kFileTemplateHomeClarett)
+                                 ? ProsodyRigTemplates::TemplateId::HomeClarett8PreX
+                                 : ProsodyRigTemplates::TemplateId::ChurchBehringer8Ch;
+            const int n = ProsodyRigTemplates::applyHardwareRigTemplate (*edit, tpl);
+            currentSongName = (id == kFileTemplateHomeClarett) ? "Home_Clarett_Session" : "Church_8Ch_Live";
+            selectedTrackIdx = 0;
+            inspectorView->refreshFromEdit();
+            if (mixerView != nullptr) mixerView->rebuildStrips();
+            timelineView->repaint();
+            syncStatusLabel.setText ("Loaded Rig Template (" + juce::String (n) + " tracks pre-mapped to hardware inputs!)", juce::dontSendNotification);
             break;
         }
         case kFileClearRecent:    clearRecentSessions(); break;
@@ -1492,20 +1548,26 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             }
             break;
         case kTrackCreateStack:
-            if (curTrack != nullptr)
+        {
+            auto selTracks = timelineView->getSelectedMusicalTracks();
+            if (! selTracks.empty())
             {
-                const int existingAux = TrackSendsState::getAuxBusTracks (*edit).size();
-                const int targetBus = juce::jlimit (0, TrackSendsState::kNumBuses - 1, existingAux);
-                if (auto* bus = TrackSendsState::ensureAuxBusTrack (*edit, targetBus))
+                const juce::String stackName = (selTracks.size() > 1)
+                    ? (selTracks.front()->getName() + " + " + juce::String (static_cast<int> (selTracks.size()) - 1) + " Stack")
+                    : (selTracks.front()->getName() + " Stack");
+                if (auto* bus = ProsodySummingStacks::createSummingStack (*edit, selTracks, stackName))
                 {
-                    bus->setName (curTrack->getName() + " Stack");
-                    TrackSendsState::setTrackOutputBus (*edit, *curTrack, targetBus);
                     inspectorView->refreshFromEdit();
                     if (mixerView != nullptr) mixerView->rebuildStrips();
-                    syncStatusLabel.setText ("Created Track Stack '" + bus->getName() + "' (Bus " + juce::String (targetBus + 1) + ")", juce::dontSendNotification);
+                    timelineView->repaint();
+                    syncStatusLabel.setText ("Created Logic Summing Stack '" + bus->getName()
+                                             + "' (" + juce::String (static_cast<int> (selTracks.size())) + " track(s) routed to Bus "
+                                             + juce::String (TrackSendsState::getAuxBusIndex (*bus) + 1) + ")",
+                                             juce::dontSendNotification);
                 }
             }
             break;
+        }
         case kTrackOpenEq:        openEqWindow (selectedTrackIdx); break;
         case kTrackOpenPluginGui: pluginHostView->openActivePluginGUI(); break;
         case kTrackSavePreset:    inspectorView->saveCurrentChannelStripPreset(); break;
@@ -1573,6 +1635,19 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
                                          : "Record Start: Playhead stays where recording stopped",
                                      juce::dontSendNotification);
             break;
+        case kTransAutoPunch:
+        {
+            const bool next = ! edit->recordingPunchInOut.get();
+            edit->recordingPunchInOut = next;
+            if (next && edit->getTransport().getLoopRange().getLength().inSeconds() < 0.25)
+                edit->getTransport().setLoopRange ({ te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (4.0) });
+            menuItemsChanged();
+            timelineView->repaint();
+            syncStatusLabel.setText (next ? "Auto-Punch ON: Recording punches in & out cleanly along the red Punch bar!"
+                                          : "Auto-Punch OFF",
+                                     juce::dontSendNotification);
+            break;
+        }
         case kTransLowLatency:    toggleLowLatencyMode(); break;
         case kTransBpmUp:      adjustBpm (1.0); break;
         case kTransBpmDown:  adjustBpm (-1.0); break;
@@ -2153,6 +2228,16 @@ void MainComponent::openCommandPalette()
 
 void MainComponent::timerCallback()
 {
+    // Rolling 3-minute silent Auto-Save Backup (only when idle so playback/recording stays 100% glitch-free!)
+    if (edit != nullptr && ! edit->getTransport().isPlaying() && ! edit->getTransport().isRecording())
+    {
+        if (++autoBackupTickCounter >= 3600)
+        {
+            autoBackupTickCounter = 0;
+            ProsodyAutoBackup::saveRollingBackup (*edit, currentSongName, 10);
+        }
+    }
+
     // Drain always-on background hardware MIDI notes into recentLiveNotes & live MIDI recording preview!
     {
         const juce::SpinLock::ScopedLockType sl (hwCaptureLock);
@@ -2864,6 +2949,7 @@ void MainComponent::onSaveAndSync()
     if (res.ok && res.packageDir.isDirectory())
     {
         te::EditFileOperations (*edit).saveAs (res.packageDir.getChildFile ("mac_project.tracktionedit"));
+        ProsodyAutoBackup::saveRollingBackup (*edit, currentSongName, 10);
         recordRecentSession (res.packageDir);
         menuItemsChanged();
     }

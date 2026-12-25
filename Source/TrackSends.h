@@ -381,7 +381,7 @@ struct TrackSendsState
         TrackSendsState s;
         if (! v.isArray())
             return s;
-        for (int i = 0; i < 2 && i < v.size(); ++i)
+        for (int i = 0; i < kMaxSendSlots && i < v.size(); ++i)
         {
             if (! v[i].isObject()) continue;
             auto& slot = s.slots[static_cast<size_t> (i)];

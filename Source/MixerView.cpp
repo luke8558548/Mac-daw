@@ -410,11 +410,12 @@ void MixerView::Strip::resized()
         a.removeFromTop (2);
     }
 
+    const bool compactStrip = (getHeight() < 360);
     instSlot.setVisible (! isAuxBus);
     if (! isAuxBus)
     {
-        instSlot.setBounds (a.removeFromTop (20));
-        a.removeFromTop (3);
+        instSlot.setBounds (a.removeFromTop (compactStrip ? 17 : 20));
+        a.removeFromTop (compactStrip ? 2 : 3);
     }
 
     // Dynamic Audio FX expansion: show filled FX + 1 empty "+ FX" slot (up to 5, drag-to-reorder!)
@@ -425,8 +426,8 @@ void MixerView::Strip::resized()
         slot.setVisible (show);
         if (show)
         {
-            slot.setBounds (a.removeFromTop (16));
-            a.removeFromTop (2);
+            slot.setBounds (a.removeFromTop (compactStrip ? 15 : 16));
+            a.removeFromTop (compactStrip ? 1 : 2);
         }
     }
 
@@ -437,18 +438,18 @@ void MixerView::Strip::resized()
     if (showSends)
     {
         a.removeFromTop (1);
-        outputRow.setBounds (a.removeFromTop (16));
-        a.removeFromTop (3);
+        outputRow.setBounds (a.removeFromTop (compactStrip ? 14 : 16));
+        a.removeFromTop (compactStrip ? 2 : 3);
         busKnobBank.setBounds (a.removeFromTop (busKnobBank.getPreferredHeight()));
-        a.removeFromTop (3);
+        a.removeFromTop (compactStrip ? 2 : 3);
     }
 
     // Centered Logic Pro Pan Knob sitting right ABOVE the Volume Fader!
-    panWheel.setBounds (a.removeFromTop (42));
-    a.removeFromTop (2);
+    panWheel.setBounds (a.removeFromTop (compactStrip ? 32 : 42));
+    a.removeFromTop (compactStrip ? 1 : 2);
 
     // Bottom M / S / R / I + dB Readout
-    auto btnRow = a.removeFromBottom (20);
+    auto btnRow = a.removeFromBottom (compactStrip ? 18 : 20);
     if (isAuxBus)
     {
         const int bw = (btnRow.getWidth() - 4) / 2;

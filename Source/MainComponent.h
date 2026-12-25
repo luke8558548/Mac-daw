@@ -467,6 +467,8 @@ private:
     bool lowLatencyMode = false;
     bool returnToLocateAfterRec = true;
     double lastRecordStartSec = 0.0;
+    int autoBackupTickCounter = 0;
+    juce::Array<juce::File> cachedBackups;
     std::vector<te::ExternalPlugin::Ptr> llmBypassedPlugins;
     BottomPane activeBottomPane = BottomPane::PianoRoll;
     float bottomDockRatio = 0.46f;

@@ -82,6 +82,8 @@ public:
         bool runTimingMatch = false;
         int timingRefTrackIdx = -1;
         bool runNormalizeAudio = false;
+        bool runStripSilence = false;
+        bool runReverseAudio = false;
         bool runFadeOut = false;
         double fadeOutBars = 2.0;
         bool runFadeIn = false;
@@ -1017,7 +1019,21 @@ private:
                    "glassy +4 dB 4.2 kHz Nile Rodgers sparkle, snappy 1176 compression, stereo Chorus, and short slapback H-Delay!";
         }
 
-        // 0C. Direct Audio Edits (Normalize / Fade In / Fade Out)
+        // 0C. Direct Audio Edits (Strip Silence / Reverse / Normalize / Fade In / Fade Out)
+        if (p.contains ("strip silence") || p.contains ("trim silence") || p.contains ("remove silence"))
+        {
+            act.valid = true;
+            act.runStripSilence = true;
+            act.summaryLabel = "Strip Silence (-42 dBFS) on '" + trName + "'";
+            return "Stripped leading and trailing silence (-42 dBFS) cleanly on '" + trName + "'.";
+        }
+        if (p.contains ("reverse"))
+        {
+            act.valid = true;
+            act.runReverseAudio = true;
+            act.summaryLabel = "Reverse Audio on '" + trName + "'";
+            return "Reversed audio clip(s) on '" + trName + "' cleanly!";
+        }
         if (p.contains ("normalize") || p.contains ("normalise"))
         {
             act.valid = true;
@@ -1251,6 +1267,53 @@ private:
                 vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, act.volExactDb));
         if (act.setMute && t != nullptr) t->setMute (act.muteVal);
         if (act.setSolo && t != nullptr) t->setSolo (act.soloVal);
+
+        if (act.runStripSilence && t != nullptr)
+        {
+            for (auto* c : t->getClips())
+            {
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    const auto f = wc->getCurrentSourceFile().existsAsFile() ? wc->getCurrentSourceFile() : wc->getOriginalFile();
+                    if (auto r = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (f)))
+                    {
+                        const double sr2 = r->sampleRate > 8000.0 ? r->sampleRate : 44100.0;
+                        const int totalS = static_cast<int> (juce::jmin<juce::int64> (r->lengthInSamples, static_cast<juce::int64> (sr2 * 120.0)));
+                        const int hop = juce::jmax (128, static_cast<int> (sr2 * 0.01));
+                        const float thresh = juce::Decibels::decibelsToGain (-42.0f);
+                        juce::AudioBuffer<float> chunk (juce::jmin (2, static_cast<int> (r->numChannels)), hop);
+                        int firstActive = -1, lastActive = -1;
+                        for (int pos = 0; pos < totalS; pos += hop)
+                        {
+                            const int n = juce::jmin (hop, totalS - pos);
+                            r->read (&chunk, 0, n, pos, true, chunk.getNumChannels() > 1);
+                            float mag = 0.0f;
+                            for (int ch = 0; ch < chunk.getNumChannels(); ++ch) mag = juce::jmax (mag, chunk.getMagnitude (ch, 0, n));
+                            if (mag >= thresh)
+                            {
+                                if (firstActive < 0) firstActive = pos;
+                                lastActive = pos + n;
+                            }
+                        }
+                        if (firstActive >= 0 && lastActive > firstActive)
+                        {
+                            const double trimStartSec = juce::jmax (0.0, static_cast<double> (firstActive) / sr2 - 0.02);
+                            const double newLenSec = juce::jmax (0.05, static_cast<double> (lastActive) / sr2 + 0.04 - trimStartSec);
+                            wc->setStart (wc->getPosition().getStart() + te::TimeDuration::fromSeconds (trimStartSec), false, true);
+                            wc->setOffset (wc->getPosition().getOffset() + te::TimeDuration::fromSeconds (trimStartSec));
+                            wc->setLength (te::TimeDuration::fromSeconds (newLenSec), true);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (act.runReverseAudio && t != nullptr)
+        {
+            for (auto* c : t->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    wc->setIsReversed (! wc->getIsReversed());
+        }
 
         if (act.runNormalizeAudio && t != nullptr)
         {

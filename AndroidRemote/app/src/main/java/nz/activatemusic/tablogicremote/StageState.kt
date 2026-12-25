@@ -29,7 +29,7 @@ data class StageState(
     val layerNames: List<String> = listOf("1. MAIN PIANO", "2. WARM PAD", "3. SYNTH LEAD", "4. SUB / BASS"),
     val fxOn: List<Boolean> = listOf(false, false, true, false, true, true),
     val fxNames: List<String> = listOf("Nord: Chorus", "Nord: Warm Tube", "Nord: Stage EQ", "Nord: 1/4 Delay", "Nord: Hall", "Nord: Comp"),
-    val fxVals: List<Int> = listOf(35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32),
+    val fxVals: List<Int> = listOf(35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32, 65, 65),
     val macros: List<Int> = listOf(55, 85, 45, 25, 40, 24, 30, 65)
 ) {
     companion object {
@@ -77,7 +77,7 @@ data class StageState(
                     layerNames = strArr("layerNames", fallback.layerNames).let { if (it.size >= 4) it.take(4) else fallback.layerNames },
                     fxOn = boolArr("fxOn", 6, fallback.fxOn),
                     fxNames = strArr("fxNames", fallback.fxNames).let { if (it.size >= 6) it.take(6) else fallback.fxNames },
-                    fxVals = intArr("fxVals", 12, fallback.fxVals),
+                    fxVals = intArr("fxVals", 14, fallback.fxVals),
                     macros = intArr("macros", 8, fallback.macros)
                 )
             } catch (_: Exception) {

@@ -1198,8 +1198,21 @@ public:
         const double toneCut = 1200.0 + std::pow (static_cast<double> (juce::jlimit (0.05f, 1.0f, p.toneTilt)), 2.2) * 16500.0;
         const float toneAlpha = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * toneCut / sr));
 
+        // Seamless Patch Spillover smoothers (zero clicks, reverb & delay tails ring out cleanly across patch switches!)
+        const float smoothAlpha = static_cast<float> (1.0 - std::exp (-1.0 / (0.025 * sr)));
+        const float targetDlySend = (p.delayOn && ! p.delayExternal) ? 1.0f : 0.0f;
+        const float targetDlyWet  = (p.delayOn && ! p.delayExternal) ? p.delayMix : lastActiveDlyMix;
+        const float targetRevSend = (p.reverbOn && ! p.reverbExternal) ? 1.0f : 0.0f;
+        const float targetRevWet  = (p.reverbOn && ! p.reverbExternal) ? p.reverbMix : lastActiveRevMix;
+        if (p.delayOn && ! p.delayExternal)   lastActiveDlyMix = juce::jmax (0.05f, p.delayMix);
+        if (p.reverbOn && ! p.reverbExternal) lastActiveRevMix = juce::jmax (0.05f, p.reverbMix);
+
         for (int i = 0; i < numSamps; ++i)
         {
+            smDlySend += smoothAlpha * (targetDlySend - smDlySend);
+            smDlyMix  += smoothAlpha * (targetDlyWet  - smDlyMix);
+            smRevSend += smoothAlpha * (targetRevSend - smRevSend);
+            smRevMix  += smoothAlpha * (targetRevWet  - smRevMix);
             float l = chL[i];
             float r = (chR != chL) ? chR[i] : l;
 
@@ -1298,7 +1311,7 @@ public:
                 chorusWrite = (chorusWrite + 1) % static_cast<int> (chorusBufL.size());
             }
 
-            // 4. TEMPO-SYNCED PING-PONG DELAY
+            // 4. TEMPO-SYNCED PING-PONG DELAY WITH SEAMLESS PATCH SPILLOVER TAILS!
             if (! delayBufL.empty())
             {
                 const int sz = static_cast<int> (delayBufL.size());
@@ -1306,25 +1319,27 @@ public:
                 const int rIdxR = (delayWrite - delaySampsR + sz) % sz;
                 const float dl = delayBufL[static_cast<size_t> (rIdxL)];
                 const float dr = delayBufR[static_cast<size_t> (rIdxR)];
-                const float fb = (p.delayOn && ! p.delayExternal) ? juce::jlimit (0.0f, 0.84f, p.delayFdbk) : 0.0f;
+                // Keep feedback alive during spillover so existing echoes decay naturally instead of chopping off!
+                const float fb = (! p.delayExternal) ? juce::jlimit (0.0f, 0.84f, p.delayFdbk) : 0.0f;
 
                 delayLpL += dlyLpAlpha * (dl - delayLpL);
                 delayLpR += dlyLpAlpha * (dr - delayLpR);
-                delayBufL[static_cast<size_t> (delayWrite)] = ((p.delayOn && ! p.delayExternal) ? l : 0.0f) + delayLpR * fb;
-                delayBufR[static_cast<size_t> (delayWrite)] = ((p.delayOn && ! p.delayExternal) ? r : 0.0f) + delayLpL * fb;
+                delayBufL[static_cast<size_t> (delayWrite)] = (l * smDlySend) + delayLpR * fb;
+                delayBufR[static_cast<size_t> (delayWrite)] = (r * smDlySend) + delayLpL * fb;
                 delayWrite = (delayWrite + 1) % sz;
 
-                if (p.delayOn && ! p.delayExternal && p.delayMix > 0.005f)
+                if (! p.delayExternal && (smDlySend > 0.001f || std::abs (delayLpL) + std::abs (delayLpR) > 1.0e-5f))
                 {
-                    l += delayLpL * p.delayMix;
-                    r += delayLpR * p.delayMix;
+                    l += delayLpL * smDlyMix;
+                    r += delayLpR * smDlyMix;
                 }
             }
 
-            // 5. NORD STAGE REVERB (Room / Stage / Hall / Cathedral / SHIMMER!)
-            if (p.reverbOn && ! p.reverbExternal && p.reverbMix > 0.005f && ! combL[0].empty())
+            // 5. NORD STAGE REVERB WITH SEAMLESS PATCH SPILLOVER TAILS!
+            if (! p.reverbExternal && ! combL[0].empty()
+                && (smRevSend > 0.001f || std::abs (lastRevL) + std::abs (lastRevR) > 1.0e-5f))
             {
-                float inMono = (l + r) * 0.35f;
+                float inMono = (l + r) * 0.35f * smRevSend;
 
                 // Shimmer octave-up pitch-doubler fed gently into reverb tail!
                 if (p.reverbType == 4 && ! shimmerBuf.empty())
@@ -1382,8 +1397,9 @@ public:
                 revCutLpR += revCutAlpha * (outR * 0.30f - revCutLpR);
                 lastRevL = revCutLpL;
                 lastRevR = revCutLpR;
-                l = l * (1.0f - p.reverbMix * 0.35f) + lastRevL * p.reverbMix * 1.15f;
-                r = r * (1.0f - p.reverbMix * 0.35f) + lastRevR * p.reverbMix * 1.15f;
+                const float dryAtt = 1.0f - (smRevSend * smRevMix * 0.35f);
+                l = l * dryAtt + lastRevL * smRevMix * 1.15f;
+                r = r * dryAtt + lastRevR * smRevMix * 1.15f;
             }
 
             // 6. STAGE BUS COMPRESSOR (smooth optical glue + auto-makeup)
@@ -1439,6 +1455,8 @@ private:
     double shimmerRead = 0.0;
     float lastRevL = 0.0f, lastRevR = 0.0f;
     float revCutLpL = 0.0f, revCutLpR = 0.0f;
+    float smDlySend = 0.0f, smDlyMix = 0.0f, lastActiveDlyMix = 0.20f;
+    float smRevSend = 0.0f, smRevMix = 0.0f, lastActiveRevMix = 0.30f;
     float compEnv = 0.0f;
 };
 
