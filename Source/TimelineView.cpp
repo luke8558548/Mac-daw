@@ -1351,57 +1351,16 @@ bool TimelineView::importMediaFile (const juce::File& file, int trackIdx, double
 
     if (isSupportedMidiExt (ext))
     {
-        juce::FileInputStream fis (file);
-        juce::MidiFile mf;
-        if (! fis.openedOk() || ! mf.readFrom (fis))
-            return false;
-
-        const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
-        const double bpm = getBpm();
-        double maxBeat = 4.0;
-        juce::MidiMessageSequence merged;
-        for (int t = 0; t < mf.getNumTracks(); ++t)
-            if (auto* seq = mf.getTrack (t))
-                merged.addSequence (*seq, 0.0);
-        merged.updateMatchedPairs();
-
-        for (int i = 0; i < merged.getNumEvents(); ++i)
-            maxBeat = juce::jmax (maxBeat, merged.getEventTime (i) / tpq + 1.0);
-
-        const double lenSec = std::ceil (maxBeat / 4.0) * 4.0 * (60.0 / bpm);
-        te::TimeRange r (te::TimePosition::fromSeconds (clampedStart),
-                         te::TimePosition::fromSeconds (clampedStart + lenSec));
-        auto mc = track->insertMIDIClip (file.getFileNameWithoutExtension(), r, nullptr);
-        if (mc == nullptr)
-            return false;
-
-        for (int i = 0; i < merged.getNumEvents(); ++i)
+        juce::String msg;
+        const int n = LogicProjectImporter::importMidiFileMultiTrack (edit, file, track, clampedStart, &msg);
+        if (n > 0)
         {
-            const auto* ev = merged.getEventPointer (i);
-            if (ev->message.isNoteOn())
-            {
-                const double onBeat = ev->message.getTimeStamp() / tpq;
-                const double offBeat = (ev->noteOffObject != nullptr)
-                                           ? (ev->noteOffObject->message.getTimeStamp() / tpq)
-                                           : (onBeat + 0.5);
-                mc->getSequence().addNote (ev->message.getNoteNumber(),
-                                           te::BeatPosition::fromBeats (onBeat),
-                                           te::BeatDuration::fromBeats (juce::jmax (0.125, offBeat - onBeat)),
-                                           ev->message.getVelocity(), 0, nullptr);
-            }
-            else if (ev->message.isController())
-            {
-                mc->getSequence().addControllerEvent (
-                    te::BeatPosition::fromBeats (ev->message.getTimeStamp() / tpq),
-                    ev->message.getControllerNumber(),
-                    ev->message.getControllerValue() << 7,
-                    nullptr);
-            }
+            if (onMixChanged) onMixChanged();
+            if (onStatusMessage && msg.isNotEmpty()) onStatusMessage (msg);
+            repaint();
+            return true;
         }
-
-        selectedClip = mc.get();
-        repaint();
-        return true;
+        return false;
     }
 
     return false;

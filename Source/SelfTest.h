@@ -2595,6 +2595,61 @@ namespace TabLogicSelfTest
                                                      + ", f3Xf=" + juce::String (f3XfadeOk ? 1 : 0)
                                                      + ", f5Pedal=" + juce::String (f5Ok ? 1 : 0)
                                                      + ", f6Json=" + juce::String (f6JsonOk ? 1 : 0));
+
+                                            // 5D. Logic Pro Channel Strip (.cst) AU Preset Parser & Multi-Track .mid Tempo/Time-Sig Importer
+                                            {
+                                                // Verify Logic .cst XML AU preset extraction & FourCC decoding (aufx,MXVM,ksWV)
+                                                const auto cstTmp = tmpDir.getChildFile ("Test_Logic_Vocal.cst");
+                                                const juce::String fakeCst =
+                                                    "LOGICBINHDR<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                                    "<plist version=\"1.0\"><dict>"
+                                                    "<key>manufacturer</key><integer>1802721110</integer>"
+                                                    "<key>name</key><string>Lead Vocal</string>"
+                                                    "<key>subtype</key><integer>1297634893</integer>"
+                                                    "<key>type</key><integer>1635083896</integer>"
+                                                    "</dict></plist>TRAILER";
+                                                cstTmp.replaceWithText (fakeCst);
+                                                const auto parsed = LogicChannelStripImporter::extractEmbeddedAuPresets (cstTmp);
+                                                const bool cstOk = (parsed.size() == 1
+                                                                    && parsed[0].type4 == "aufx"
+                                                                    && parsed[0].sub4  == "MXVM"
+                                                                    && parsed[0].mfr4  == "ksWV"
+                                                                    && parsed[0].presetName == "Lead Vocal");
+
+                                                // Verify multi-track .mid import applies Tempo Map (138 BPM) & splits into 2 tracks
+                                                juce::MidiFile logicMid;
+                                                logicMid.setTicksPerQuarterNote (480);
+                                                juce::MidiMessageSequence cond, tr1, tr2;
+                                                cond.addEvent (juce::MidiMessage::tempoMetaEvent (static_cast<int> (std::round (60000000.0 / 138.0))), 0.0);
+                                                cond.addEvent (juce::MidiMessage::timeSignatureMetaEvent (6, 8), 0.0);
+                                                tr1.addEvent (juce::MidiMessage::textMetaEvent (3, "Keyscape Grand"), 0.0);
+                                                tr1.addEvent (juce::MidiMessage::noteOn  (1, 60, static_cast<juce::uint8> (100)), 0.0);
+                                                tr1.addEvent (juce::MidiMessage::noteOff (1, 60), 480.0);
+                                                tr2.addEvent (juce::MidiMessage::textMetaEvent (3, "Warm Pad"), 0.0);
+                                                tr2.addEvent (juce::MidiMessage::noteOn  (2, 64, static_cast<juce::uint8> (90)), 0.0);
+                                                tr2.addEvent (juce::MidiMessage::noteOff (2, 64), 960.0);
+                                                logicMid.addTrack (cond); logicMid.addTrack (tr1); logicMid.addTrack (tr2);
+                                                const auto midFile = tmpDir.getChildFile ("Logic_Export_Multi.mid");
+                                                {
+                                                    juce::FileOutputStream fos (midFile);
+                                                    logicMid.writeTo (fos, 1);
+                                                }
+                                                auto mEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("logic_mid_test.tracktionedit"));
+                                                const int importedTr = LogicProjectImporter::importMidiFileMultiTrack (*mEdit, midFile);
+                                                const double gotBpm = mEdit->tempoSequence.getTempo (0)->getBpm();
+                                                const auto& gotSig = mEdit->tempoSequence.getTimeSigAt (te::TimePosition::fromSeconds (0.0));
+                                                const bool midMapOk = (importedTr == 2
+                                                                       && std::abs (gotBpm - 138.0) < 0.5
+                                                                       && gotSig.numerator.get() == 6
+                                                                       && gotSig.denominator.get() == 8);
+
+                                                r.check (cstOk && midMapOk,
+                                                         "Logic Migration Ready: .cst/.patch AU Preset Parser & Multi-Track .mid Tempo/Sig Import",
+                                                         "cst=" + juce::String (cstOk ? 1 : 0)
+                                                         + ", midTracks=" + juce::String (importedTr)
+                                                         + ", bpm=" + juce::String (gotBpm, 1)
+                                                         + ", sig=" + juce::String (gotSig.numerator.get()) + "/" + juce::String (gotSig.denominator.get()));
+                                            }
                                         }
                                     }
                                 }

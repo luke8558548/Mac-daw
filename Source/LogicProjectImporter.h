@@ -239,6 +239,187 @@ namespace LogicProjectImporter
         return sourceFile;
     }
 
+    /** Applies Tempo Map & Time Signatures from a Logic Pro / Standard MIDI File into Edit::tempoSequence! */
+    inline double applyMidiTempoAndSigMap (te::Edit& edit, const juce::MidiFile& mf)
+    {
+        const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
+        double initialBpm = 0.0;
+        int tempoPoints = 0;
+
+        for (int ti = 0; ti < mf.getNumTracks(); ++ti)
+        {
+            auto* seq = mf.getTrack (ti);
+            if (seq == nullptr) continue;
+
+            for (int i = 0; i < seq->getNumEvents(); ++i)
+            {
+                const auto& msg = seq->getEventPointer (i)->message;
+                const double beatPos = juce::jmax (0.0, msg.getTimeStamp() / tpq);
+
+                if (msg.isTempoMetaEvent())
+                {
+                    const double spq = msg.getTempoSecondsPerQuarterNote();
+                    if (spq > 0.05 && spq < 3.0)
+                    {
+                        const double bpm = juce::jlimit (40.0, 260.0, 60.0 / spq);
+                        if (tempoPoints == 0)
+                        {
+                            initialBpm = bpm;
+                            if (edit.tempoSequence.getNumTempos() > 0)
+                                edit.tempoSequence.getTempo (0)->setBpm (bpm);
+                        }
+                        else if (beatPos > 0.1)
+                        {
+                            edit.tempoSequence.insertTempo (te::BeatPosition::fromBeats (beatPos), bpm, 0.0f);
+                        }
+                        ++tempoPoints;
+                    }
+                }
+                else if (msg.isTimeSignatureMetaEvent())
+                {
+                    int num = 4, den = 4;
+                    msg.getTimeSignatureInfo (num, den);
+                    if (num >= 1 && num <= 16 && (den == 2 || den == 4 || den == 8 || den == 16))
+                    {
+                        if (beatPos < 0.05 && edit.tempoSequence.getNumTimeSigs() > 0)
+                        {
+                            edit.tempoSequence.getTimeSig (0)->numerator = num;
+                            edit.tempoSequence.getTimeSig (0)->denominator = den;
+                        }
+                        else if (beatPos >= 0.05)
+                        {
+                            if (auto ts = edit.tempoSequence.insertTimeSig (te::BeatPosition::fromBeats (beatPos)))
+                            {
+                                ts->numerator = num;
+                                ts->denominator = den;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return initialBpm;
+    }
+
+    /**
+     * Imports a single-track OR multi-track Logic Pro .mid file!
+     * - Applies embedded Tempo Map & Time Signatures automatically
+     * - If 1 note track & targetTrack != nullptr -> drops onto targetTrack at startSec
+     * - If multiple note tracks -> creates one named, auto-coloured Software Instrument track per MIDI track!
+     */
+    inline int importMidiFileMultiTrack (te::Edit& edit,
+                                         const juce::File& midiFile,
+                                         te::AudioTrack* targetTrackIfSingle = nullptr,
+                                         double startSec = 0.0,
+                                         juce::String* outMsg = nullptr)
+    {
+        juce::FileInputStream fis (midiFile);
+        juce::MidiFile mf;
+        if (! fis.openedOk() || ! mf.readFrom (fis))
+            return 0;
+
+        const double detectedBpm = applyMidiTempoAndSigMap (edit, mf);
+        const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
+        const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+
+        struct NoteTrackInfo { int idx; juce::String name; double maxBeat; };
+        std::vector<NoteTrackInfo> noteTracks;
+        for (int ti = 0; ti < mf.getNumTracks(); ++ti)
+        {
+            auto* seq = mf.getTrack (ti);
+            if (seq == nullptr) continue;
+            bool hasNotes = false;
+            double maxBeat = 4.0;
+            juce::String label;
+            for (int i = 0; i < seq->getNumEvents(); ++i)
+            {
+                const auto& m = seq->getEventPointer (i)->message;
+                if (m.isTrackNameEvent())
+                    label = m.getTextFromTextMetaEvent().trim();
+                if (m.isNoteOn())
+                {
+                    hasNotes = true;
+                    maxBeat = juce::jmax (maxBeat, m.getTimeStamp() / tpq + 1.0);
+                }
+            }
+            if (hasNotes)
+                noteTracks.push_back ({ ti, label.isNotEmpty() ? cleanLogicTrackName (label) : cleanLogicTrackName (midiFile.getFileNameWithoutExtension()), maxBeat });
+        }
+
+        if (noteTracks.empty()) return 0;
+
+        auto musical = TrackSendsState::getMusicalTracks (edit);
+        te::AudioTrack* insertAfter = (targetTrackIfSingle != nullptr)
+                                          ? targetTrackIfSingle
+                                          : (musical.isEmpty() ? nullptr : musical.getLast());
+
+        int created = 0;
+        const bool singleIntoTarget = (noteTracks.size() == 1 && targetTrackIfSingle != nullptr);
+
+        for (const auto& nt : noteTracks)
+        {
+            te::AudioTrack* destTrack = nullptr;
+            if (singleIntoTarget)
+            {
+                destTrack = targetTrackIfSingle;
+            }
+            else
+            {
+                te::TrackInsertPoint tip (nullptr, insertAfter);
+                auto newTr = edit.insertNewAudioTrack (tip, nullptr);
+                if (newTr == nullptr) break;
+                insertAfter = newTr.get();
+                destTrack = newTr.get();
+                destTrack->setName (nt.name);
+                destTrack->state.setProperty ("trackKind", "software", nullptr);
+                const int colIdx = guessColourSwatchIndex (nt.name);
+                if (colIdx >= 0)
+                    destTrack->state.setProperty ("tabLogicColour", colIdx, nullptr);
+            }
+
+            juce::MidiMessageSequence copy (*mf.getTrack (nt.idx));
+            copy.updateMatchedPairs();
+            const double lenSec = std::ceil (nt.maxBeat / 4.0) * 4.0 * (60.0 / bpm);
+            const double clipStart = singleIntoTarget ? juce::jmax (0.0, startSec) : 0.0;
+            te::TimeRange r (te::TimePosition::fromSeconds (clipStart),
+                             te::TimePosition::fromSeconds (clipStart + lenSec));
+            if (auto mc = destTrack->insertMIDIClip (nt.name, r, nullptr))
+            {
+                for (int i = 0; i < copy.getNumEvents(); ++i)
+                {
+                    const auto* ev = copy.getEventPointer (i);
+                    if (ev->message.isNoteOn())
+                    {
+                        const double onB = ev->message.getTimeStamp() / tpq;
+                        const double offB = (ev->noteOffObject != nullptr)
+                                                ? (ev->noteOffObject->message.getTimeStamp() / tpq)
+                                                : (onB + 0.5);
+                        mc->getSequence().addNote (ev->message.getNoteNumber(),
+                                                   te::BeatPosition::fromBeats (onB),
+                                                   te::BeatDuration::fromBeats (juce::jmax (0.125, offB - onB)),
+                                                   ev->message.getVelocity(), 0, nullptr);
+                    }
+                    else if (ev->message.isController())
+                    {
+                        mc->getSequence().addControllerEvent (
+                            te::BeatPosition::fromBeats (ev->message.getTimeStamp() / tpq),
+                            ev->message.getControllerNumber(),
+                            ev->message.getControllerValue() << 7,
+                            nullptr);
+                    }
+                }
+                ++created;
+            }
+        }
+
+        if (outMsg != nullptr)
+        {
+            *outMsg = "Imported " + juce::String (created) + " MIDI track(s) from '" + midiFile.getFileName() + "'"
+                      + (detectedBpm > 0.0 ? (" (Tempo Map: " + juce::String (detectedBpm, 1) + " BPM)") : "");
+        }
+        return created;
+    }
+
     inline ImportResult importIntoEdit (te::Edit& edit,
                                         const juce::File& sourceDir,
                                         juce::AudioFormatManager& formatMgr,
@@ -392,8 +573,7 @@ namespace LogicProjectImporter
             }
         }
 
-        // 4. Import any accompanying MIDI tracks (e.g. Logic Pro Export Selection as MIDI File)
-        const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+        // 4. Import any accompanying MIDI tracks (e.g. Logic Pro Export All MIDI Tracks as MIDI File)
         for (const auto& mfFile : midiFiles)
         {
             juce::FileInputStream fis (mfFile);
@@ -401,6 +581,14 @@ namespace LogicProjectImporter
             if (! fis.openedOk() || ! mf.readFrom (fis))
                 continue;
 
+            // If BPM wasn't already set by .logicx plist, apply the MIDI file's exact Tempo & Time-Sig map!
+            if (res.detectedBpm <= 0.0)
+            {
+                const double midBpm = applyMidiTempoAndSigMap (edit, mf);
+                if (midBpm >= 40.0 && midBpm <= 260.0)
+                    res.detectedBpm = midBpm;
+            }
+            const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
             const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
             for (int ti = 0; ti < mf.getNumTracks(); ++ti)
             {

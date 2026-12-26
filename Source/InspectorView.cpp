@@ -682,6 +682,26 @@ void InspectorView::openSettingPresetMenu()
     m.addSeparator();
     m.addItem (100, "Save Channel Strip Preset As...");
     m.addItem (101, "Open / Load Preset File (.tlcst)...");
+    const auto logicStrips = LogicChannelStripImporter::listUserLogicChannelStrips();
+    {
+        juce::PopupMenu logicSub;
+        logicSub.addItem (106, "Browse Any Logic .cst / .patch / .aupreset...");
+        if (! logicStrips.empty())
+        {
+            logicSub.addSeparator();
+            std::map<juce::String, std::vector<int>> byCat;
+            for (int i = 0; i < static_cast<int> (logicStrips.size()); ++i)
+                byCat[logicStrips[static_cast<size_t> (i)].category].push_back (i);
+            for (const auto& [cat, idxs] : byCat)
+            {
+                juce::PopupMenu catMenu;
+                for (int idx : idxs)
+                    catMenu.addItem (4000 + idx, logicStrips[static_cast<size_t> (idx)].displayName);
+                logicSub.addSubMenu ("Logic " + cat + " Strips (" + juce::String (static_cast<int> (idxs.size())) + ")", catMenu);
+            }
+        }
+        m.addSubMenu ("Import Logic Pro Channel Strip (.cst / .patch)", logicSub);
+    }
     m.addSeparator();
     m.addItem (102, "Copy Channel Strip Setting");
     m.addItem (103, "Paste Channel Strip Setting", TabLogicChannelStripPresets::hasClipboard());
@@ -760,7 +780,7 @@ void InspectorView::openSettingPresetMenu()
     m.addItem (9, "Reset Channel Strip (EQ, Sends, Pan, Vol)");
 
     juce::Component::SafePointer<InspectorView> safeThis (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis, savedPresets] (int id)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis, savedPresets, logicStrips] (int id)
     {
         if (safeThis == nullptr || id <= 0) return;
         auto* tr = safeThis->getSelectedTrack();
@@ -801,6 +821,25 @@ void InspectorView::openSettingPresetMenu()
         else if (id == 105)
         {
             TabLogicChannelStripPresets::getPresetsDirectory().revealToUser();
+        }
+        else if (id == 106)
+        {
+            LogicChannelStripImporter::showImportLogicStripChooser (safeThis->edit, *tr, [safeThis] (const juce::String& msg)
+            {
+                if (safeThis == nullptr) return;
+                safeThis->refreshFromEdit();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+            });
+        }
+        else if (id >= 4000 && id < 4000 + static_cast<int> (logicStrips.size()))
+        {
+            const auto& entry = logicStrips[static_cast<size_t> (id - 4000)];
+            juce::String msg;
+            LogicChannelStripImporter::importLogicChannelStripToTrack (safeThis->edit, *tr, entry.file, &msg);
+            safeThis->refreshFromEdit();
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
         }
         else if (id >= 1000 && id < 2000)
         {

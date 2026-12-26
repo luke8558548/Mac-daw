@@ -536,3 +536,329 @@ namespace TabLogicChannelStripPresets
         });
     }
 }
+
+/**
+ * Logic Pro Channel Strip (.cst), Track Patch (.patch) & AudioUnit Preset (.aupreset) Importer!
+ * Extracts every embedded standard macOS AudioUnit XML preset block (Waves, UADx, NI/Kontakt,
+ * Keyscape, Valhalla, FabFilter, Neural DSP, Ozone, Melodyne, etc.), matches its exact 4-char
+ * AudioUnit FourCC (type,subtype,manufacturer) in Prosody Studio's scanned AudioUnits, loads
+ * the plugins in signal-chain order (Instrument first, then Audio FX), and restores their exact
+ * Logic preset state via AudioPluginInstance::setStateInformation()!
+ */
+namespace LogicChannelStripImporter
+{
+    struct AuPresetBlock
+    {
+        juce::String type4;        // "aumu" (Instrument), "aufx" (Effect), "aumf" (MusicEffect)
+        juce::String sub4;         // e.g. "MXVM", "NiO5", "53AU"
+        juce::String mfr4;         // e.g. "ksWV", "-NI-", "!UAD"
+        juce::String presetName;
+        std::string rawXmlUtf8;
+    };
+
+    struct LogicStripEntry
+    {
+        juce::File file;
+        juce::String category; // "Track", "Instrument", "Bus", "Output", "Patches"
+        juce::String displayName;
+    };
+
+    inline juce::String intToFourCC (juce::int64 v)
+    {
+        const uint32_t u = static_cast<uint32_t> (v);
+        char s[5] = {
+            static_cast<char> ((u >> 24) & 0xff),
+            static_cast<char> ((u >> 16) & 0xff),
+            static_cast<char> ((u >> 8)  & 0xff),
+            static_cast<char> ( u        & 0xff),
+            0
+        };
+        return juce::String (s);
+    }
+
+    inline bool parseAuPlistXml (const std::string& xmlUtf8, AuPresetBlock& out)
+    {
+        auto xml = juce::XmlDocument::parse (juce::String::fromUTF8 (xmlUtf8.data(), static_cast<int> (xmlUtf8.size())));
+        if (xml == nullptr) return false;
+        auto* dict = xml->hasTagName ("dict") ? xml.get() : xml->getChildByName ("dict");
+        if (dict == nullptr) return false;
+
+        bool hasType = false, hasSub = false, hasMfr = false;
+        juce::String lastKey;
+        for (auto* c = dict->getFirstChildElement(); c != nullptr; c = c->getNextElement())
+        {
+            if (c->hasTagName ("key"))
+            {
+                lastKey = c->getAllSubText().trim();
+            }
+            else
+            {
+                if (lastKey == "type" && c->hasTagName ("integer"))
+                {
+                    out.type4 = intToFourCC (c->getAllSubText().trim().getLargeIntValue());
+                    hasType = true;
+                }
+                else if (lastKey == "subtype" && c->hasTagName ("integer"))
+                {
+                    out.sub4 = intToFourCC (c->getAllSubText().trim().getLargeIntValue());
+                    hasSub = true;
+                }
+                else if (lastKey == "manufacturer" && c->hasTagName ("integer"))
+                {
+                    out.mfr4 = intToFourCC (c->getAllSubText().trim().getLargeIntValue());
+                    hasMfr = true;
+                }
+                else if (lastKey == "name" && c->hasTagName ("string"))
+                {
+                    out.presetName = c->getAllSubText().trim();
+                }
+                lastKey.clear();
+            }
+        }
+        if (! (hasType && hasSub && hasMfr))
+            return false;
+        out.rawXmlUtf8 = xmlUtf8;
+        return true;
+    }
+
+    inline void scanFileForAuPresets (const juce::File& f, std::vector<AuPresetBlock>& out)
+    {
+        if (! f.existsAsFile()) return;
+        juce::MemoryBlock mb;
+        if (! f.loadFileAsData (mb) || mb.getSize() < 32) return;
+
+        std::string raw (static_cast<const char*> (mb.getData()), mb.getSize());
+
+        // Handle standalone binary plist .aupreset via macOS /usr/bin/plutil
+        if (raw.size() >= 8 && raw.compare (0, 8, "bplist00") == 0)
+        {
+            juce::ChildProcess proc;
+            if (proc.start (juce::StringArray { "/usr/bin/plutil", "-convert", "xml1", "-o", "-", f.getFullPathName() }))
+            {
+                const auto xmlStr = proc.readAllProcessOutput().toStdString();
+                proc.waitForProcessToFinish (2500);
+                AuPresetBlock blk;
+                if (parseAuPlistXml (xmlStr, blk))
+                    out.push_back (std::move (blk));
+            }
+            return;
+        }
+
+        size_t pos = 0;
+        const std::string startTag = "<?xml";
+        const std::string endTag   = "</plist>";
+        while (pos < raw.size())
+        {
+            const size_t s = raw.find (startTag, pos);
+            if (s == std::string::npos) break;
+            const size_t e = raw.find (endTag, s);
+            if (e == std::string::npos) break;
+            const size_t endIdx = e + endTag.size();
+            const std::string chunk = raw.substr (s, endIdx - s);
+            AuPresetBlock blk;
+            if (parseAuPlistXml (chunk, blk))
+                out.push_back (std::move (blk));
+            pos = endIdx;
+        }
+    }
+
+    inline std::vector<AuPresetBlock> extractEmbeddedAuPresets (const juce::File& fileOrPatchDir)
+    {
+        std::vector<AuPresetBlock> out;
+        if (fileOrPatchDir.isDirectory())
+        {
+            auto csts = fileOrPatchDir.findChildFiles (juce::File::findFiles, true, "*.cst");
+            csts.sort();
+            for (const auto& c : csts)
+                scanFileForAuPresets (c, out);
+            if (out.empty())
+            {
+                auto aup = fileOrPatchDir.findChildFiles (juce::File::findFiles, true, "*.aupreset");
+                aup.sort();
+                for (const auto& a : aup)
+                    scanFileForAuPresets (a, out);
+            }
+        }
+        else
+        {
+            scanFileForAuPresets (fileOrPatchDir, out);
+        }
+        return out;
+    }
+
+    inline bool findAudioUnitByFourCC (te::Engine& engine,
+                                       const juce::String& type4,
+                                       const juce::String& sub4,
+                                       const juce::String& mfr4,
+                                       juce::PluginDescription& outDesc)
+    {
+        const juce::String needle = type4 + "," + sub4 + "," + mfr4;
+        const auto types = engine.getPluginManager().knownPluginList.getTypes();
+        for (const auto& d : types)
+        {
+            if (d.pluginFormatName.equalsIgnoreCase ("AudioUnit")
+                && d.fileOrIdentifier.endsWith (needle))
+            {
+                outDesc = d;
+                return true;
+            }
+        }
+        for (const auto& d : types)
+        {
+            if (d.pluginFormatName.equalsIgnoreCase ("AudioUnit")
+                && d.fileOrIdentifier.endsWithIgnoreCase (needle))
+            {
+                outDesc = d;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    inline int importLogicChannelStripToTrack (te::Edit& edit,
+                                               te::AudioTrack& track,
+                                               const juce::File& fileOrPatch,
+                                               juce::String* outSummary = nullptr)
+    {
+        auto blocks = extractEmbeddedAuPresets (fileOrPatch);
+        if (blocks.empty())
+        {
+            if (outSummary != nullptr)
+                *outSummary = "No 3rd-party AU plugins found in '" + fileOrPatch.getFileName()
+                              + "' (Apple Logic-only stock plugins like Alchemy/Channel EQ cannot load outside Logic).";
+            return 0;
+        }
+
+        // Order instruments (aumu) first, then Audio FX (aufx/aumf) in exact Logic signal-chain order
+        std::stable_sort (blocks.begin(), blocks.end(), [] (const AuPresetBlock& a, const AuPresetBlock& b)
+        {
+            const bool aInst = a.type4.equalsIgnoreCase ("aumu");
+            const bool bInst = b.type4.equalsIgnoreCase ("aumu");
+            return aInst && ! bInst;
+        });
+
+        // Clear existing external plugins on track (keep Volume/Pan & LevelMeter intact)
+        juce::Array<te::Plugin*> toRemove;
+        for (auto* p : track.pluginList)
+            if (dynamic_cast<te::ExternalPlugin*> (p) != nullptr)
+                toRemove.add (p);
+        for (auto* p : toRemove)
+            p->deleteFromParent();
+
+        int loaded = 0;
+        int skipped = 0;
+        juce::StringArray loadedNames;
+
+        for (const auto& blk : blocks)
+        {
+            juce::PluginDescription desc;
+            if (! findAudioUnitByFourCC (edit.engine, blk.type4, blk.sub4, blk.mfr4, desc))
+            {
+                ++skipped;
+                continue;
+            }
+
+            auto created = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
+            auto* ext = dynamic_cast<te::ExternalPlugin*> (created.get());
+            if (ext == nullptr)
+            {
+                ++skipped;
+                continue;
+            }
+
+            int insertAt = track.pluginList.size();
+            if (auto* vp = track.getVolumePlugin())
+            {
+                const int vIdx = track.pluginList.indexOf (vp);
+                if (vIdx >= 0) insertAt = vIdx;
+            }
+            track.pluginList.insertPlugin (*created, insertAt, nullptr);
+
+            if (auto* inst = ext->getAudioPluginInstance())
+            {
+                inst->setStateInformation (blk.rawXmlUtf8.data(), static_cast<int> (blk.rawXmlUtf8.size()));
+                ext->flushPluginStateToValueTree();
+            }
+
+            if (blk.type4.equalsIgnoreCase ("aumu"))
+                track.state.setProperty ("trackKind", "software", nullptr);
+
+            loadedNames.add (desc.name);
+            ++loaded;
+        }
+
+        edit.getTransport().ensureContextAllocated();
+        edit.restartPlayback();
+
+        if (outSummary != nullptr)
+        {
+            if (loaded > 0)
+            {
+                *outSummary = "Imported " + juce::String (loaded) + " Logic AU plugin(s) from '"
+                              + fileOrPatch.getFileNameWithoutExtension() + "': " + loadedNames.joinIntoString (" -> ")
+                              + (skipped > 0 ? (" (" + juce::String (skipped) + " Logic-only/uninstalled skipped)") : "");
+            }
+            else
+            {
+                *outSummary = "Found " + juce::String (static_cast<int> (blocks.size()))
+                              + " AU preset(s) in '" + fileOrPatch.getFileName()
+                              + "', but none matched scanned AudioUnits (run Plugin Scan if newly installed).";
+            }
+        }
+        return loaded;
+    }
+
+    inline std::vector<LogicStripEntry> listUserLogicChannelStrips (int maxPerCategory = 28)
+    {
+        std::vector<LogicStripEntry> out;
+        const auto base = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                              .getChildFile ("Music/Audio Music Apps/Channel Strip Settings");
+        const char* cats[4] = { "Track", "Instrument", "Bus", "Output" };
+        for (const char* cat : cats)
+        {
+            const auto dir = base.getChildFile (cat);
+            if (! dir.isDirectory()) continue;
+            auto files = dir.findChildFiles (juce::File::findFiles, true, "*.cst");
+            files.sort();
+            int added = 0;
+            for (const auto& f : files)
+            {
+                if (f.getFileName().startsWithChar ('.')) continue;
+                out.push_back ({ f, cat, f.getFileNameWithoutExtension() });
+                if (++added >= maxPerCategory) break;
+            }
+        }
+        return out;
+    }
+
+    inline void showImportLogicStripChooser (te::Edit& edit,
+                                             te::AudioTrack& track,
+                                             std::function<void (const juce::String& statusMsg)> onFinished = {})
+    {
+        auto safeTrack = te::AudioTrack::Ptr (&track);
+        auto defDir = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                          .getChildFile ("Music/Audio Music Apps/Channel Strip Settings");
+        if (! defDir.isDirectory())
+            defDir = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+
+        auto chooser = std::make_shared<juce::FileChooser> (
+            "Import Logic Pro Channel Strip (.cst / .patch / .aupreset)",
+            defDir,
+            "*.cst;*.patch;*.aupreset");
+        TabLogicChannelStripPresets::getActiveChooser() = chooser;
+
+        chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                  | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectDirectories,
+                              [chooser, &edit, safeTrack, onFinished] (const juce::FileChooser& fc)
+        {
+            const auto res = fc.getResult();
+            if (res.exists() && safeTrack != nullptr)
+            {
+                juce::String msg;
+                importLogicChannelStripToTrack (edit, *safeTrack, res, &msg);
+                if (onFinished) onFinished (msg);
+            }
+        });
+    }
+}

@@ -89,6 +89,7 @@ namespace
         kTrackOpenPluginGui,
         kTrackSavePreset,
         kTrackLoadPreset,
+        kTrackImportLogicStrip,
         kTrackClearPlugins,
         kTrackRackBase = 360,
         // View
@@ -1240,9 +1241,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         ProsodyPluginRacks::addRacksSubMenu (m, kTrackRackBase, true);
         m.addItem (kTrackOpenEq,        "Open Channel EQ...");
         m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
-        m.addItem (kTrackSavePreset,    "Save Channel Strip Preset As...");
-        m.addItem (kTrackLoadPreset,    "Open Channel Strip Preset...");
-        m.addItem (kTrackClearPlugins,  "Remove External Plugins on Track");
+        m.addItem (kTrackSavePreset,       "Save Channel Strip Preset As...");
+        m.addItem (kTrackLoadPreset,       "Open Channel Strip Preset (.tlcst)...");
+        m.addItem (kTrackImportLogicStrip, "Import Logic Pro Channel Strip (.cst / .patch / .aupreset)...");
+        m.addItem (kTrackClearPlugins,     "Remove External Plugins on Track");
     }
     else if (menuName == "MIDI")
     {
@@ -1688,6 +1690,17 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTrackOpenPluginGui: pluginHostView->openActivePluginGUI(); break;
         case kTrackSavePreset:    inspectorView->saveCurrentChannelStripPreset(); break;
         case kTrackLoadPreset:    inspectorView->loadChannelStripPresetFromFile(); break;
+        case kTrackImportLogicStrip:
+            if (curTrack != nullptr)
+            {
+                LogicChannelStripImporter::showImportLogicStripChooser (*edit, *curTrack, [this] (const juce::String& msg)
+                {
+                    inspectorView->refreshFromEdit();
+                    if (mixerView != nullptr) mixerView->rebuildStrips();
+                    syncStatusLabel.setText (msg, juce::dontSendNotification);
+                });
+            }
+            break;
         case kTrackClearPlugins:  pluginHostView->clearTrackExternalPlugins(); break;
 
         case kViewToggleInspector:     toggleInspector(); break;
