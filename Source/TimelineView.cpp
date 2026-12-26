@@ -729,9 +729,12 @@ int TimelineView::findWarpMarkerAt (te::WaveAudioClip& wc, juce::Point<float> po
     return -1;
 }
 
-bool TimelineView::importLogicProjectOrFolder (const juce::File& dir, juce::String* outSummary)
+bool TimelineView::importLogicProjectOrFolder (const juce::File& dir,
+                                               juce::String* outSummary,
+                                               const juce::File& companionLogicx,
+                                               bool autoAttachFx)
 {
-    auto res = LogicProjectImporter::importIntoEdit (edit, dir, waveformFormatMgr, true);
+    auto res = LogicProjectImporter::importIntoEdit (edit, dir, waveformFormatMgr, true, companionLogicx, autoAttachFx);
     if (outSummary != nullptr)
         *outSummary = res.summary;
     if (onStatusMessage && res.summary.isNotEmpty())

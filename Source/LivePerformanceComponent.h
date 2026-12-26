@@ -6334,6 +6334,46 @@ public:
         liveMixerBtn.setToggleState (on, juce::sendNotificationSync);
     }
 
+    void requestCloseWithSavePrompt (std::function<void()> onConfirmQuit)
+    {
+        const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
+        if (cmdLine.contains ("--self-test") || cmdLine.contains ("--render-audit"))
+        {
+            if (onConfirmQuit) onConfirmQuit();
+            return;
+        }
+        if (stageQuitPromptOpen)
+            return;
+        stageQuitPromptOpen = true;
+
+        auto opts = juce::MessageBoxOptions()
+                        .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                        .withTitle ("Close Prosody Stage?")
+                        .withMessage ("Do you want to save your Stage Setlist, Patches & Rig settings before closing?")
+                        .withButton ("Save & Close", 1)
+                        .withButton ("Don't Save", 2)
+                        .withButton ("Cancel", 0)
+                        .withAssociatedComponent (this);
+
+        juce::Component::SafePointer<LivePerformanceComponent> safeThis (this);
+        juce::AlertWindow::showAsync (opts, [safeThis, onConfirmQuit] (int res)
+        {
+            if (safeThis != nullptr)
+                safeThis->stageQuitPromptOpen = false;
+
+            if (res == 1)
+            {
+                if (safeThis != nullptr)
+                    safeThis->saveAutoRigState();
+                if (onConfirmQuit) onConfirmQuit();
+            }
+            else if (res == 2)
+            {
+                if (onConfirmQuit) onConfirmQuit();
+            }
+        });
+    }
+
     void setStageLocked (bool locked)
     {
         stageLocked = locked;
@@ -7088,6 +7128,7 @@ private:
     }
 
     int globalTransposeSt = 0;
+    bool stageQuitPromptOpen = false;
     double lastTapSec = 0.0;
     double tapFlashMs = -1.0;
     std::unique_ptr<juce::FileChooser> chooser;

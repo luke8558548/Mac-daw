@@ -82,6 +82,7 @@ public:
     void createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl);
     void openWelcomeHub();
     void showWelcomeHubIfEnabled();
+    void requestCloseWithSavePrompt (std::function<void()> onConfirmQuit);
     bool openSessionPackage (const juce::File& packageDir);
     std::vector<juce::File> getRecentSessions() const;
     juce::String getCurrentSongName() const noexcept { return currentSongName; }
@@ -495,6 +496,7 @@ private:
 
     int selectedTrackIdx = 0;
     bool showInspector = true;
+    bool quitPromptOpen = false;
     bool lowLatencyMode = false;
     bool returnToLocateAfterRec = true;
     double lastRecordStartSec = 0.0;

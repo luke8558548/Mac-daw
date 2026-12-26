@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "LogicProjectImporter.h"
 #include "ArrangementMarkers.h"
 #include "AudioHardwareProfiles.h"
 #include "ProsodyPluginRacks.h"
@@ -1013,6 +1014,48 @@ void MainComponent::showWelcomeHubIfEnabled()
 {
     if (StudioWelcomeOverlay::shouldShowOnStartup())
         openWelcomeHub();
+}
+
+void MainComponent::requestCloseWithSavePrompt (std::function<void()> onConfirmQuit)
+{
+    const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
+    if (cmdLine.contains ("--self-test") || cmdLine.contains ("--render-audit") || edit == nullptr)
+    {
+        if (onConfirmQuit) onConfirmQuit();
+        return;
+    }
+    if (quitPromptOpen)
+        return;
+    quitPromptOpen = true;
+
+    const juce::String projTitle = currentSongName.isNotEmpty() ? currentSongName : "Untitled Project";
+    auto opts = juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                    .withTitle ("Close Prosody Studio?")
+                    .withMessage ("Do you want to save changes to \"" + projTitle + "\" before closing?")
+                    .withButton ("Save & Close", 1)
+                    .withButton ("Don't Save", 2)
+                    .withButton ("Cancel", 0)
+                    .withAssociatedComponent (this);
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    juce::AlertWindow::showAsync (opts, [safeThis, onConfirmQuit] (int res)
+    {
+        if (safeThis != nullptr)
+            safeThis->quitPromptOpen = false;
+
+        if (res == 1) // Save & Close
+        {
+            if (safeThis != nullptr)
+                safeThis->onSaveAndSync();
+            if (onConfirmQuit) onConfirmQuit();
+        }
+        else if (res == 2) // Don't Save
+        {
+            if (onConfirmQuit) onConfirmQuit();
+        }
+        // res == 0 -> Cancel (stay open!)
+    });
 }
 
 void MainComponent::onOpenProject()
@@ -3165,38 +3208,123 @@ void MainComponent::onImportLogicProject()
         "*.logicx");
 
     juce::Component::SafePointer<MainComponent> safeThis (this);
+    auto runImportNow = [safeThis] (const juce::File& targetDir, const juce::File& companionLogicx, bool autoAttachFx)
+    {
+        if (safeThis == nullptr) return;
+        juce::String summary;
+        if (safeThis->timelineView->importLogicProjectOrFolder (targetDir, &summary, companionLogicx, autoAttachFx))
+        {
+            if (safeThis->edit != nullptr)
+            {
+                const auto impName = safeThis->edit->state.getProperty ("logicImportedProjectName", "").toString();
+                if (impName.isNotEmpty())
+                    safeThis->currentSongName = impName;
+                const auto impKey = safeThis->edit->state.getProperty ("logicImportedKey", "").toString();
+                if (impKey.isNotEmpty())
+                {
+                    safeThis->currentMusicalKey = impKey;
+                    if (safeThis->audioEditorView != nullptr)
+                        safeThis->audioEditorView->setSongKey (impKey);
+                }
+                safeThis->updateWindowTitle();
+            }
+            safeThis->inspectorView->refreshFromEdit();
+            safeThis->smartControlsView->refreshTargets();
+            if (safeThis->activeBottomPane == BottomPane::Mixer)
+                safeThis->mixerView->rebuildStrips();
+            safeThis->repaint (safeThis->lcdBounds);
+        }
+        safeThis->syncStatusLabel.setText (summary, juce::dontSendNotification);
+    };
+
     activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories
                                     | juce::FileBrowserComponent::canSelectFiles,
-        [safeThis] (const juce::FileChooser& fc)
+        [safeThis, runImportNow] (const juce::FileChooser& fc)
         {
             if (safeThis == nullptr) return;
             const auto dir = fc.getResult();
             if (! dir.exists()) return;
 
-            juce::String summary;
-            if (safeThis->timelineView->importLogicProjectOrFolder (dir, &summary))
+            // If user picked a raw .logicx bundle, show the clear Logic Import Assistant first!
+            if (dir.isDirectory() && dir.getFileExtension().equalsIgnoreCase (".logicx"))
             {
-                if (safeThis->edit != nullptr)
+                const auto meta = LogicProjectImporter::extractLogicMetaFromBundle (dir);
+                const auto blocks = LogicChannelStripImporter::extractEmbeddedAuPresets (dir.getChildFile ("Alternatives/000/ProjectData"));
+                juce::StringArray foundPlugNames;
+                for (const auto& b : blocks)
                 {
-                    const auto impName = safeThis->edit->state.getProperty ("logicImportedProjectName", "").toString();
-                    if (impName.isNotEmpty())
-                        safeThis->currentSongName = impName;
-                    const auto impKey = safeThis->edit->state.getProperty ("logicImportedKey", "").toString();
-                    if (impKey.isNotEmpty())
-                    {
-                        safeThis->currentMusicalKey = impKey;
-                        if (safeThis->audioEditorView != nullptr)
-                            safeThis->audioEditorView->setSongKey (impKey);
-                    }
-                    safeThis->updateWindowTitle();
+                    juce::PluginDescription d;
+                    if (LogicChannelStripImporter::findAudioUnitByFourCC (safeThis->engine, b.type4, b.sub4, b.mfr4, d))
+                        foundPlugNames.addIfNotAlreadyThere (d.name);
                 }
-                safeThis->inspectorView->refreshFromEdit();
-                safeThis->smartControlsView->refreshTargets();
-                if (safeThis->activeBottomPane == BottomPane::Mixer)
-                    safeThis->mixerView->rebuildStrips();
-                safeThis->repaint (safeThis->lcdBounds);
+
+                juce::String body;
+                body << "Found in '" << dir.getFileNameWithoutExtension() << "':  "
+                     << (meta.bpm > 0.0 ? (juce::String (meta.bpm, 1) + " BPM") : "Tempo")
+                     << (meta.songKey.isNotEmpty() ? (" | " + meta.songKey) : "")
+                     << " | " << meta.sigNum << "/" << meta.sigDen << "\n";
+                if (! foundPlugNames.isEmpty())
+                    body << "3rd-Party AU Plugins ready to extract: " << foundPlugNames.joinIntoString (", ") << "\n\n";
+                else
+                    body << "\n";
+                body << "IMPORTANT ABOUT LOGIC .logicx FILES:\n"
+                     << "Apple locks MIDI regions, Quick-Swipe Take Comps, and .aif bar positions inside proprietary binary ProjectData.\n\n"
+                     << "For 100% exact bar timing, your chosen Take Comps & MIDI:\n"
+                     << "  1. In Logic: File -> Export -> All Tracks as Audio Files... (into a folder)\n"
+                     << "  2. In Logic: Select MIDI -> File -> Export -> Selection as MIDI File... (same folder)\n"
+                     << "  3. Click 'Pick Exported Folder' below (Prosody STILL pulls your 3rd-party AU amp/instrument presets from this .logicx!)";
+
+                auto opts = juce::MessageBoxOptions()
+                                .withIconType (juce::MessageBoxIconType::InfoIcon)
+                                .withTitle ("Logic Pro Import Assistant")
+                                .withMessage (body)
+                                .withButton ("Pick Exported Stems + MIDI Folder (Recommended)", 1)
+                                .withButton ("Import Raw .logicx (Pack Takes + Auto-Load Amps)", 2)
+                                .withButton ("Cancel", 0)
+                                .withAssociatedComponent (safeThis);
+
+                juce::AlertWindow::showAsync (opts, [safeThis, dir, runImportNow] (int choice)
+                {
+                    if (safeThis == nullptr || choice == 0) return;
+                    if (choice == 2)
+                    {
+                        runImportNow (dir, dir, true);
+                    }
+                    else if (choice == 1)
+                    {
+                        safeThis->activeFileChooser = std::make_unique<juce::FileChooser> (
+                            "Choose Exported Logic Stems + MIDI Folder (for " + dir.getFileNameWithoutExtension() + ")",
+                            dir.getParentDirectory());
+                        safeThis->activeFileChooser->launchAsync (
+                            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                            [safeThis, dir, runImportNow] (const juce::FileChooser& fc2)
+                            {
+                                if (safeThis == nullptr) return;
+                                const auto stemDir = fc2.getResult();
+                                if (! stemDir.isDirectory()) return;
+
+                                auto ampOpts = juce::MessageBoxOptions()
+                                                   .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                                   .withTitle ("Did You Export Dry or Wet Stems from Logic?")
+                                                   .withMessage ("If you exported DRY stems (Bypass Effect Plug-ins = ON), Prosody can auto-load your matching Neural DSP / UADx / Keyscape presets from "
+                                                                 + dir.getFileName() + " onto each track.\n\nIf your stems already have amps/FX baked in (WET), choose 'Keep Stems Wet'.")
+                                                   .withButton ("Dry Stems -> Auto-Load Logic Amps/FX", 1)
+                                                   .withButton ("Wet Stems (Keep Baked Tone Only)", 2)
+                                                   .withButton ("Cancel", 0)
+                                                   .withAssociatedComponent (safeThis);
+                                juce::AlertWindow::showAsync (ampOpts, [stemDir, dir, runImportNow] (int ampChoice)
+                                {
+                                    if (ampChoice == 1) runImportNow (stemDir, dir, true);
+                                    else if (ampChoice == 2) runImportNow (stemDir, dir, false);
+                                });
+                            });
+                    }
+                });
+                return;
             }
-            safeThis->syncStatusLabel.setText (summary, juce::dontSendNotification);
+
+            // Direct stems + MIDI folder import!
+            runImportNow (dir, {}, true);
         });
 }
 

@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "TrackSends.h"
+#include "AudioTakesAndFades.h"
 #include "ChannelStripPresets.h"
 
 #include <algorithm>
@@ -33,8 +34,10 @@ namespace LogicProjectImporter
         int audioTracksCreated = 0;
         int midiTracksCreated = 0;
         int skippedUnusedAudio = 0;
+        int packedTakeFolders = 0;
         int extractedAuPresets = 0;
         int autoAttachedInstruments = 0;
+        int autoAttachedFx = 0;
         juce::String summary;
     };
 
@@ -515,10 +518,89 @@ namespace LogicProjectImporter
         return created;
     }
 
+    inline bool trackMatchesPluginTokens (const juce::String& trackName, const juce::String& pluginName)
+    {
+        const auto trLow = trackName.toLowerCase();
+        const auto plLow = pluginName.toLowerCase();
+        if (trLow.contains (plLow) || plLow.contains (trLow))
+            return true;
+
+        auto tokenize = [] (const juce::String& s)
+        {
+            juce::StringArray out;
+            juce::String cur;
+            for (auto ch : s)
+            {
+                if (juce::CharacterFunctions::isLetterOrDigit (ch))
+                    cur += juce::String::charToString (juce::CharacterFunctions::toLowerCase (ch));
+                else if (cur.isNotEmpty())
+                {
+                    out.add (cur);
+                    cur.clear();
+                }
+            }
+            if (cur.isNotEmpty()) out.add (cur);
+            return out;
+        };
+
+        static const juce::StringArray kStopWords {
+            "the", "and", "suite", "archetype", "amps", "amp", "audio", "plugin",
+            "guitar", "guitars", "gtr", "track", "lead", "rhythm", "stereo", "mono",
+            "mark", "mkii", "uadx", "waves", "studio", "pro", "tube", "digital",
+            "vintage", "modern", "clean", "crunch", "heavy", "live", "take", "comp"
+        };
+
+        const auto trToks = tokenize (trLow);
+        const auto plToks = tokenize (plLow);
+        for (const auto& t : trToks)
+        {
+            if (t.length() < 4 || kStopWords.contains (t)) continue;
+            for (const auto& p : plToks)
+            {
+                if (p.length() < 4 || kStopWords.contains (p)) continue;
+                if (t == p || (t.length() >= 5 && p.startsWith (t)) || (p.length() >= 5 && t.startsWith (p)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    inline juce::File findCompanionLogicxForFolder (const juce::File& folder)
+    {
+        if (! folder.isDirectory()) return {};
+        if (folder.getFileExtension().equalsIgnoreCase (".logicx")) return folder;
+        // 1. Inside folder itself
+        for (const auto& d : folder.findChildFiles (juce::File::findDirectories, false))
+            if (d.getFileExtension().equalsIgnoreCase (".logicx")) return d;
+        // 2. Sibling .logicx matching folder name
+        const auto base = folder.getFileName().upToFirstOccurrenceOf ("_", false, false).trim();
+        auto checkDir = [&] (const juce::File& searchDir) -> juce::File
+        {
+            if (! searchDir.isDirectory()) return {};
+            for (const auto& d : searchDir.findChildFiles (juce::File::findDirectories, false))
+            {
+                if (d.getFileExtension().equalsIgnoreCase (".logicx"))
+                {
+                    const auto dn = d.getFileNameWithoutExtension().trim();
+                    if (dn.equalsIgnoreCase (folder.getFileName().trim())
+                        || (base.length() >= 4 && dn.startsWithIgnoreCase (base))
+                        || (dn.length() >= 4 && folder.getFileName().startsWithIgnoreCase (dn)))
+                        return d;
+                }
+            }
+            return {};
+        };
+        if (auto found = checkDir (folder.getParentDirectory()); found.isDirectory())
+            return found;
+        return checkDir (juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Logic"));
+    }
+
     inline ImportResult importIntoEdit (te::Edit& edit,
                                         const juce::File& sourceDir,
                                         juce::AudioFormatManager& formatMgr,
-                                        bool alignBroadcastWav = true)
+                                        bool alignBroadcastWav = true,
+                                        const juce::File& companionLogicx = {},
+                                        bool autoAttachFxPlugins = true)
     {
         ImportResult res;
         if (! sourceDir.isDirectory())
@@ -529,13 +611,16 @@ namespace LogicProjectImporter
 
         res.projectName = sourceDir.getFileNameWithoutExtension();
         const bool isLogicx = sourceDir.getFileExtension().equalsIgnoreCase (".logicx");
+        const juce::File logicBundleForMeta = isLogicx
+                                                  ? sourceDir
+                                                  : (companionLogicx.isDirectory() ? companionLogicx : findCompanionLogicxForFolder (sourceDir));
 
         // 1. Extract BPM, Song Key, Time Signature & UnusedAudioFiles from .logicx MetaData.plist
         LogicProjectMeta logicMeta;
         std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> extractedPlugins;
-        if (isLogicx)
+        if (logicBundleForMeta.isDirectory())
         {
-            logicMeta = extractLogicMetaFromBundle (sourceDir);
+            logicMeta = extractLogicMetaFromBundle (logicBundleForMeta);
             res.detectedBpm = logicMeta.bpm;
             res.detectedKey = logicMeta.songKey;
             res.sigNum      = logicMeta.sigNum;
@@ -551,7 +636,8 @@ namespace LogicProjectImporter
 
             // Automatically extract ALL 3rd-party AudioUnit presets from ProjectData!
             juce::File presetsDir;
-            extractedPlugins = LogicChannelStripImporter::extractProjectDataAuPresets (edit.engine, sourceDir, res.projectName, &presetsDir);
+            const auto projLabel = logicBundleForMeta.getFileNameWithoutExtension();
+            extractedPlugins = LogicChannelStripImporter::extractProjectDataAuPresets (edit.engine, logicBundleForMeta, projLabel, &presetsDir);
             res.extractedAuPresets = static_cast<int> (extractedPlugins.size());
             edit.state.setProperty ("logicImportedProjectName", res.projectName, nullptr);
             if (res.detectedKey.isNotEmpty())
@@ -633,19 +719,41 @@ namespace LogicProjectImporter
         auto musical = TrackSendsState::getMusicalTracks (edit);
         te::AudioTrack* insertAfter = musical.isEmpty() ? nullptr : musical.getLast();
 
-        // 3. Create one clean named Audio Track per Logic stem
+        // 3. Group duplicate take files (e.g. Guitar - Morgan#01/#02/#03) onto ONE track & pack into a Take Folder!
+        struct AudioGroup { juce::String cleanName; std::vector<juce::File> files; };
+        std::vector<AudioGroup> audioGroups;
+        for (const auto& af : audioFiles)
+        {
+            const auto cn = cleanLogicTrackName (af.getFileNameWithoutExtension());
+            bool found = false;
+            if (isLogicx)
+            {
+                for (auto& g : audioGroups)
+                {
+                    if (g.cleanName.equalsIgnoreCase (cn))
+                    {
+                        g.files.push_back (af);
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (! found)
+                audioGroups.push_back ({ cn, { af } });
+        }
+
         std::vector<te::WaveAudioClip::Ptr> importedClips;
+        std::vector<te::AudioTrack*> importedAudioTracks;
         int transcodedCount = 0;
 
-        for (const auto& af : audioFiles)
+        for (const auto& grp : audioGroups)
         {
             te::TrackInsertPoint tip (nullptr, insertAfter);
             auto track = edit.insertNewAudioTrack (tip, nullptr);
             if (track == nullptr) break;
             insertAfter = track.get();
 
-            const auto cleanName = cleanLogicTrackName (af.getFileNameWithoutExtension());
-            track->setName (cleanName);
+            track->setName (grp.cleanName);
             track->state.setProperty ("trackKind", "audio", nullptr);
             track->setMute (false);
             track->setSolo (false);
@@ -653,40 +761,58 @@ namespace LogicProjectImporter
             if (auto* vp = track->getVolumePlugin())
                 vp->setVolumeDb (0.0f);
 
-            const int colIdx = guessColourSwatchIndex (cleanName);
+            const int colIdx = guessColourSwatchIndex (grp.cleanName);
             if (colIdx >= 0)
                 track->state.setProperty ("tabLogicColour", colIdx, nullptr);
 
-            // Convert .caf / .m4a / Tracktion-incompatible Logic audio files to clean 24-bit WAV!
-            bool didTranscode = false;
-            const auto playableFile = ensureTracktionPlayableFile (edit, af, formatMgr, &didTranscode);
-            if (didTranscode) ++transcodedCount;
-
-            double lenSec = 4.0;
-            if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (playableFile)))
-                if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
-                    lenSec = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
-
-            te::ClipPosition pos {
-                te::TimeRange (te::TimePosition::fromSeconds (0.0),
-                               te::TimePosition::fromSeconds (juce::jmax (0.25, lenSec))),
-                {}
-            };
-            if (auto clip = te::insertWaveClip (*track, cleanName, playableFile, pos, te::DeleteExistingClips::no))
+            int clipsOnTrack = 0;
+            for (const auto& af : grp.files)
             {
-                clip->setMuted (false);
-                clip->setGainDB (0.0f);
+                bool didTranscode = false;
+                const auto playableFile = ensureTracktionPlayableFile (edit, af, formatMgr, &didTranscode);
+                if (didTranscode) ++transcodedCount;
 
-                // Snap to Broadcast WAV original timestamp if valid (note: Logic often uses 1-hr SMPTE 3600s!)
-                if (alignBroadcastWav && ! didTranscode && clip->canSnapToOriginalBWavTime())
+                double lenSec = 4.0;
+                if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatMgr.createReaderFor (playableFile)))
+                    if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
+                        lenSec = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
+
+                te::ClipPosition pos {
+                    te::TimeRange (te::TimePosition::fromSeconds (0.0),
+                                   te::TimePosition::fromSeconds (juce::jmax (0.25, lenSec))),
+                    {}
+                };
+                const auto clipLbl = grp.files.size() > 1 ? af.getFileNameWithoutExtension() : grp.cleanName;
+                if (auto clip = te::insertWaveClip (*track, clipLbl, playableFile, pos, te::DeleteExistingClips::no))
                 {
-                    const auto prevPos = clip->getPosition();
-                    clip->snapToOriginalBWavTime();
-                    const double snappedStart = clip->getPosition().getStart().inSeconds();
-                    if (snappedStart < 0.0 || snappedStart > 14400.0)
-                        clip->setPosition (prevPos);
+                    clip->setMuted (false);
+                    clip->setGainDB (0.0f);
+
+                    if (alignBroadcastWav && ! didTranscode && clip->canSnapToOriginalBWavTime())
+                    {
+                        const auto prevPos = clip->getPosition();
+                        clip->snapToOriginalBWavTime();
+                        const double snappedStart = clip->getPosition().getStart().inSeconds();
+                        if (snappedStart < 0.0 || snappedStart > 14400.0)
+                            clip->setPosition (prevPos);
+                    }
+                    importedClips.push_back (clip);
+                    ++clipsOnTrack;
                 }
-                importedClips.push_back (clip);
+            }
+
+            if (clipsOnTrack > 1)
+            {
+                if (auto* tf = TabLogicAudioRecording::packOverlappingClipsIntoTakes (*track))
+                {
+                    // Activate the latest take (typically the keeper take in Logic!)
+                    tf->setCurrentTake (juce::jmax (0, tf->getNumTakes (false) - 1));
+                    ++res.packedTakeFolders;
+                }
+            }
+            if (clipsOnTrack > 0)
+            {
+                importedAudioTracks.push_back (track.get());
                 ++res.audioTracksCreated;
             }
         }
@@ -844,15 +970,66 @@ namespace LogicProjectImporter
                 }
             }
 
+            // Auto-attach matching extracted 3rd-party AU Amp / FX plugins onto imported Audio tracks!
+            // (e.g. Guitar - Mesa -> Mesa Boogie Mark IIC+ Suite, Guitar - Morgan -> Morgan Amps Suite,
+            //  Guitar - Plini -> Archetype Plini X, Guitar - Tone King -> Tone King Imperial MKII!)
+            if (autoAttachFxPlugins && ! importedAudioTracks.empty() && ! extractedPlugins.empty())
+            {
+                std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> fxPresets;
+                for (const auto& ep : extractedPlugins)
+                    if (! ep.isInstrument) fxPresets.push_back (ep);
+
+                if (! fxPresets.empty())
+                {
+                    std::vector<bool> usedFx (fxPresets.size(), false);
+                    for (auto* tr : importedAudioTracks)
+                    {
+                        if (tr == nullptr) continue;
+                        int pick = -1;
+                        // Prefer unused matching preset instance first (e.g. Mesa #1 -> Lead, Mesa #2 -> Rhythm)
+                        for (size_t fi = 0; fi < fxPresets.size(); ++fi)
+                        {
+                            if (! usedFx[fi] && trackMatchesPluginTokens (tr->getName(), fxPresets[fi].pluginName))
+                            {
+                                pick = static_cast<int> (fi);
+                                break;
+                            }
+                        }
+                        // Fallback: allow reusing an already-matched amp preset if track explicitly names it
+                        if (pick < 0)
+                        {
+                            for (size_t fi = 0; fi < fxPresets.size(); ++fi)
+                            {
+                                if (trackMatchesPluginTokens (tr->getName(), fxPresets[fi].pluginName))
+                                {
+                                    pick = static_cast<int> (fi);
+                                    break;
+                                }
+                            }
+                        }
+                        if (pick >= 0)
+                        {
+                            if (LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *tr, fxPresets[static_cast<size_t> (pick)].presetFile))
+                            {
+                                usedFx[static_cast<size_t> (pick)] = true;
+                                ++res.autoAttachedFx;
+                            }
+                        }
+                    }
+                }
+            }
+
             // Force Tracktion Engine to rebuild the audio playback graph for the newly imported tracks!
             edit.getTransport().ensureContextAllocated();
             edit.restartPlayback();
         }
+        const int totalAuto = res.autoAttachedInstruments + res.autoAttachedFx;
         res.summary = "Imported '" + res.projectName + "': "
-                    + juce::String (res.audioTracksCreated) + " audio, "
-                    + juce::String (res.midiTracksCreated) + " MIDI"
-                    + (res.extractedAuPresets > 0 ? (", " + juce::String (res.extractedAuPresets) + " Logic AU preset(s) extracted -> Setting menu!") : "")
-                    + (res.autoAttachedInstruments > 0 ? (" [" + juce::String (res.autoAttachedInstruments) + " auto-loaded]") : "")
+                    + juce::String (res.audioTracksCreated) + " audio"
+                    + (res.packedTakeFolders > 0 ? (" (" + juce::String (res.packedTakeFolders) + " take folder(s) packed)") : "")
+                    + ", " + juce::String (res.midiTracksCreated) + " MIDI"
+                    + (res.extractedAuPresets > 0 ? (", " + juce::String (res.extractedAuPresets) + " Logic AU preset(s) extracted") : "")
+                    + (totalAuto > 0 ? (" [" + juce::String (totalAuto) + " auto-loaded onto tracks!]") : "")
                     + (res.skippedUnusedAudio > 0 ? (", skipped " + juce::String (res.skippedUnusedAudio) + " unused") : "")
                     + (transcodedCount > 0 ? (" (" + juce::String (transcodedCount) + " CAF/M4A -> 24-bit WAV)") : "")
                     + (res.detectedBpm > 0.0 ? (" @ " + juce::String (res.detectedBpm, 1) + " BPM") : "")

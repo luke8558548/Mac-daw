@@ -2662,10 +2662,17 @@ namespace TabLogicSelfTest
                                                                      && meta.sigNum == 6 && meta.sigDen == 8
                                                                      && meta.unusedAudioNames.contains ("DeletedTake.wav"));
 
-                                                r.check (cstOk && midMapOk && metaOk,
-                                                         "Logic Migration Ready: .logicx MetaData/UnusedFilter, .cst/.patch AU Parser & Multi-Track .mid Tempo/Sig",
+                                                const bool ampMatchOk = LogicProjectImporter::trackMatchesPluginTokens ("Guitar - Mesa - Lead", "Mesa Boogie Mark IIC+ Suite")
+                                                                        && LogicProjectImporter::trackMatchesPluginTokens ("Guitar - Morgan", "Morgan Amps Suite")
+                                                                        && LogicProjectImporter::trackMatchesPluginTokens ("Guitar - Plini", "Archetype Plini X")
+                                                                        && LogicProjectImporter::trackMatchesPluginTokens ("Guitar - Tone King", "Tone King Imperial MKII")
+                                                                        && ! LogicProjectImporter::trackMatchesPluginTokens ("Acoustic", "Morgan Amps Suite");
+
+                                                r.check (cstOk && midMapOk && metaOk && ampMatchOk,
+                                                         "Logic Migration Ready: .logicx MetaData/UnusedFilter, Amp Auto-Match, .cst AU Parser & Multi-Track .mid",
                                                          "cst=" + juce::String (cstOk ? 1 : 0)
                                                          + ", midTracks=" + juce::String (importedTr)
+                                                         + ", ampMatch=" + juce::String (ampMatchOk ? 1 : 0)
                                                          + ", meta=" + meta.songKey + " " + juce::String (meta.sigNum) + "/" + juce::String (meta.sigDen));
                                             }
                                         }

@@ -70,7 +70,18 @@ public:
         mainWindow.reset();
     }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        if (mainWindow != nullptr)
+        {
+            if (auto* lc = dynamic_cast<LivePerformanceComponent*> (mainWindow->getContentComponent()))
+            {
+                lc->requestCloseWithSavePrompt ([] { juce::JUCEApplicationBase::quit(); });
+                return;
+            }
+        }
+        quit();
+    }
 
 private:
     class MainWindow : public juce::DocumentWindow

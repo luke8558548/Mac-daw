@@ -62,7 +62,10 @@ public:
     void beginRenameTrack (int trackIdx);
     bool renameTrack (int trackIdx, const juce::String& newName);
     bool importMediaFile (const juce::File& file, int trackIdx, double startSec);
-    bool importLogicProjectOrFolder (const juce::File& dir, juce::String* outSummary = nullptr);
+    bool importLogicProjectOrFolder (const juce::File& dir,
+                                     juce::String* outSummary = nullptr,
+                                     const juce::File& companionLogicx = {},
+                                     bool autoAttachFx = true);
     bool toggleSelectedClipLoop();
     bool duplicateSelectedClip();
     bool deleteSelectedClip();
