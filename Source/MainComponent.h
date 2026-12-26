@@ -371,7 +371,9 @@ private:
     void onImportMediaFile();
     void onImportLogicProject();
     void onBounceMixToWav();
+    void onBounceTrackInPlace (te::Clip* singleClip = nullptr);
     void onExportAllStems (bool includeTrackFx);
+    void onExportMidiFile (bool onlySelectedTrack);
     void onCollectAllAndSave();
     void checkCrashRecoveryOnLaunch();
     void buildWorkspaceViews();

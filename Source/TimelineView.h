@@ -111,6 +111,7 @@ public:
     std::function<void ()>             onAddTrack;
     std::function<void ()>             onMixChanged;
     std::function<void (int trackIdx, double startSec)> onImportAudioAtPosition;
+    std::function<void (te::Clip*)>    onBounceClipInPlace;
     std::function<void (const juce::String&)> onStatusMessage;
 
 private:

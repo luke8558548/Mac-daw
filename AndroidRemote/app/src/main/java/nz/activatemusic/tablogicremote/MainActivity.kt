@@ -487,6 +487,13 @@ fun TabLogicRemoteRoot(
                 onConnectionClick = { showConnectSheet = true }
             )
 
+            // F6: Collapsible Live Stage Cues & Global Song Transpose Banner (synced live from Mac Stage!)
+            StageCuesAndTransposeBanner(
+                stage = stage,
+                compact = !isTabUltra && !isFoldUnfolded,
+                onTranspose = { arg -> conn.sendCommand("transpose", arg) }
+            )
+
             val hasLeftPrimary = layoutConfig.showScenes || layoutConfig.showSongsPatches || layoutConfig.showLayers || layoutConfig.showTracks
             val hasRightPrimary = layoutConfig.showSimpleFx || layoutConfig.showFullFx || layoutConfig.showDrone || layoutConfig.showMacros
 
@@ -909,8 +916,9 @@ private fun TopStageHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val trTag = if (stage.transposeSt == 0) "" else "  (${if (stage.transposeSt > 0) "+" else ""}${stage.transposeSt}st)"
                     Text(
-                        text = "${stage.bpm} BPM  |  KEY ${stage.songKey}",
+                        text = "${stage.bpm} BPM  |  KEY ${stage.songKey}$trTag",
                         color = AmberTape,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
@@ -2689,4 +2697,118 @@ private fun ConnectionDialog(
             TextButton(onClick = onDismiss) { Text("Close", color = AmberTape) }
         }
     )
+}
+
+// =========================================================================
+// F6: COLLAPSIBLE LIVE STAGE CUES & GLOBAL SONG TRANSPOSE BANNER
+// =========================================================================
+@Composable
+private fun StageCuesAndTransposeBanner(
+    stage: StageState,
+    compact: Boolean,
+    onTranspose: (String) -> Unit
+) {
+    val hasNotes = stage.mdNotes.isNotBlank()
+    val hasTranspose = stage.transposeSt != 0
+    var expanded by remember(stage.songTitle, hasNotes) { mutableStateOf(hasNotes || hasTranspose) }
+    val haptic = LocalHapticFeedback.current
+
+    val trLabel = when {
+        stage.transposeSt > 0 -> "+${stage.transposeSt} st"
+        stage.transposeSt < 0 -> "${stage.transposeSt} st"
+        else -> "0 st"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (hasNotes || hasTranspose) Color(0xFF19221D) else Color(0xFF131A16))
+            .border(
+                width = 1.dp,
+                color = if (hasNotes || hasTranspose) AmberTape.copy(alpha = 0.55f) else WalnutEdge.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 10.dp, vertical = if (expanded) 7.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (hasNotes) AmberTape.copy(alpha = 0.22f) else WalnutEdge.copy(alpha = 0.45f))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = if (expanded) "CUES ▾" else "CUES ▸",
+                color = if (hasNotes) LcdText else MutedCream,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 10.sp
+            )
+        }
+
+        Text(
+            text = if (hasNotes) stage.mdNotes else "No MD cues set for ${stage.songTitle} (edit in Prosody Stage Menu)",
+            color = if (hasNotes) CreamText else MutedCream.copy(alpha = 0.7f),
+            fontSize = if (compact) 11.sp else 13.sp,
+            fontWeight = if (hasNotes) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = if (expanded) 3 else 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        // 1-Tap Global Song Transpose (shifts Keys + Drone Key together on Mac Stage!)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xFF23302A))
+                    .border(1.dp, WalnutBright.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTranspose("-1")
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("-1", color = CreamText, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (hasTranspose) AmberTape.copy(alpha = 0.28f) else Color(0xFF151C19))
+                    .border(1.dp, if (hasTranspose) AmberTape else WalnutEdge, RoundedCornerShape(5.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTranspose("0")
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "TR $trLabel",
+                    color = if (hasTranspose) LcdText else MutedCream,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xFF23302A))
+                    .border(1.dp, WalnutBright.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTranspose("+1")
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("+1", color = CreamText, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+            }
+        }
+    }
 }

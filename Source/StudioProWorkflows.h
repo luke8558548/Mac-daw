@@ -5,6 +5,7 @@
 #include "TrackSends.h"
 #include "AudioTakesAndFades.h"
 #include "NewTrackDialog.h"
+#include "ArrangementMarkers.h"
 
 #include <algorithm>
 #include <vector>
@@ -998,7 +999,7 @@ namespace ProsodyShortcutsOverlay
     {
         struct ShortcutsPanel : public juce::Component
         {
-            ShortcutsPanel() { setSize (640, 480); }
+            ShortcutsPanel() { setSize (660, 516); }
             void paint (juce::Graphics& g) override
             {
                 g.fillAll (TabLogicTheme::kForestBg);
@@ -1021,12 +1022,14 @@ namespace ProsodyShortcutsOverlay
                     { "I / E / B / X",  "Inspector / Editor / Smart / Mixer" },
                     { "Cmd + 2",        "Open Detached Dual-Screen Mixer Window" },
                     { "A / G / M",      "Automation / Tempo Track / Add Marker" },
-                    { "Cmd + F",        "Toggle Flex Rhythm on Audio Tracks" }
+                    { "Cmd + F",        "Toggle Flex Rhythm on Audio Tracks" },
+                    { "Cmd + Opt + P",  "Toggle Auto-Punch Recording Range" }
                 };
                 static const Row rightCol[] = {
                     { "Cmd + Shift + P","Open Quick Command Palette" },
                     { "Cmd + /",        "Open AI Studio Voice & Text Copilot" },
                     { "Cmd + T / J",    "Split Clip at Playhead / Glue MIDI Clips" },
+                    { "Ctrl + B / X",   "Bounce in Place / Equal-Power Crossfade" },
                     { "Q",              "Quantize Selected MIDI Notes" },
                     { "Cmd + K",        "Musical Typing Keyboard Window" },
                     { "Cmd + S / B",    "Save & Sync (.lukedaw) / Bounce WAV" },
@@ -1056,8 +1059,8 @@ namespace ProsodyShortcutsOverlay
                         g.drawText (rows[i].desc, row.reduced (6, 0), juce::Justification::centredLeft, true);
                     }
                 };
-                drawCol (left, leftCol, 10);
-                drawCol (r, rightCol, 10);
+                drawCol (left, leftCol, 11);
+                drawCol (r, rightCol, 11);
             }
         };
 
@@ -1068,5 +1071,555 @@ namespace ProsodyShortcutsOverlay
         opts.useNativeTitleBar = true;
         opts.resizable = false;
         opts.launchAsync();
+    }
+}
+
+/**
+ * F1: Logic Pro Bounce Track / Region in Place (Ctrl+B)
+ * Renders a MIDI synth or Audio clip/track (with FX + tail) directly onto a new audio track below
+ * and automatically mutes the source track/clip so the original MIDI/raw audio stays safe.
+ */
+namespace ProsodyBounceInPlace
+{
+    inline juce::File getBounceDirectory (te::Edit& edit)
+    {
+        juce::File dir;
+        if (edit.editFileRetriever != nullptr)
+        {
+            const auto editFile = edit.editFileRetriever();
+            if (editFile != juce::File())
+                dir = editFile.getParentDirectory().getChildFile ("Audio Files");
+        }
+        if (dir == juce::File())
+        {
+            dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                      .getChildFile ("ProsodyStudio")
+                      .getChildFile ("BouncedInPlace");
+        }
+        dir.createDirectory();
+        return dir;
+    }
+
+    inline te::AudioTrack* bounceTrackOrClipInPlace (te::Edit& edit,
+                                                     te::Engine& engine,
+                                                     te::AudioTrack& srcTrack,
+                                                     te::Clip* singleClip = nullptr,
+                                                     bool includeTrackFx = true,
+                                                     double tailSeconds = 1.5,
+                                                     bool muteSource = true,
+                                                     juce::String* outMsg = nullptr)
+    {
+        double startSec = 1e9;
+        double endSec   = 0.0;
+
+        if (singleClip != nullptr)
+        {
+            startSec = juce::jmax (0.0, singleClip->getPosition().getStart().inSeconds());
+            endSec   = singleClip->getPosition().getEnd().inSeconds();
+        }
+        else
+        {
+            for (auto* c : srcTrack.getClips())
+            {
+                if (c == nullptr || c->isMuted()) continue;
+                startSec = juce::jmin (startSec, juce::jmax (0.0, c->getPosition().getStart().inSeconds()));
+                endSec   = juce::jmax (endSec, c->getPosition().getEnd().inSeconds());
+            }
+        }
+
+        if (endSec <= startSec + 0.02)
+        {
+            if (outMsg != nullptr) *outMsg = "Bounce in Place: no active clips found on '" + srcTrack.getName() + "'.";
+            return nullptr;
+        }
+
+        const double renderEndSec = endSec + juce::jlimit (0.0, 6.0, tailSeconds);
+        const auto outDir = getBounceDirectory (edit);
+
+        juce::String safeName;
+        for (auto ch : srcTrack.getName())
+            safeName += juce::String::charToString ((juce::CharacterFunctions::isLetterOrDigit (ch) || ch == '-' || ch == '_') ? ch : '_');
+        if (safeName.isEmpty()) safeName = "Track";
+        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S");
+        auto outFile = outDir.getNonexistentChildFile ("BIP_" + safeName + "_" + stamp, ".wav", false);
+
+        // Temporarily mute sibling clips if bouncing a single region
+        struct SavedClipMute { te::Clip* clip; bool wasMuted; };
+        std::vector<SavedClipMute> savedMutes;
+        if (singleClip != nullptr)
+        {
+            for (auto* c : srcTrack.getClips())
+            {
+                if (c != nullptr && c != singleClip)
+                {
+                    savedMutes.push_back ({ c, c->isMuted() });
+                    c->setMuted (true);
+                }
+            }
+        }
+
+        const bool srcWasMuted = srcTrack.isMuted (false);
+        if (srcWasMuted) srcTrack.setMute (false);
+
+        const int outBusIdx = static_cast<int> (srcTrack.state.getProperty ("outputBusIndex", -1));
+        te::AudioTrack* busTr = nullptr;
+        if (outBusIdx >= 0)
+        {
+            for (auto* at : te::getAudioTracks (edit))
+                if (at != nullptr && TrackSendsState::getAuxBusIndex (*at) == outBusIdx)
+                {
+                    busTr = at;
+                    break;
+                }
+        }
+        bool tempRerouted = false;
+        if (busTr != nullptr && ! includeTrackFx)
+        {
+            srcTrack.getOutput().setOutputToDefaultDevice (false);
+            tempRerouted = true;
+        }
+
+        {
+            const te::Edit::ScopedRenderStatus srs (edit, true);
+            te::TransportControl::stopAllTransports (engine, false, true);
+
+            te::Renderer::Parameters params (edit);
+            params.destFile = outFile;
+            params.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
+            params.bitDepth = 24;
+            params.sampleRateForAudio = 48000.0;
+            params.blockSizeForAudio = 512;
+            params.time = { te::TimePosition::fromSeconds (startSec), te::TimePosition::fromSeconds (renderEndSec) };
+            params.usePlugins = includeTrackFx;
+            params.useMasterPlugins = false;
+            params.shouldNormalise = false;
+            params.checkNodesForAudio = false;
+            params.tracksToDo.setBit (srcTrack.getIndexInEditTrackList());
+            if (busTr != nullptr && includeTrackFx)
+                params.tracksToDo.setBit (busTr->getIndexInEditTrackList());
+
+            te::Renderer::RenderTask task ("Bounce in Place: " + srcTrack.getName(), params, nullptr, nullptr);
+            while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain) {}
+
+            if (tempRerouted && busTr != nullptr)
+                srcTrack.getOutput().setOutputToTrack (busTr);
+
+            for (const auto& sm : savedMutes)
+                sm.clip->setMuted (sm.wasMuted);
+            if (srcWasMuted) srcTrack.setMute (true);
+
+            if (task.errorMessage.isNotEmpty() || ! outFile.existsAsFile() || outFile.getSize() <= 128)
+            {
+                if (outMsg != nullptr)
+                    *outMsg = "Bounce in Place failed: " + (task.errorMessage.isNotEmpty() ? task.errorMessage : "Empty render");
+                return nullptr;
+            }
+        }
+
+        te::TrackInsertPoint tip (nullptr, &srcTrack);
+        auto newTr = edit.insertNewAudioTrack (tip, nullptr);
+        if (newTr == nullptr)
+        {
+            if (outMsg != nullptr) *outMsg = "Bounce in Place: could not insert destination track.";
+            return nullptr;
+        }
+
+        const juce::String baseLabel = (singleClip != nullptr ? singleClip->getName() : srcTrack.getName()) + " (BIP)";
+        newTr->setName (baseLabel);
+        newTr->setColour (srcTrack.getColour());
+        newTr->state.setProperty ("trackKind", "audio", nullptr);
+        newTr->state.setProperty ("bouncedFromTrack", srcTrack.getName(), nullptr);
+
+        te::ClipPosition cp;
+        cp.time = { te::TimePosition::fromSeconds (startSec), te::TimePosition::fromSeconds (renderEndSec) };
+        cp.offset = te::TimeDuration::fromSeconds (0.0);
+        if (auto inserted = te::insertWaveClip (*newTr, baseLabel, outFile, cp, te::DeleteExistingClips::no))
+            inserted->setColour (srcTrack.getColour());
+
+        if (muteSource)
+        {
+            if (singleClip != nullptr) singleClip->setMuted (true);
+            else                       srcTrack.setMute (true);
+        }
+
+        if (outMsg != nullptr)
+            *outMsg = "Bounced '" + (singleClip != nullptr ? singleClip->getName() : srcTrack.getName())
+                      + "' in place -> '" + baseLabel + "' (24-bit WAV, "
+                      + juce::String (renderEndSec - startSec, 1) + "s)";
+        return newTr.get();
+    }
+}
+
+/**
+ * F2: Logic Pro Arrangement Section Operations (Duplicate Section / Delete & Ripple-Close Gap)
+ * Moves and duplicates all MIDI & Audio clips across all musical tracks together with section markers!
+ */
+namespace ProsodyArrangementOps
+{
+    inline double barToSeconds (te::Edit& edit, double bar1Indexed)
+    {
+        const double zeroBasedBar = juce::jmax (0.0, bar1Indexed - 1.0);
+        const int wholeBars = static_cast<int> (std::floor (zeroBasedBar));
+        const double fracBar = zeroBasedBar - static_cast<double> (wholeBars);
+
+        auto& ts = edit.tempoSequence;
+        auto curBeat = te::BeatPosition::fromBeats (0.0);
+        for (int b = 0; b < wholeBars; ++b)
+        {
+            const auto& sig = ts.getTimeSigAt (ts.toTime (curBeat));
+            const double beatsPerBar = static_cast<double> (sig.numerator.get()) * (4.0 / static_cast<double> (sig.denominator.get()));
+            curBeat = curBeat + te::BeatDuration::fromBeats (beatsPerBar);
+        }
+        if (fracBar > 1e-6)
+        {
+            const auto& sig = ts.getTimeSigAt (ts.toTime (curBeat));
+            const double beatsPerBar = static_cast<double> (sig.numerator.get()) * (4.0 / static_cast<double> (sig.denominator.get()));
+            curBeat = curBeat + te::BeatDuration::fromBeats (fracBar * beatsPerBar);
+        }
+        return ts.toTime (curBeat).inSeconds();
+    }
+
+    inline bool duplicateSection (te::Edit& edit, int markerIdx, juce::String* outMsg = nullptr)
+    {
+        auto markers = ArrangementMarkers::loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (markers.size()))
+            return false;
+
+        const auto mk = markers[static_cast<size_t> (markerIdx)];
+        const double startBar = mk.getStartBar();
+        const double endBar   = ArrangementMarkers::getSectionEndBarExact (markers, markerIdx, 4.0);
+        const double lenBars  = juce::jmax (0.25, endBar - startBar);
+
+        const double secStart = barToSeconds (edit, startBar);
+        const double secEnd   = barToSeconds (edit, endBar);
+        const double secLen   = juce::jmax (0.1, secEnd - secStart);
+
+        int clonedCount = 0;
+        for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+        {
+            if (tr == nullptr) continue;
+
+            // Snapshot clips before modifying to avoid iterator invalidation
+            std::vector<te::Clip*> toShift;
+            std::vector<te::Clip*> toClone;
+            for (auto* c : tr->getClips())
+            {
+                if (c == nullptr) continue;
+                const double cs = c->getPosition().getStart().inSeconds();
+                const double ce = c->getPosition().getEnd().inSeconds();
+                if (cs >= secEnd - 0.01)
+                    toShift.push_back (c);
+                else if (cs >= secStart - 0.01 && cs < secEnd - 0.01 && ce > secStart + 0.01)
+                    toClone.push_back (c);
+            }
+
+            // Shift downstream clips right-to-left
+            std::sort (toShift.begin(), toShift.end(), [] (te::Clip* a, te::Clip* b)
+            {
+                return a->getPosition().getStart() > b->getPosition().getStart();
+            });
+            for (auto* c : toShift)
+                c->setStart (te::TimePosition::fromSeconds (c->getPosition().getStart().inSeconds() + secLen), false, true);
+
+            // Clone section clips right after the section
+            for (auto* c : toClone)
+            {
+                const double cs = c->getPosition().getStart().inSeconds();
+                const double ce = juce::jmin (secEnd, c->getPosition().getEnd().inSeconds());
+                const double clen = juce::jmax (0.05, ce - cs);
+                const double newStart = cs + secLen;
+
+                if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                {
+                    const te::TimeRange nr (te::TimePosition::fromSeconds (newStart),
+                                            te::TimePosition::fromSeconds (newStart + clen));
+                    if (auto dup = tr->insertMIDIClip (mc->getName(), nr, nullptr))
+                    {
+                        dup->setColour (mc->getColour());
+                        for (auto* n : mc->getSequence().getNotes())
+                            dup->getSequence().addNote (n->getNoteNumber(), n->getStartBeat(), n->getLengthBeats(),
+                                                        n->getVelocity(), n->getColour(), nullptr);
+                        for (auto* ev : mc->getSequence().getControllerEvents())
+                            dup->getSequence().addControllerEvent (ev->getBeatPosition(), ev->getType(),
+                                                                   ev->getControllerValue(), nullptr);
+                        ++clonedCount;
+                    }
+                }
+                else if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    te::ClipPosition cp;
+                    cp.time = { te::TimePosition::fromSeconds (newStart),
+                                te::TimePosition::fromSeconds (newStart + clen) };
+                    cp.offset = wc->getPosition().getOffset();
+                    if (auto dup = te::insertWaveClip (*tr, wc->getName(), wc->getCurrentSourceFile(), cp, te::DeleteExistingClips::no))
+                    {
+                        dup->setGainDB (wc->getGainDB());
+                        dup->setFadeIn (wc->getFadeIn());
+                        dup->setFadeOut (wc->getFadeOut());
+                        dup->setIsReversed (wc->getIsReversed());
+                        dup->setColour (wc->getColour());
+                        ++clonedCount;
+                    }
+                }
+            }
+        }
+
+        // Shift downstream markers forward and insert duplicated marker
+        for (size_t i = static_cast<size_t> (markerIdx + 1); i < markers.size(); ++i)
+        {
+            markers[i].exactBar = markers[i].getStartBar() + lenBars;
+            markers[i].bar      = juce::jmax (1, juce::roundToInt (markers[i].exactBar));
+        }
+        ArrangementMarkers::Marker copyMk = mk;
+        copyMk.name            = mk.name + " (2)";
+        copyMk.exactBar        = endBar;
+        copyMk.bar             = juce::jmax (1, juce::roundToInt (endBar));
+        copyMk.exactLengthBars = lenBars;
+        copyMk.lengthBars      = juce::jmax (1, juce::roundToInt (lenBars));
+        markers.insert (markers.begin() + markerIdx + 1, copyMk);
+        ArrangementMarkers::saveToEdit (edit, markers);
+
+        if (outMsg != nullptr)
+            *outMsg = "Duplicated section '" + mk.name + "' (" + juce::String (lenBars, 0)
+                      + " bars, " + juce::String (clonedCount) + " clip(s) cloned across all tracks)";
+        return true;
+    }
+
+    inline bool deleteSectionAndRipple (te::Edit& edit, int markerIdx, juce::String* outMsg = nullptr)
+    {
+        auto markers = ArrangementMarkers::loadFromEdit (edit);
+        if (markerIdx < 0 || markerIdx >= static_cast<int> (markers.size()))
+            return false;
+
+        const auto mk = markers[static_cast<size_t> (markerIdx)];
+        const double startBar = mk.getStartBar();
+        const double endBar   = ArrangementMarkers::getSectionEndBarExact (markers, markerIdx, 4.0);
+        const double lenBars  = juce::jmax (0.25, endBar - startBar);
+
+        const double secStart = barToSeconds (edit, startBar);
+        const double secEnd   = barToSeconds (edit, endBar);
+        const double secLen   = juce::jmax (0.1, secEnd - secStart);
+
+        int removedCount = 0;
+        for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+        {
+            if (tr == nullptr) continue;
+            std::vector<te::Clip*> toDelete;
+            std::vector<te::Clip*> toShift;
+            for (auto* c : tr->getClips())
+            {
+                if (c == nullptr) continue;
+                const double cs = c->getPosition().getStart().inSeconds();
+                const double ce = c->getPosition().getEnd().inSeconds();
+                if (cs >= secStart - 0.01 && ce <= secEnd + 0.01)
+                    toDelete.push_back (c);
+                else if (cs >= secEnd - 0.01)
+                    toShift.push_back (c);
+            }
+            for (auto* c : toDelete)
+            {
+                c->removeFromParent();
+                ++removedCount;
+            }
+            std::sort (toShift.begin(), toShift.end(), [] (te::Clip* a, te::Clip* b)
+            {
+                return a->getPosition().getStart() < b->getPosition().getStart();
+            });
+            for (auto* c : toShift)
+            {
+                const double ns = juce::jmax (0.0, c->getPosition().getStart().inSeconds() - secLen);
+                c->setStart (te::TimePosition::fromSeconds (ns), false, true);
+            }
+        }
+
+        markers.erase (markers.begin() + markerIdx);
+        for (size_t i = static_cast<size_t> (markerIdx); i < markers.size(); ++i)
+        {
+            markers[i].exactBar = juce::jmax (1.0, markers[i].getStartBar() - lenBars);
+            markers[i].bar      = juce::jmax (1, juce::roundToInt (markers[i].exactBar));
+        }
+        ArrangementMarkers::saveToEdit (edit, markers);
+
+        if (outMsg != nullptr)
+            *outMsg = "Deleted section '" + mk.name + "' & rippled timeline -" + juce::String (lenBars, 0)
+                      + " bars (" + juce::String (removedCount) + " clip(s) removed)";
+        return true;
+    }
+}
+
+/**
+ * F3: Standard Multi-Track MIDI File (.mid) Exporter (Format 1 with Tempo & Time-Signature Map!)
+ */
+namespace ProsodyMidiExporter
+{
+    inline int exportEditToMidiFile (te::Edit& edit,
+                                     const juce::File& destFile,
+                                     te::AudioTrack* onlyTrack = nullptr,
+                                     juce::String* outMsg = nullptr)
+    {
+        constexpr int kTpqn = 480;
+        juce::MidiFile midiFile;
+        midiFile.setTicksPerQuarterNote (kTpqn);
+
+        // Track 0: Conductor track (Tempo + Time Signatures)
+        juce::MidiMessageSequence conductor;
+        auto& ts = edit.tempoSequence;
+        for (int i = 0; i < ts.getNumTempos(); ++i)
+        {
+            if (auto* t = ts.getTempo (i))
+            {
+                const double tick = juce::jmax (0.0, t->getStartBeat().inBeats() * static_cast<double> (kTpqn));
+                const int microPerQuarter = juce::jlimit (100000, 2000000, static_cast<int> (std::round (60000000.0 / juce::jmax (20.0, t->getBpm()))));
+                conductor.addEvent (juce::MidiMessage::tempoMetaEvent (microPerQuarter), tick);
+            }
+        }
+        for (int i = 0; i < ts.getNumTimeSigs(); ++i)
+        {
+            if (auto* sig = ts.getTimeSig (i))
+            {
+                const double tick = juce::jmax (0.0, sig->getStartBeat().inBeats() * static_cast<double> (kTpqn));
+                conductor.addEvent (juce::MidiMessage::timeSignatureMetaEvent (sig->numerator.get(), sig->denominator.get()), tick);
+            }
+        }
+        conductor.sort();
+        midiFile.addTrack (conductor);
+
+        int totalNotes = 0;
+        int tracksWritten = 0;
+        int channelCursor = 1;
+
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        for (auto* tr : tracks)
+        {
+            if (tr == nullptr) continue;
+            if (onlyTrack != nullptr && tr != onlyTrack) continue;
+
+            juce::MidiMessageSequence seq;
+            seq.addEvent (juce::MidiMessage::textMetaEvent (3, tr->getName()), 0.0);
+            int trackNotes = 0;
+            const int ch = juce::jlimit (1, 16, channelCursor);
+
+            for (auto* c : tr->getClips())
+            {
+                auto* mc = dynamic_cast<te::MidiClip*> (c);
+                if (mc == nullptr || mc->isMuted()) continue;
+
+                const double clipStartBeat = ts.toBeats (mc->getPosition().getStart()).inBeats();
+                const double clipEndBeat   = ts.toBeats (mc->getPosition().getEnd()).inBeats();
+                const double clipOffsetBeats = mc->getStartBeat().inBeats() - clipStartBeat;
+                juce::ignoreUnused (clipOffsetBeats);
+
+                for (auto* n : mc->getSequence().getNotes())
+                {
+                    const double absStartBeat = clipStartBeat + n->getStartBeat().inBeats();
+                    const double absEndBeat   = juce::jmin (clipEndBeat + 4.0, absStartBeat + juce::jmax (0.02, n->getLengthBeats().inBeats()));
+                    if (absStartBeat < -1e-4) continue;
+                    const double onTick  = juce::jmax (0.0, absStartBeat * static_cast<double> (kTpqn));
+                    const double offTick = juce::jmax (onTick + 10.0, absEndBeat * static_cast<double> (kTpqn));
+                    const auto vel = static_cast<juce::uint8> (juce::jlimit (1, 127, n->getVelocity()));
+                    seq.addEvent (juce::MidiMessage::noteOn  (ch, n->getNoteNumber(), vel), onTick);
+                    seq.addEvent (juce::MidiMessage::noteOff (ch, n->getNoteNumber()), offTick);
+                    ++trackNotes;
+                    ++totalNotes;
+                }
+
+                for (auto* ev : mc->getSequence().getControllerEvents())
+                {
+                    const double absBeat = clipStartBeat + ev->getBeatPosition().inBeats();
+                    if (absBeat < 0.0) continue;
+                    const double tick = absBeat * static_cast<double> (kTpqn);
+                    const int ccType = ev->getType();
+                    if (ccType >= 0 && ccType <= 127)
+                        seq.addEvent (juce::MidiMessage::controllerEvent (ch, ccType, juce::jlimit (0, 127, ev->getControllerValue())), tick);
+                }
+            }
+
+            if (trackNotes > 0)
+            {
+                seq.sort();
+                seq.updateMatchedPairs();
+                midiFile.addTrack (seq);
+                ++tracksWritten;
+                channelCursor = (channelCursor % 15) + 1;
+                if (channelCursor == 10) ++channelCursor; // avoid GM percussion ch 10 unless drums
+            }
+        }
+
+        if (totalNotes == 0)
+        {
+            if (outMsg != nullptr) *outMsg = "Export MIDI: no MIDI notes found to export.";
+            return 0;
+        }
+
+        destFile.getParentDirectory().createDirectory();
+        destFile.deleteFile();
+        juce::FileOutputStream fos (destFile);
+        if (! fos.openedOk() || ! midiFile.writeTo (fos, 1))
+        {
+            if (outMsg != nullptr) *outMsg = "Export MIDI failed: could not write " + destFile.getFileName();
+            return 0;
+        }
+
+        if (outMsg != nullptr)
+            *outMsg = "Exported " + juce::String (totalNotes) + " MIDI note(s) across "
+                      + juce::String (tracksWritten) + " track(s) -> " + destFile.getFileName();
+        return totalNotes;
+    }
+}
+
+/**
+ * F3: 1-Click Equal-Power Crossfade (X) for Adjacent / Overlapping Audio Regions
+ */
+namespace ProsodyCrossfadeOps
+{
+    inline int applyEqualPowerCrossfadesOnTrack (te::AudioTrack& track,
+                                                 double defaultFadeSec = 0.035,
+                                                 juce::String* outMsg = nullptr)
+    {
+        std::vector<te::WaveAudioClip*> waves;
+        for (auto* c : track.getClips())
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                waves.push_back (wc);
+
+        if (waves.size() < 2)
+        {
+            if (outMsg != nullptr) *outMsg = "Crossfade: need at least 2 audio clips on '" + track.getName() + "'.";
+            return 0;
+        }
+
+        std::sort (waves.begin(), waves.end(), [] (te::WaveAudioClip* a, te::WaveAudioClip* b)
+        {
+            return a->getPosition().getStart() < b->getPosition().getStart();
+        });
+
+        int applied = 0;
+        for (size_t i = 0; i + 1 < waves.size(); ++i)
+        {
+            auto* a = waves[i];
+            auto* b = waves[i + 1];
+            const double aEnd   = a->getPosition().getEnd().inSeconds();
+            const double bStart = b->getPosition().getStart().inSeconds();
+            const double overlap = aEnd - bStart;
+
+            if (overlap >= -0.025 && overlap <= 2.0)
+            {
+                const double fadeDur = (overlap > 0.008)
+                                           ? juce::jlimit (0.008, 1.0, overlap)
+                                           : juce::jlimit (0.008, 0.25, defaultFadeSec);
+                a->setAutoCrossfade (true);
+                b->setAutoCrossfade (true);
+                a->setFadeOutType (te::AudioFadeCurve::convex);
+                b->setFadeInType  (te::AudioFadeCurve::convex);
+                a->setFadeOut (te::TimeDuration::fromSeconds (fadeDur));
+                b->setFadeIn  (te::TimeDuration::fromSeconds (fadeDur));
+                ++applied;
+            }
+        }
+
+        if (outMsg != nullptr)
+            *outMsg = applied > 0
+                ? ("Applied Equal-Power Crossfade to " + juce::String (applied) + " edit boundary(s) on '" + track.getName() + "'")
+                : ("No adjacent or overlapping audio clips found on '" + track.getName() + "'.");
+        return applied;
     }
 }

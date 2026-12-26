@@ -2502,6 +2502,100 @@ namespace TabLogicSelfTest
                                                      "bar1=" + juce::String (sigBar1.numerator.get()) + "/" + juce::String (sigBar1.denominator.get())
                                                      + ", bar6=" + juce::String (sigBar6.numerator.get()) + "/" + juce::String (sigBar6.denominator.get()));
                                         }
+
+                                        // 5C. Wave F Upgrades: Bounce-in-Place, Arrangement Section Dup/Ripple, .mid Export, Equal-Power Crossfade, Stage Sustain Invert & Expr Curve + Remote Cues JSON
+                                        {
+                                            auto& fEng = bEdit->engine;
+                                            auto fEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("wave_f.tracktionedit"));
+                                            SampleProject::populate (*fEdit);
+                                            ArrangementMarkers::addMarkerAtBar (*fEdit, 1, "Intro",  "#4d8966");
+                                            ArrangementMarkers::addMarkerAtBar (*fEdit, 5, "Chorus", "#e07a5f");
+
+                                            // F1: Bounce Track in Place (on MIDI track 0)
+                                            auto fTracks = TrackSendsState::getMusicalTracks (*fEdit);
+                                            const int beforeTrCount = fTracks.size();
+                                            juce::String bipMsg;
+                                            auto* bipTrack = (! fTracks.isEmpty())
+                                                ? ProsodyBounceInPlace::bounceTrackOrClipInPlace (*fEdit, fEng, *fTracks[0], nullptr, true, 0.5, true, &bipMsg)
+                                                : nullptr;
+                                            const bool f1Ok = (bipTrack != nullptr
+                                                               && bipTrack->getName().contains ("(BIP)")
+                                                               && ! bipTrack->getClips().isEmpty()
+                                                               && fTracks[0]->isMuted (false)
+                                                               && TrackSendsState::getMusicalTracks (*fEdit).size() == beforeTrCount + 1);
+                                            if (! fTracks.isEmpty()) fTracks[0]->setMute (false);
+
+                                            // F2: Arrangement Section Duplicate & Delete/Ripple
+                                            const int mkBefore = static_cast<int> (ArrangementMarkers::loadFromEdit (*fEdit).size());
+                                            const bool dupOk = ProsodyArrangementOps::duplicateSection (*fEdit, 0);
+                                            const int mkAfterDup = static_cast<int> (ArrangementMarkers::loadFromEdit (*fEdit).size());
+                                            const bool delOk = ProsodyArrangementOps::deleteSectionAndRipple (*fEdit, 1);
+                                            const int mkAfterDel = static_cast<int> (ArrangementMarkers::loadFromEdit (*fEdit).size());
+                                            const bool f2Ok = (dupOk && delOk && mkAfterDup == mkBefore + 1 && mkAfterDel == mkBefore);
+
+                                            // F3a: Standard MIDI File (.mid) Export + Readback
+                                            const auto midOut = tmpDir.getChildFile ("wave_f_export.mid");
+                                            const int midNotes = ProsodyMidiExporter::exportEditToMidiFile (*fEdit, midOut);
+                                            juce::MidiFile readBack;
+                                            juce::FileInputStream mis (midOut);
+                                            const bool f3MidOk = (midNotes > 0 && mis.openedOk() && readBack.readFrom (mis) && readBack.getNumTracks() >= 2);
+
+                                            // F3b: Equal-Power Crossfade on 2 adjacent audio clips
+                                            bool f3XfadeOk = false;
+                                            if (bipTrack != nullptr && ! bipTrack->getClips().isEmpty())
+                                            {
+                                                if (auto* wc1 = dynamic_cast<te::WaveAudioClip*> (bipTrack->getClips()[0]))
+                                                {
+                                                    const double e1 = wc1->getPosition().getEnd().inSeconds();
+                                                    te::ClipPosition cp2;
+                                                    cp2.time = { te::TimePosition::fromSeconds (e1 - 0.05), te::TimePosition::fromSeconds (e1 + 1.0) };
+                                                    if (auto wc2 = te::insertWaveClip (*bipTrack, "AdjClip", wc1->getCurrentSourceFile(), cp2, te::DeleteExistingClips::no))
+                                                    {
+                                                        const int xfCnt = ProsodyCrossfadeOps::applyEqualPowerCrossfadesOnTrack (*bipTrack, 0.035);
+                                                        f3XfadeOk = (xfCnt >= 1
+                                                                     && wc1->getFadeOutType() == te::AudioFadeCurve::convex
+                                                                     && wc2->getFadeInType()  == te::AudioFadeCurve::convex
+                                                                     && wc2->getFadeIn().inSeconds() >= 0.03);
+                                                    }
+                                                }
+                                            }
+
+                                            // F4/F5/F6: Stage LiveKeysLayerFilterPlugin Sustain Polarity Invert, Expr Curve Remap & Remote Cues JSON
+                                            fEng.getPluginManager().createBuiltInType<LiveKeysLayerFilterPlugin>();
+                                            bool f5Ok = false;
+                                            if (auto p = fEdit->getPluginCache().createNewPlugin (LiveKeysLayerFilterPlugin::xmlTypeName, {}))
+                                            {
+                                                if (auto* z = dynamic_cast<LiveKeysLayerFilterPlugin*> (p.get()))
+                                                {
+                                                    z->exprMinCc = 64; z->exprMaxCc = 127; z->exprCurveMode = 1; // Smooth Swell x^2
+                                                    const int mappedMid = z->remapExprValue (64); // t~0.5 -> t^2~0.25 -> ~80
+                                                    const int mappedMax = z->remapExprValue (127);
+                                                    z->sustainInverted = true;
+                                                    te::MidiMessageArray mArr;
+                                                    mArr.addMidiMessage (juce::MidiMessage::controllerEvent (1, 64, 0), 0.0, {});
+                                                    te::PluginRenderContext rc (nullptr, {}, 0, 0, &mArr, 0.0, {}, false, false, false, false);
+                                                    z->applyToBuffer (rc);
+                                                    const bool invWorked = (mArr.size() == 1 && mArr[0].isControllerOfType (64) && mArr[0].getControllerValue() == 127);
+                                                    f5Ok = (mappedMid >= 76 && mappedMid <= 84 && mappedMax == 127 && invWorked);
+                                                }
+                                            }
+
+                                            LiveTabletRemoteServer::StateSnapshot cueSnap;
+                                            cueSnap.transposeSt = -2;
+                                            cueSnap.mdNotes = "Intro: Piano + Warm Pad | Bridge: Drone F";
+                                            const auto cueJson = LiveTabletRemoteServer::toCompactJson (cueSnap);
+                                            const bool f6JsonOk = (cueJson.contains ("\"transpose\": -2") || cueJson.contains ("\"transpose\":-2"))
+                                                                  && cueJson.contains ("Intro: Piano + Warm Pad");
+
+                                            r.check (f1Ok && f2Ok && f3MidOk && f3XfadeOk && f5Ok && f6JsonOk,
+                                                     "Wave F Upgrades: Bounce-in-Place, Section Dup/Ripple, .mid Export, Crossfade, Pedal Calib & Remote Cues",
+                                                     "f1Bip=" + juce::String (f1Ok ? 1 : 0)
+                                                     + ", f2Sec=" + juce::String (f2Ok ? 1 : 0)
+                                                     + ", f3Mid=" + juce::String (midNotes)
+                                                     + ", f3Xf=" + juce::String (f3XfadeOk ? 1 : 0)
+                                                     + ", f5Pedal=" + juce::String (f5Ok ? 1 : 0)
+                                                     + ", f6Json=" + juce::String (f6JsonOk ? 1 : 0));
+                                        }
                                     }
                                 }
                             }

@@ -173,6 +173,8 @@ public:
         std::array<int, 8> macros { 55, 85, 45, 25, 40, 24, 30, 65 };
         int masterVol = 91; // 0..100 (-60..+6 dB, 91 = 0.0 dB)
         bool masterMute = false;
+        int transposeSt = 0; // Global song transpose (-6..+6 semitones)
+        juce::String mdNotes; // Per-song MD cues / chord reminders for Prosody Remote
     };
 
     static juce::String toCompactJson (const StateSnapshot& s)
@@ -221,6 +223,8 @@ public:
         o->setProperty ("macros", macs);
         o->setProperty ("masterVol", s.masterVol);
         o->setProperty ("masterMute", s.masterMute);
+        o->setProperty ("transpose", s.transposeSt);
+        o->setProperty ("mdNotes", s.mdNotes);
         return juce::JSON::toString (juce::var (o), true);
     }
 

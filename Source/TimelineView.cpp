@@ -1004,7 +1004,10 @@ void TimelineView::showMarkerContextMenu (int markerIdx, int clickedBar)
         m.addItem (2, "Loop This Section (Set Cycle)   Opt+Click");
         m.addItem (3, "Add Marker After Section (Bar " + juce::String (ArrangementMarkers::getSectionEndBar (markers, markerIdx, 4)) + ")");
         m.addSeparator();
-        m.addItem (4, "Delete Marker   Backspace");
+        m.addItem (5, "Duplicate Section (All Tracks & Push Later)");
+        m.addItem (6, "Delete Section & Ripple-Close Gap (All Tracks)");
+        m.addSeparator();
+        m.addItem (4, "Delete Marker Only   Backspace");
     }
     else
     {
@@ -1048,6 +1051,27 @@ void TimelineView::showMarkerContextMenu (int markerIdx, int clickedBar)
             ArrangementMarkers::deleteMarker (safeThis->edit, markerIdx);
             safeThis->selectedMarkerIdx = -1;
             safeThis->repaint();
+        }
+        else if (id == 5)
+        {
+            juce::String msg;
+            if (ProsodyArrangementOps::duplicateSection (safeThis->edit, markerIdx, &msg))
+            {
+                if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                safeThis->repaint();
+            }
+        }
+        else if (id == 6)
+        {
+            juce::String msg;
+            if (ProsodyArrangementOps::deleteSectionAndRipple (safeThis->edit, markerIdx, &msg))
+            {
+                safeThis->selectedMarkerIdx = -1;
+                if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                safeThis->repaint();
+            }
         }
         else if (id == 10)
         {
@@ -2369,6 +2393,7 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
     m.addItem (3, "Duplicate Region   Opt+Drag");
     m.addItem (4, "Split at Playhead   Cmd+T");
     m.addItem (95, isWave ? "Reverse Audio Region" : "Reverse MIDI Region");
+    m.addItem (96, "Bounce Region in Place (With FX)   Ctrl+B");
 
     if (isWave)
     {
@@ -2399,6 +2424,7 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
         fm.addItem (36, "Tape Start (Speed-Up Fade In)",  true, wcCur->getFadeInBehaviour()  == te::AudioClipBase::speedRamp);
         fm.addItem (37, "Tape Stop (Slow-Down Fade Out)", true, wcCur->getFadeOutBehaviour() == te::AudioClipBase::speedRamp);
         fm.addItem (38, "Auto-Crossfade Overlaps",        true, wcCur->getAutoCrossfade());
+        fm.addItem (39, "Apply Equal-Power Crossfade on Track");
         fm.addSeparator();
         fm.addItem (6,  "Clear Fades");
         m.addSubMenu ("Audio Fades", fm);
@@ -2563,6 +2589,10 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
             case 95:
                 safeThis->reverseClip (*safeThis->selectedClip);
                 break;
+            case 96:
+                if (safeThis->onBounceClipInPlace)
+                    safeThis->onBounceClipInPlace (safeThis->selectedClip);
+                break;
             case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27:
                 if (wc != nullptr)
                 {
@@ -2601,6 +2631,18 @@ void TimelineView::showClipContextMenu (te::Clip& clip, int trackIdx)
                 break;
             case 38:
                 if (wc != nullptr) { wc->setAutoCrossfade (! wc->getAutoCrossfade()); safeThis->repaint(); }
+                break;
+            case 39:
+                if (wc != nullptr)
+                {
+                    if (auto* tr = dynamic_cast<te::AudioTrack*> (wc->getTrack()))
+                    {
+                        juce::String msg;
+                        ProsodyCrossfadeOps::applyEqualPowerCrossfadesOnTrack (*tr, 0.035, &msg);
+                        if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                        safeThis->repaint();
+                    }
+                }
                 break;
             case 40:
                 if (wc != nullptr)
@@ -4921,6 +4963,8 @@ void TimelineView::showFunctionsLocalMenu()
     m.addSeparator();
     m.addItem (4, "Reverse Selected Region", selectedClip != nullptr);
     m.addItem (5, "Apply Auto-Crossfade Micro-Fades on Track");
+    m.addItem (9, "Apply Equal-Power Crossfades on Track");
+    m.addItem (8, "Bounce Selected Track in Place (With FX)   Ctrl+B");
     m.addItem (6, "Freeze / Unfreeze Selected Track (Save CPU)");
     m.addItem (7, "Create Track Stack (Group Bus) from Selected");
 
@@ -4959,6 +5003,18 @@ void TimelineView::showFunctionsLocalMenu()
                 if (safeThis->onMixChanged) safeThis->onMixChanged();
                 safeThis->repaint();
             }
+        }
+        else if (id == 8)
+        {
+            if (safeThis->onBounceClipInPlace)
+                safeThis->onBounceClipInPlace (nullptr);
+        }
+        else if (id == 9 && tr != nullptr)
+        {
+            juce::String msg;
+            ProsodyCrossfadeOps::applyEqualPowerCrossfadesOnTrack (*tr, 0.035, &msg);
+            if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+            safeThis->repaint();
         }
     });
 }

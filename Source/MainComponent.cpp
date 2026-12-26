@@ -35,6 +35,8 @@ namespace
         kFileBounceWav,
         kFileExportStemsWet,
         kFileExportStemsDry,
+        kFileExportMidiAll,
+        kFileExportMidiTrack,
         kFileSendToLive,
         kFileRevealSync,
         kFileAudioSettings,
@@ -74,6 +76,8 @@ namespace
         kTrackDeleteClip,
         kTrackPackTakes,
         kTrackFreezeToggle,
+        kTrackBounceInPlace,
+        kTrackCrossfadeAudio,
         kTrackCreateStack,
         kTrackVersionNewEmpty,
         kTrackVersionDuplicate,
@@ -576,6 +580,7 @@ void MainComponent::buildWorkspaceViews()
             });
     };
     timelineView->onMixChanged         = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); syncMusicalTypingWindow(); };
+    timelineView->onBounceClipInPlace  = [this] (te::Clip* clip) { onBounceTrackInPlace (clip); };
     timelineView->onStatusMessage      = [this] (const juce::String& msg) { syncStatusLabel.setText (msg, juce::dontSendNotification); };
 
     smartControlsView->onMixChanged    = [this] { inspectorView->refreshFromEdit(); if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips(); timelineView->repaint(); };
@@ -1150,6 +1155,9 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         bounceMenu.addItem (kFileExportStemsWet, "Export All Tracks as Audio Files (24-bit WAV, With FX)...");
         bounceMenu.addItem (kFileExportStemsDry, "Export All Tracks as Audio Files (24-bit WAV, Dry / No FX)...");
         bounceMenu.addSeparator();
+        bounceMenu.addItem (kFileExportMidiAll,   "Export Full Arrangement as Standard MIDI (.mid)...");
+        bounceMenu.addItem (kFileExportMidiTrack, "Export Selected Track as MIDI (.mid)...");
+        bounceMenu.addSeparator();
         bounceMenu.addItem (kFileSaveSync,       "Export Package for Prosody Touch (.lukedaw)");
         m.addSubMenu ("Bounce", bounceMenu);
 
@@ -1205,6 +1213,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackToggleMute,    "Toggle Mute");
         m.addItem (kTrackToggleSolo,    "Toggle Solo");
         m.addItem (kTrackFreezeToggle,  "Freeze / Unfreeze Track (Save CPU)");
+        m.addItem (kTrackBounceInPlace, "Bounce Track in Place (With FX)   Ctrl+B");
+        m.addItem (kTrackCrossfadeAudio,"Apply Equal-Power Crossfades on Track");
         m.addItem (kTrackCreateStack,   "Create Track Stack (Route to Group Bus)");
 
         juce::PopupMenu verSub;
@@ -1438,9 +1448,11 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileRevertSaved:    onRevertToSaved(); break;
         case kFileImportMedia:    onImportMediaFile(); break;
         case kFileImportLogic:    onImportLogicProject(); break;
-        case kFileBounceWav:      onBounceMixToWav(); break;
-        case kFileExportStemsWet: onExportAllStems (true); break;
-        case kFileExportStemsDry: onExportAllStems (false); break;
+        case kFileBounceWav:       onBounceMixToWav(); break;
+        case kFileExportStemsWet:  onExportAllStems (true); break;
+        case kFileExportStemsDry:  onExportAllStems (false); break;
+        case kFileExportMidiAll:   onExportMidiFile (false); break;
+        case kFileExportMidiTrack: onExportMidiFile (true); break;
         case kFileSendToLive:
         {
             onSaveAndSync();
@@ -1586,6 +1598,18 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
                 inspectorView->refreshFromEdit();
                 timelineView->repaint();
                 if (fmsg.isNotEmpty()) syncStatusLabel.setText (fmsg, juce::dontSendNotification);
+            }
+            break;
+        case kTrackBounceInPlace:
+            onBounceTrackInPlace (nullptr);
+            break;
+        case kTrackCrossfadeAudio:
+            if (curTrack != nullptr)
+            {
+                juce::String msg;
+                ProsodyCrossfadeOps::applyEqualPowerCrossfadesOnTrack (*curTrack, 0.035, &msg);
+                timelineView->repaint();
+                if (msg.isNotEmpty()) syncStatusLabel.setText (msg, juce::dontSendNotification);
             }
             break;
         case kTrackVersionNewEmpty:
@@ -2212,6 +2236,9 @@ void MainComponent::openCommandPalette()
         { "Toggle Auto-Punch Recording (In/Out)",   "Transport", [this] { if (edit) { edit->recordingPunchInOut = ! edit->recordingPunchInOut.get(); if (timelineView) timelineView->repaint(); } } },
         { "Toggle Low-Latency Tracking Mode (LL)",  "Transport", [this] { toggleLowLatencyMode(); } },
         { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
+        { "Bounce Track in Place (With FX) [Ctrl+B]","Track",    [this] { onBounceTrackInPlace (nullptr); } },
+        { "Export Arrangement as MIDI (.mid)...",   "File",      [this] { onExportMidiFile (false); } },
+        { "Apply Equal-Power Crossfades on Track",  "Audio",     [this] { menuItemSelected (kTrackCrossfadeAudio, 2); } },
         { "Export All Tracks as Stems (Wet w/ FX)...","File",    [this] { onExportAllStems (true); } },
         { "Export All Tracks as Stems (Dry)... ",   "File",      [this] { onExportAllStems (false); } },
         { "Undo History...",                        "Edit",      [this] { menuItemSelected (kEditUndoHistory, 1); } },
@@ -3217,6 +3244,61 @@ void MainComponent::onExportAllStems (bool includeTrackFx)
         });
 }
 
+void MainComponent::onBounceTrackInPlace (te::Clip* singleClip)
+{
+    if (edit == nullptr) return;
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    te::AudioTrack* srcTrack = nullptr;
+    if (singleClip != nullptr)
+        srcTrack = dynamic_cast<te::AudioTrack*> (singleClip->getTrack());
+    if (srcTrack == nullptr && selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size())
+        srcTrack = tracks[selectedTrackIdx];
+    if (srcTrack == nullptr) return;
+
+    juce::String msg;
+    if (auto* bounced = ProsodyBounceInPlace::bounceTrackOrClipInPlace (*edit, engine, *srcTrack, singleClip, true, 1.5, true, &msg))
+    {
+        auto updated = TrackSendsState::getMusicalTracks (*edit);
+        const int newIdx = updated.indexOf (bounced);
+        if (newIdx >= 0) selectTrack (newIdx);
+        inspectorView->refreshFromEdit();
+        if (mixerView != nullptr) mixerView->rebuildStrips();
+        timelineView->repaint();
+    }
+    if (msg.isNotEmpty())
+        syncStatusLabel.setText (msg, juce::dontSendNotification);
+}
+
+void MainComponent::onExportMidiFile (bool onlySelectedTrack)
+{
+    if (edit == nullptr) return;
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    te::AudioTrack* onlyTr = (onlySelectedTrack && selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size())
+                                 ? tracks[selectedTrackIdx] : nullptr;
+    const juce::String baseName = SessionSync::sanitiseFileName (
+        onlyTr != nullptr ? (currentSongName + "_" + onlyTr->getName()) : currentSongName);
+    auto defaultOut = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                          .getChildFile (baseName + ".mid");
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        onlyTr != nullptr ? ("Export MIDI Track: " + onlyTr->getName()) : "Export Full Arrangement as Standard MIDI (.mid)",
+        defaultOut, "*.mid");
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis, onlyTr] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr || safeThis->edit == nullptr) return;
+            auto dest = fc.getResult();
+            if (dest == juce::File()) return;
+            if (! dest.hasFileExtension (".mid"))
+                dest = dest.withFileExtension (".mid");
+            juce::String msg;
+            const int notes = ProsodyMidiExporter::exportEditToMidiFile (*safeThis->edit, dest, onlyTr, &msg);
+            safeThis->syncStatusLabel.setText (msg, juce::dontSendNotification);
+            if (notes > 0) dest.revealToUser();
+        });
+}
+
 void MainComponent::onCollectAllAndSave()
 {
     if (edit == nullptr) return;
@@ -3481,6 +3563,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
 
+    if (key.getModifiers().isCtrlDown() && ! key.getModifiers().isCommandDown())
+    {
+        if (c == 'b')
+        {
+            onBounceTrackInPlace (nullptr);
+            return true;
+        }
+    }
+
     if (key.getModifiers().isCommandDown())
     {
         if (c == 'z')
@@ -3524,7 +3615,12 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             else                                  onSaveAndSync();
             return true;
         }
-        if (c == 'b') { onBounceMixToWav(); return true; }
+        if (c == 'b')
+        {
+            if (key.getModifiers().isShiftDown()) onBounceTrackInPlace (nullptr);
+            else                                  onBounceMixToWav();
+            return true;
+        }
         if (c == 'n')
         {
             if (key.getModifiers().isShiftDown()) newProject();

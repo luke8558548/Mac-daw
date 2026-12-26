@@ -32,7 +32,9 @@ data class StageState(
     val fxVals: List<Int> = listOf(35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32, 65, 65),
     val macros: List<Int> = listOf(55, 85, 45, 25, 40, 24, 30, 65),
     val masterVol: Int = 91,
-    val masterMute: Boolean = false
+    val masterMute: Boolean = false,
+    val transposeSt: Int = 0,
+    val mdNotes: String = ""
 ) {
     companion object {
         fun fromJson(raw: String, fallback: StageState): StageState {
@@ -82,7 +84,9 @@ data class StageState(
                     fxVals = intArr("fxVals", 14, fallback.fxVals),
                     macros = intArr("macros", 8, fallback.macros),
                     masterVol = o.optInt("masterVol", fallback.masterVol),
-                    masterMute = o.optBoolean("masterMute", fallback.masterMute)
+                    masterMute = o.optBoolean("masterMute", fallback.masterMute),
+                    transposeSt = o.optInt("transpose", fallback.transposeSt),
+                    mdNotes = o.optString("mdNotes", fallback.mdNotes)
                 )
             } catch (_: Exception) {
                 fallback

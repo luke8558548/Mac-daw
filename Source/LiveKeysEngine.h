@@ -840,6 +840,22 @@ public:
         expressionMode.referTo (state, "expressionMode", nullptr, 0); // 0=Off, 1=Vol(CC11), 2=Filter(CC74), 3=Layer+Drone
         layerMuted.referTo (state, "layerMuted", nullptr, false);
         macroSwellCc.referTo (state, "macroSwellCc", nullptr, 127);
+        sustainInverted.referTo (state, "sustainInverted", nullptr, false);
+        exprMinCc.referTo (state, "exprMinCc", nullptr, 0);
+        exprMaxCc.referTo (state, "exprMaxCc", nullptr, 127);
+        exprCurveMode.referTo (state, "exprCurveMode", nullptr, 0); // 0=Linear, 1=Smooth Swell (x^2), 2=Fast Punch (sqrt)
+    }
+
+    int remapExprValue (int rawCc) const noexcept
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, static_cast<float> (rawCc) / 127.0f);
+        const int mode = exprCurveMode.get();
+        const float curved = (mode == 1) ? (t * t)
+                           : (mode == 2) ? std::sqrt (t)
+                                         : t;
+        const int lo = juce::jlimit (0, 127, exprMinCc.get());
+        const int hi = juce::jlimit (lo, 127, exprMaxCc.get());
+        return juce::jlimit (0, 127, juce::roundToInt (static_cast<float> (lo) + curved * static_cast<float> (hi - lo)));
     }
 
     static const char* getPluginName()                { return "Live Keys Stack Zone"; }
@@ -875,7 +891,7 @@ public:
         te::MidiMessageArray out;
 
         // Inject smooth Macro Pad Swell CC11 (or CC74 for Filter rule) when changed on expression-enabled layers
-        const int swellVal = juce::jlimit (0, 127, macroSwellCc.get());
+        const int swellVal = remapExprValue (juce::jlimit (0, 127, macroSwellCc.get()));
         if (exprOn && swellVal != lastSentSwellCc)
         {
             lastSentSwellCc = swellVal;
@@ -933,15 +949,21 @@ public:
 
                 if (ccNum == 64)
                 {
-                    // Seamless Sustain Pedal Patch Hold (Sunday Keys / Nord Stage 4):
-                    // When muted, block NEW sustain-down presses, but ALWAYS pass sustain-up (CC64 < 64)
+                    // Seamless Sustain Pedal Patch Hold + Polarity Invert (Roland vs Yamaha pedals!):
+                    // When muted, block NEW sustain-down presses, but ALWAYS pass sustain-up (effVal < 64)
                     // so sustained notes from the previous patch decay naturally with zero stuck notes!
-                    if (ccVal >= 64)
+                    const bool inv = sustainInverted.get();
+                    const int effVal = inv ? (127 - ccVal) : ccVal;
+                    juce::MidiMessage sustMsg = inv ? juce::MidiMessage::controllerEvent (m.getChannel(), 64, effVal)
+                                                    : static_cast<const juce::MidiMessage&> (m);
+                    sustMsg.setTimeStamp (m.getTimeStamp());
+
+                    if (effVal >= 64)
                     {
                         if (! muted)
                         {
                             sustainDown = true;
-                            out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                            out.addMidiMessage (sustMsg, m.getTimeStamp(), m.mpeSourceID);
                         }
                     }
                     else
@@ -949,24 +971,27 @@ public:
                         if (sustainDown || ! muted)
                         {
                             sustainDown = false;
-                            out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                            out.addMidiMessage (sustMsg, m.getTimeStamp(), m.mpeSourceID);
                         }
                     }
                 }
                 else if (ccNum == 11 || ccNum == 7)
                 {
+                    const int mappedVal = remapExprValue (ccVal);
                     if (ccNum == 11)
                         LiveMidiActivityTracker::instance().pushExpressionCc (ccVal);
                     if (eMode == 2)
                     {
                         // Filter Cutoff expression rule -> remap pedal to CC74 (Brightness/Filter Cutoff)!
-                        auto fm = juce::MidiMessage::controllerEvent (m.getChannel(), 74, ccVal);
+                        auto fm = juce::MidiMessage::controllerEvent (m.getChannel(), 74, mappedVal);
                         fm.setTimeStamp (m.getTimeStamp());
                         out.addMidiMessage (fm, m.getTimeStamp(), m.mpeSourceID);
                     }
                     else if (exprOn)
                     {
-                        out.addMidiMessage (m, m.getTimeStamp(), m.mpeSourceID);
+                        auto em = juce::MidiMessage::controllerEvent (m.getChannel(), ccNum, mappedVal);
+                        em.setTimeStamp (m.getTimeStamp());
+                        out.addMidiMessage (em, m.getTimeStamp(), m.mpeSourceID);
                     }
                 }
                 else
@@ -984,7 +1009,8 @@ public:
 
     juce::CachedValue<int>  lowNote, highNote, fadeLowNotes, fadeHighNotes;
     juce::CachedValue<int>  minVel, maxVel, octaveShift, transposeSt, macroSwellCc, expressionMode;
-    juce::CachedValue<bool> respondToExpression, layerMuted;
+    juce::CachedValue<int>  exprMinCc, exprMaxCc, exprCurveMode;
+    juce::CachedValue<bool> respondToExpression, layerMuted, sustainInverted;
 
 private:
     std::array<int, 128> activeNoteShifts = [] { std::array<int, 128> a; a.fill (-1); return a; }();

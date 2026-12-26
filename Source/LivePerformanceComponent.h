@@ -647,6 +647,7 @@ public:
         int activePatchIdx = 0;
         bool patchesExpanded = false;
         juce::String mdNotes; // Per-song MD cues / chord reminders
+        int transposeSt = 0;  // Per-song global transpose (-6..+6 semitones, auto-shifts keys + drone!)
     };
 
     LivePerformanceComponent()
@@ -1504,17 +1505,17 @@ public:
             performAreaBounds = ws;
             auto pa = performAreaBounds.reduced (16, 14);
             pa.removeFromTop (108); // Giant OLED banner painted in paintPerformStageView
-            pa.removeFromTop (12);
+            pa.removeFromTop (8 + 34 + 10); // Always-visible MD Cues / Chord Reminders strip!
 
-            auto scRow = pa.removeFromTop (64);
+            auto scRow = pa.removeFromTop (56);
             const int scW = (scRow.getWidth() - 16) / 3;
             sceneABtn.setVisible (true); sceneBothBtn.setVisible (true); sceneBBtn.setVisible (true);
             sceneABtn.setBounds    (scRow.removeFromLeft (scW)); scRow.removeFromLeft (8);
             sceneBothBtn.setBounds (scRow.removeFromLeft (scW)); scRow.removeFromLeft (8);
             sceneBBtn.setBounds    (scRow);
 
-            pa.removeFromTop (14);
-            auto macRow = pa.removeFromTop (72);
+            pa.removeFromTop (10);
+            auto macRow = pa.removeFromTop (68);
             macroRowBounds = macRow;
             const int mw = macRow.getWidth() / 8;
             for (int i = 0; i < 8; ++i)
@@ -1523,7 +1524,7 @@ public:
                 macroKnobs[static_cast<size_t> (i)]->setBounds (macRow.removeFromLeft (mw).reduced (3, 2));
             }
 
-            pa.removeFromTop (14);
+            pa.removeFromTop (10);
             const int lGap = 10;
             const int lw = (pa.getWidth() - 3 * lGap) / 4;
             for (int i = 0; i < 4; ++i)
@@ -2259,6 +2260,7 @@ private:
         int minVel = 1, maxVel = 127, octaveShift = 0;
         bool exprSwell = false;
         int exprMode = 0; // 0=Off, 1=Vol(CC11), 2=Filter(CC74), 3=Layer+Drone
+        int exprMinCc = 0, exprMaxCc = 127, exprCurveMode = 0; // 0=Linear, 1=Smooth Swell, 2=Fast Punch
         double lastModMs = 0.0;
         juce::TextButton enableBtn, soloBtn, pluginBtn, octBtn, exprBtn;
         ProsodyVolumeSlider volSlider;
@@ -2836,6 +2838,16 @@ private:
         root->setAttribute ("droneFilter", static_cast<double> (droneEngine.getWarmth()));
         root->setAttribute ("droneVol", static_cast<double> (droneEngine.getLevel()));
         root->setAttribute ("droneAutoKey", droneAutoFollowKey);
+        root->setAttribute ("sustainInverted", sustainPedalInverted);
+        root->setAttribute ("footswitchNextCc", footswitchNextCc);
+        root->setAttribute ("footswitchPrevCc", footswitchPrevCc);
+        for (int li = 0; li < 4; ++li)
+        {
+            const auto& L = keysLayers[static_cast<size_t> (li)];
+            root->setAttribute ("exprMin" + juce::String (li), L.exprMinCc);
+            root->setAttribute ("exprMax" + juce::String (li), L.exprMaxCc);
+            root->setAttribute ("exprCrv" + juce::String (li), L.exprCurveMode);
+        }
 
         auto writeSceneXml = [] (juce::XmlElement* parent, const char* tag, const LiveSceneSnapshot& sc)
         {
@@ -2863,6 +2875,7 @@ private:
             sg->setAttribute ("bpm", song.bpm);
             sg->setAttribute ("key", song.key);
             sg->setAttribute ("mdNotes", song.mdNotes);
+            sg->setAttribute ("transposeSt", song.transposeSt);
             sg->setAttribute ("dir", song.packageDir.getFullPathName());
             sg->setAttribute ("demo", song.isBuiltInDemo);
             sg->setAttribute ("activePatch", song.activePatchIdx);
@@ -2915,6 +2928,16 @@ private:
             if (droneFilterKnob != nullptr) droneFilterKnob->setValue (df, false);
             if (droneVolKnob    != nullptr) droneVolKnob->setValue (dv, false);
             droneAutoFollowKey = xml->getBoolAttribute ("droneAutoKey", true);
+            sustainPedalInverted = xml->getBoolAttribute ("sustainInverted", false);
+            footswitchNextCc = juce::jlimit (-1, 127, xml->getIntAttribute ("footswitchNextCc", 67));
+            footswitchPrevCc = juce::jlimit (-1, 127, xml->getIntAttribute ("footswitchPrevCc", 66));
+            for (int li = 0; li < 4; ++li)
+            {
+                auto& L = keysLayers[static_cast<size_t> (li)];
+                L.exprMinCc     = juce::jlimit (0, 127, xml->getIntAttribute ("exprMin" + juce::String (li), 0));
+                L.exprMaxCc     = juce::jlimit (L.exprMinCc, 127, xml->getIntAttribute ("exprMax" + juce::String (li), 127));
+                L.exprCurveMode = juce::jlimit (0, 2, xml->getIntAttribute ("exprCrv" + juce::String (li), 0));
+            }
         }
 
         auto readSceneXml = [this] (juce::XmlElement* sEl, LiveSceneSnapshot& sc)
@@ -2948,6 +2971,7 @@ private:
             s.bpm   = sg->getDoubleAttribute ("bpm", 120.0);
             s.key   = sg->getStringAttribute ("key", "G major");
             s.mdNotes = sg->getStringAttribute ("mdNotes", "");
+            s.transposeSt = juce::jlimit (-6, 6, sg->getIntAttribute ("transposeSt", 0));
             const auto dp = sg->getStringAttribute ("dir");
             if (dp.isNotEmpty()) s.packageDir = juce::File (dp);
             s.isBuiltInDemo = sg->getBoolAttribute ("demo", ! s.packageDir.isDirectory());
@@ -3045,18 +3069,21 @@ private:
                     right.toNearestInt(), juce::Justification::centredRight, true);
 
         // Per-Song MD Notes / Chord Cue Strip in Perform Mode!
-        if (curMdNotes.isNotEmpty())
+        pa.removeFromTop (8);
         {
-            pa.removeFromTop (8);
             auto noteBar = pa.removeFromTop (34).toFloat();
             g.setColour (juce::Colour (0xff17201c));
             g.fillRoundedRectangle (noteBar, 6.0f);
-            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.75f));
+            g.setColour (curMdNotes.isNotEmpty() ? TabLogicTheme::kAmberTape.withAlpha (0.80f)
+                                                 : TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
             g.fillRoundedRectangle (noteBar.withWidth (4.0f), 2.0f);
             g.drawRoundedRectangle (noteBar, 6.0f, 0.9f);
-            g.setColour (TabLogicTheme::kCreamText);
-            g.setFont (TabLogicTheme::uiFont (13.0f, false));
-            g.drawText ("MD CUES:  " + curMdNotes, noteBar.reduced (14.0f, 4.0f).toNearestInt(),
+            g.setColour (curMdNotes.isNotEmpty() ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.62f));
+            g.setFont (TabLogicTheme::uiFont (curMdNotes.isNotEmpty() ? 13.0f : 11.5f, curMdNotes.isNotEmpty()));
+            const juce::String cueLine = curMdNotes.isNotEmpty()
+                ? ("MD CUES:  " + curMdNotes)
+                : ("MD CUES:  Add live chord / patch reminders via Menu -> Edit Song MD Notes  (synced to Prosody Remote)");
+            g.drawText (cueLine, noteBar.reduced (14.0f, 4.0f).toNearestInt(),
                         juce::Justification::centredLeft, true);
         }
 
@@ -3138,7 +3165,7 @@ private:
             const int ccVal = msg.getControllerValue();
             StageMidiMapper::instance().pushHardwareCc (msg.getChannel(), ccNum, ccVal);
 
-            // Hands-Free Footswitch / Button Patch Advance (learnable CC or default CC 67 Soft Pedal / CC 80!)
+            // Hands-Free Footswitch Next / Prev Patch (default CC 67 Soft Pedal = Next, CC 66 Sostenuto = Prev!)
             if (learningFootswitchNext && ccVal >= 64)
             {
                 learningFootswitchNext = false;
@@ -3146,8 +3173,28 @@ private:
                 juce::Component::SafePointer<LivePerformanceComponent> safe (this);
                 juce::MessageManager::callAsync ([safe, ccNum]
                 {
-                    if (safe && safe->stageAiPanel)
-                        safe->stageAiPanel->setReplyText ("Learned Hands-Free Next Patch Footswitch -> CC " + juce::String (ccNum) + "!");
+                    if (safe)
+                    {
+                        safe->showLiveStatus ("Footswitch NEXT Patch learned -> CC " + juce::String (ccNum));
+                        if (safe->stageAiPanel)
+                            safe->stageAiPanel->setReplyText ("Learned Hands-Free Next Patch Footswitch -> CC " + juce::String (ccNum) + "!");
+                    }
+                });
+                return;
+            }
+            if (learningFootswitchPrev && ccVal >= 64)
+            {
+                learningFootswitchPrev = false;
+                footswitchPrevCc = ccNum;
+                juce::Component::SafePointer<LivePerformanceComponent> safe (this);
+                juce::MessageManager::callAsync ([safe, ccNum]
+                {
+                    if (safe)
+                    {
+                        safe->showLiveStatus ("Footswitch PREV Patch learned -> CC " + juce::String (ccNum));
+                        if (safe->stageAiPanel)
+                            safe->stageAiPanel->setReplyText ("Learned Hands-Free Prev Patch Footswitch -> CC " + juce::String (ccNum) + "!");
+                    }
                 });
                 return;
             }
@@ -3159,6 +3206,16 @@ private:
                     lastFootswitchMs = nowMs;
                     juce::Component::SafePointer<LivePerformanceComponent> safe (this);
                     juce::MessageManager::callAsync ([safe] { if (safe) safe->stepSetlistUpDown (+1); });
+                }
+            }
+            else if (footswitchPrevCc >= 0 && ccNum == footswitchPrevCc && ccVal >= 64)
+            {
+                const double nowMs = juce::Time::getMillisecondCounterHiRes();
+                if (nowMs - lastFootswitchMs > 280.0)
+                {
+                    lastFootswitchMs = nowMs;
+                    juce::Component::SafePointer<LivePerformanceComponent> safe (this);
+                    juce::MessageManager::callAsync ([safe] { if (safe) safe->stepSetlistUpDown (-1); });
                 }
             }
         }
@@ -3723,6 +3780,14 @@ private:
                 setlist[static_cast<size_t> (currentSongIdx)].bpm = newBpm;
             repaint (stageLcdBounds);
         }
+        else if (cmd == "transpose")
+        {
+            if (a1 == "reset" || a1 == "0") setGlobalTranspose (0);
+            else if (a1 == "+1" || a1 == "up")   setGlobalTranspose (globalTransposeSt + 1);
+            else if (a1 == "-1" || a1 == "down") setGlobalTranspose (globalTransposeSt - 1);
+            else setGlobalTranspose (a1.getIntValue());
+            updateStageMoreButtonState();
+        }
 
         // Push immediate confirmation snapshot back over Bluetooth!
         pushRemoteStateSnapshot (cmd == "sync");
@@ -3793,6 +3858,9 @@ private:
                 mDb = juce::jlimit (-60.0f, 6.0f, mv->getVolumeDb());
         snap.masterVol  = juce::jlimit (0, 100, juce::roundToInt (((mDb + 60.0f) / 66.0f) * 100.0f));
         snap.masterMute = remoteMasterMuted;
+        snap.transposeSt = globalTransposeSt;
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+            snap.mdNotes = setlist[static_cast<size_t> (currentSongIdx)].mdNotes;
 
         if (needHttp)
             tabletRemote.updateSnapshot (snap);
@@ -4450,16 +4518,20 @@ private:
         }
 
         currentSongKey = song.key.isNotEmpty() ? song.key : "G major";
+        globalTransposeSt = juce::jlimit (-6, 6, song.transposeSt);
         if (song.bpm >= 40.0 && song.bpm <= 240.0 && edit->tempoSequence.getNumTempos() > 0)
             edit->tempoSequence.getTempo (0)->setBpm (song.bpm);
 
         if (droneAutoFollowKey)
         {
             static const char* kKeys[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+            int baseKeyIdx = 7;
             for (int k = 0; k < 12; ++k)
-                if (currentSongKey.startsWithIgnoreCase (kKeys[k])) droneEngine.setKeyIndex (k);
+                if (currentSongKey.startsWithIgnoreCase (kKeys[k])) { baseKeyIdx = k; break; }
+            droneEngine.setKeyIndex (((baseKeyIdx + globalTransposeSt) % 12 + 12) % 12);
         }
         updateDroneKeyStyles();
+        updateStageMoreButtonState();
 
         markers = ArrangementMarkers::loadFromEdit (*edit);
         if (markers.empty())
@@ -4567,8 +4639,12 @@ private:
         const bool hwOpen = (hwControllerWindow != nullptr && hwControllerWindow->isVisible());
         m.addItem (201, "Hardware Rig View (Visual Replica)", true, hwOpen);
         m.addItem (202, "Ableton MIDI Map Mode   (Cmd+M)", true, StageMidiMapper::instance().isMidiMapMode());
-        m.addItem (203, learningFootswitchNext ? "Listening for Footswitch Press... (Cancel)"
+        m.addItem (204, "Pedals & Footswitch Calibration (Sustain Polarity, Expr Curve)...");
+        m.addItem (205, "Invert Sustain Pedal Polarity (Roland / Yamaha Fix)", true, sustainPedalInverted);
+        m.addItem (203, learningFootswitchNext ? "Listening for NEXT Patch Footswitch... (Cancel)"
                                                : ("Hands-Free Footswitch -> Next Patch  [CC " + juce::String (footswitchNextCc) + "]"));
+        m.addItem (206, learningFootswitchPrev ? "Listening for PREV Patch Footswitch... (Cancel)"
+                                               : ("Hands-Free Footswitch -> Prev Patch  [CC " + juce::String (footswitchPrevCc) + "]"));
 
         m.addSeparator();
         m.addSectionHeader ("SETLIST, MD CUES & EXPORT");
@@ -4611,6 +4687,20 @@ private:
             else if (r == 203)
             {
                 safeThis->learningFootswitchNext = ! safeThis->learningFootswitchNext;
+                safeThis->learningFootswitchPrev = false;
+            }
+            else if (r == 204)
+            {
+                safeThis->openPedalCalibrationDialog();
+            }
+            else if (r == 205)
+            {
+                safeThis->setSustainPedalInverted (! safeThis->sustainPedalInverted);
+            }
+            else if (r == 206)
+            {
+                safeThis->learningFootswitchPrev = ! safeThis->learningFootswitchPrev;
+                safeThis->learningFootswitchNext = false;
             }
             else if (r == 250)
             {
@@ -5048,6 +5138,10 @@ private:
             zone->octaveShift = L.octaveShift; zone->transposeSt = globalTransposeSt;
             zone->respondToExpression = (L.exprMode > 0);
             zone->expressionMode = L.exprMode;
+            zone->exprMinCc = L.exprMinCc;
+            zone->exprMaxCc = L.exprMaxCc;
+            zone->exprCurveMode = L.exprCurveMode;
+            zone->sustainInverted = sustainPedalInverted;
             zone->layerMuted = ! on;
         }
     }
@@ -5298,15 +5392,176 @@ private:
         repaint();
     }
 
+    void setSustainPedalInverted (bool inv)
+    {
+        sustainPedalInverted = inv;
+        for (int i = 0; i < 4; ++i) syncKeysLayerToTrack (i);
+        showLiveStatus (inv ? "Sustain Pedal Polarity: INVERTED (Yamaha / M-Audio)"
+                            : "Sustain Pedal Polarity: NORMAL (Roland / Korg)");
+        repaint();
+    }
+
+    void setLayerExprCalibration (int layerIdx, int minCc, int maxCc, int curveMode)
+    {
+        if (layerIdx < 0 || layerIdx >= 4) return;
+        auto& L = keysLayers[static_cast<size_t> (layerIdx)];
+        L.exprMinCc     = juce::jlimit (0, 127, minCc);
+        L.exprMaxCc     = juce::jlimit (L.exprMinCc, 127, maxCc);
+        L.exprCurveMode = juce::jlimit (0, 2, curveMode);
+        syncKeysLayerToTrack (layerIdx);
+    }
+
+    void openPedalCalibrationDialog()
+    {
+        struct PedalCalibPanel : public juce::Component
+        {
+            LivePerformanceComponent& owner;
+            juce::ToggleButton invBtn { "Invert Sustain Pedal Polarity (CC 64 Roland <-> Yamaha fix)" };
+            juce::TextButton learnNextBtn, learnPrevBtn;
+            std::array<juce::Slider, 4> minSliders, maxSliders;
+            std::array<juce::ComboBox, 4> curveBoxes;
+
+            PedalCalibPanel (LivePerformanceComponent& o) : owner (o)
+            {
+                setSize (580, 360);
+                invBtn.setToggleState (owner.sustainPedalInverted, juce::dontSendNotification);
+                invBtn.onClick = [this] { owner.setSustainPedalInverted (invBtn.getToggleState()); };
+                addAndMakeVisible (invBtn);
+
+                learnNextBtn.setButtonText ("Learn NEXT Patch Footswitch (CC " + juce::String (owner.footswitchNextCc) + ")");
+                learnNextBtn.onClick = [this]
+                {
+                    owner.learningFootswitchNext = true;
+                    owner.learningFootswitchPrev = false;
+                    learnNextBtn.setButtonText ("Press Hardware Footswitch for NEXT Patch...");
+                };
+                addAndMakeVisible (learnNextBtn);
+
+                learnPrevBtn.setButtonText ("Learn PREV Patch Footswitch (CC " + juce::String (owner.footswitchPrevCc) + ")");
+                learnPrevBtn.onClick = [this]
+                {
+                    owner.learningFootswitchPrev = true;
+                    owner.learningFootswitchNext = false;
+                    learnPrevBtn.setButtonText ("Press Hardware Footswitch for PREV Patch...");
+                };
+                addAndMakeVisible (learnPrevBtn);
+
+                for (int i = 0; i < 4; ++i)
+                {
+                    const auto& L = owner.keysLayers[static_cast<size_t> (i)];
+                    auto& mn = minSliders[static_cast<size_t> (i)];
+                    auto& mx = maxSliders[static_cast<size_t> (i)];
+                    auto& cb = curveBoxes[static_cast<size_t> (i)];
+
+                    mn.setRange (0.0, 127.0, 1.0);
+                    mn.setValue (L.exprMinCc, juce::dontSendNotification);
+                    mn.setTextBoxStyle (juce::Slider::TextBoxRight, false, 36, 20);
+                    mn.onValueChange = [this, i]
+                    {
+                        owner.setLayerExprCalibration (i, static_cast<int> (minSliders[static_cast<size_t> (i)].getValue()),
+                                                       static_cast<int> (maxSliders[static_cast<size_t> (i)].getValue()),
+                                                       curveBoxes[static_cast<size_t> (i)].getSelectedId() - 1);
+                    };
+                    addAndMakeVisible (mn);
+
+                    mx.setRange (0.0, 127.0, 1.0);
+                    mx.setValue (L.exprMaxCc, juce::dontSendNotification);
+                    mx.setTextBoxStyle (juce::Slider::TextBoxRight, false, 36, 20);
+                    mx.onValueChange = mn.onValueChange;
+                    addAndMakeVisible (mx);
+
+                    cb.addItem ("Linear", 1);
+                    cb.addItem ("Smooth Swell", 2);
+                    cb.addItem ("Fast Punch", 3);
+                    cb.setSelectedId (L.exprCurveMode + 1, juce::dontSendNotification);
+                    cb.onChange = mn.onValueChange;
+                    addAndMakeVisible (cb);
+                }
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                g.fillAll (TabLogicTheme::kForestBg);
+                auto r = getLocalBounds().reduced (16, 12);
+                g.setColour (TabLogicTheme::kLcdText);
+                g.setFont (TabLogicTheme::uiFont (15.0f, true));
+                g.drawText ("PEDALS & FOOTSWITCH CALIBRATION", r.removeFromTop (24), juce::Justification::centredLeft);
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.5f));
+                g.fillRect (r.removeFromTop (2));
+
+                g.setColour (TabLogicTheme::kMutedCream);
+                g.setFont (TabLogicTheme::uiFont (11.0f, true));
+                g.drawText ("PER-LAYER EXPRESSION PEDAL RANGE (CC 11) & CURVE", 16, 124, 540, 18, juce::Justification::centredLeft);
+                g.setFont (TabLogicTheme::uiFont (10.5f, false));
+                g.drawText ("Layer", 18, 146, 110, 16, juce::Justification::centredLeft);
+                g.drawText ("Min CC", 136, 146, 125, 16, juce::Justification::centredLeft);
+                g.drawText ("Max CC", 272, 146, 125, 16, juce::Justification::centredLeft);
+                g.drawText ("Response Curve", 412, 146, 140, 16, juce::Justification::centredLeft);
+
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int y = 168 + i * 42;
+                    g.setColour (TabLogicTheme::kPanelDark);
+                    g.fillRoundedRectangle (16.0f, static_cast<float> (y), 548.0f, 34.0f, 5.0f);
+                    g.setColour (owner.keysLayers[static_cast<size_t> (i)].accent);
+                    g.fillRoundedRectangle (16.0f, static_cast<float> (y), 4.0f, 34.0f, 2.0f);
+                    g.setColour (TabLogicTheme::kCreamText);
+                    g.setFont (TabLogicTheme::uiFont (11.5f, true));
+                    g.drawText (owner.keysLayers[static_cast<size_t> (i)].title, 26, y, 108, 34, juce::Justification::centredLeft, true);
+                }
+            }
+
+            void resized() override
+            {
+                invBtn.setBounds (16, 46, 548, 26);
+                learnNextBtn.setBounds (16, 80, 268, 30);
+                learnPrevBtn.setBounds (296, 80, 268, 30);
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int y = 172 + i * 42;
+                    minSliders[static_cast<size_t> (i)].setBounds (134, y, 130, 26);
+                    maxSliders[static_cast<size_t> (i)].setBounds (270, y, 130, 26);
+                    curveBoxes[static_cast<size_t> (i)].setBounds (410, y, 146, 26);
+                }
+            }
+        };
+
+        juce::DialogWindow::LaunchOptions o;
+        o.dialogTitle = "Prosody Stage - Pedals & Footswitch Calibration";
+        o.dialogBackgroundColour = TabLogicTheme::kForestBg;
+        o.content.setOwned (new PedalCalibPanel (*this));
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.launchAsync();
+    }
+
     void setGlobalTranspose (int st)
     {
-        globalTransposeSt = juce::jlimit (-12, 12, st);
+        globalTransposeSt = juce::jlimit (-6, 6, st);
+        if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
+            setlist[static_cast<size_t> (currentSongIdx)].transposeSt = globalTransposeSt;
+
         for (int i = 0; i < 4; ++i) syncKeysLayerToTrack (i);
         if (edit != nullptr)
             for (auto* t : TrackSendsState::getMusicalTracks (*edit))
                 for (auto* c : t->getClips())
                     if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
                         wc->setPitchChange (static_cast<float> (globalTransposeSt));
+
+        // Auto-shift Tonic Drone key together with Global Song Transpose!
+        static const char* kKeys[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+        int baseKeyIdx = 7;
+        for (int k = 0; k < 12; ++k)
+            if (currentSongKey.startsWithIgnoreCase (kKeys[k])) { baseKeyIdx = k; break; }
+        const int shiftedKeyIdx = ((baseKeyIdx + globalTransposeSt) % 12 + 12) % 12;
+        if (droneAutoFollowKey)
+        {
+            droneEngine.setKeyIndex (shiftedKeyIdx);
+            updateDroneKeyStyles();
+        }
+        showLiveStatus ("Song Transpose: " + juce::String (globalTransposeSt > 0 ? "+" : "")
+                        + juce::String (globalTransposeSt) + " st  (Keys + Drone -> " + kKeys[shiftedKeyIdx] + ")");
+        pushRemoteStateSnapshot (true);
         repaint();
     }
 
@@ -6239,7 +6494,10 @@ private:
     int dragSetlistStartY = 0, dragSetlistCurY = 0;
     bool dragSetlistActive = false;
     bool learningFootswitchNext = false;
+    bool learningFootswitchPrev = false;
     int footswitchNextCc = 67; // Default Soft Pedal / Footswitch CC 67 -> Hands-Free Next Patch!
+    int footswitchPrevCc = 66; // Default Sostenuto Pedal / Footswitch CC 66 -> Hands-Free Prev Patch!
+    bool sustainPedalInverted = false;
     double lastFootswitchMs = 0.0;
     juce::Component::SafePointer<juce::Component> boundKeyWindow;
 
@@ -6800,6 +7058,8 @@ private:
             {
                 safeThis->setlist[static_cast<size_t> (songIdx)].mdNotes = aw->getTextEditorContents ("notes").trim();
                 safeThis->saveAutoRigState();
+                safeThis->showLiveStatus ("Saved MD Cues & synced to Prosody Remote");
+                safeThis->pushRemoteStateSnapshot (true);
                 safeThis->repaint();
             }
             delete aw;
