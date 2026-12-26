@@ -3176,6 +3176,20 @@ void MainComponent::onImportLogicProject()
             juce::String summary;
             if (safeThis->timelineView->importLogicProjectOrFolder (dir, &summary))
             {
+                if (safeThis->edit != nullptr)
+                {
+                    const auto impName = safeThis->edit->state.getProperty ("logicImportedProjectName", "").toString();
+                    if (impName.isNotEmpty())
+                        safeThis->currentSongName = impName;
+                    const auto impKey = safeThis->edit->state.getProperty ("logicImportedKey", "").toString();
+                    if (impKey.isNotEmpty())
+                    {
+                        safeThis->currentMusicalKey = impKey;
+                        if (safeThis->audioEditorView != nullptr)
+                            safeThis->audioEditorView->setSongKey (impKey);
+                    }
+                    safeThis->updateWindowTitle();
+                }
                 safeThis->inspectorView->refreshFromEdit();
                 safeThis->smartControlsView->refreshTargets();
                 if (safeThis->activeBottomPane == BottomPane::Mixer)

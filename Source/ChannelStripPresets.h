@@ -861,4 +861,184 @@ namespace LogicChannelStripImporter
             }
         });
     }
+
+    struct ExtractedLogicPlugin
+    {
+        juce::File presetFile;
+        juce::String pluginName;
+        juce::String manufacturer;
+        juce::String type4;
+        bool isInstrument = false;
+        juce::String presetName;
+    };
+
+    inline juce::File getExtractedPresetsRootDir()
+    {
+        auto root = TabLogicChannelStripPresets::getPresetsDirectory().getParentDirectory()
+                        .getChildFile ("LogicExtractedPresets");
+        root.createDirectory();
+        return root;
+    }
+
+    /**
+     * Automatically extracts EVERY embedded 3rd-party AudioUnit XML preset from a Logic Pro
+     * `.logicx/Alternatives/000/ProjectData` file, resolves each plugin name against Prosody's
+     * scanned AudioUnits, and saves ready-to-load `.aupreset` files for instant 1-click recall!
+     */
+    inline std::vector<ExtractedLogicPlugin> extractProjectDataAuPresets (te::Engine& engine,
+                                                                          const juce::File& logicxDir,
+                                                                          const juce::String& projectName,
+                                                                          juce::File* outDirUsed = nullptr)
+    {
+        std::vector<ExtractedLogicPlugin> out;
+        const auto pd = logicxDir.getChildFile ("Alternatives/000/ProjectData");
+        if (! pd.existsAsFile()) return out;
+
+        const auto blocks = extractEmbeddedAuPresets (pd);
+        if (blocks.empty()) return out;
+
+        const auto safeProj = TabLogicChannelStripPresets::sanitizeFileName (projectName);
+        auto destDir = getExtractedPresetsRootDir().getChildFile (safeProj);
+        destDir.deleteRecursively();
+        destDir.createDirectory();
+        if (outDirUsed != nullptr) *outDirUsed = destDir;
+
+        int seq = 0;
+        for (const auto& blk : blocks)
+        {
+            juce::PluginDescription desc;
+            const bool matched = findAudioUnitByFourCC (engine, blk.type4, blk.sub4, blk.mfr4, desc);
+            const bool isInst  = blk.type4.equalsIgnoreCase ("aumu");
+            const juce::String pName = matched ? desc.name : (blk.mfr4 + " " + blk.sub4);
+            const juce::String mfr   = matched ? desc.manufacturerName : blk.mfr4;
+            ++seq;
+
+            const juce::String prefix = isInst ? "INST_" : "FX_";
+            const juce::String fn = juce::String (seq).paddedLeft ('0', 2) + "_" + prefix
+                                    + TabLogicChannelStripPresets::sanitizeFileName (pName) + ".aupreset";
+            auto outFile = destDir.getChildFile (fn);
+            outFile.replaceWithData (blk.rawXmlUtf8.data(), blk.rawXmlUtf8.size());
+
+            if (matched)
+                out.push_back ({ outFile, pName, mfr, blk.type4, isInst, blk.presetName });
+        }
+
+        // Write a tiny manifest JSON so Inspector menu displays exact human-readable plugin names fast!
+        juce::Array<juce::var> arr;
+        for (const auto& e : out)
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("file", e.presetFile.getFileName());
+            o->setProperty ("pluginName", e.pluginName);
+            o->setProperty ("manufacturer", e.manufacturer);
+            o->setProperty ("type4", e.type4);
+            o->setProperty ("isInstrument", e.isInstrument);
+            o->setProperty ("presetName", e.presetName);
+            arr.add (juce::var (o));
+        }
+        destDir.getChildFile ("manifest.json").replaceWithText (juce::JSON::toString (juce::var (arr), true));
+        return out;
+    }
+
+    inline std::vector<ExtractedLogicPlugin> listExtractedProjectPresets (te::Edit& edit)
+    {
+        std::vector<ExtractedLogicPlugin> out;
+        const auto dirPath = edit.state.getProperty ("logicExtractedPresetsDir", "").toString();
+        if (dirPath.isEmpty()) return out;
+        const juce::File dir (dirPath);
+        const auto manFile = dir.getChildFile ("manifest.json");
+        if (! manFile.existsAsFile()) return out;
+
+        const auto parsed = juce::JSON::parse (manFile.loadFileAsString());
+        if (auto* arr = parsed.getArray())
+        {
+            for (const auto& v : *arr)
+            {
+                if (auto* o = v.getDynamicObject())
+                {
+                    const auto pf = dir.getChildFile (o->getProperty ("file").toString());
+                    if (! pf.existsAsFile()) continue;
+                    out.push_back ({
+                        pf,
+                        o->getProperty ("pluginName").toString(),
+                        o->getProperty ("manufacturer").toString(),
+                        o->getProperty ("type4").toString(),
+                        static_cast<bool> (o->getProperty ("isInstrument")),
+                        o->getProperty ("presetName").toString()
+                    });
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Loads a single extracted Logic `.aupreset` onto a track with its EXACT saved Logic state:
+     *  - If Instrument (`aumu`): replaces slot 0 instrument (keeping all Audio FX!)
+     *  - If Audio FX (`aufx`/`aumf`): APPENDS before Volume/Pan (keeping existing chain!)
+     */
+    inline bool loadSingleAuPresetOntoTrack (te::Edit& edit,
+                                             te::AudioTrack& track,
+                                             const juce::File& aupresetFile,
+                                             juce::String* outMsg = nullptr)
+    {
+        const auto blocks = extractEmbeddedAuPresets (aupresetFile);
+        if (blocks.empty())
+        {
+            if (outMsg != nullptr) *outMsg = "Could not parse AU preset: " + aupresetFile.getFileName();
+            return false;
+        }
+        const auto& blk = blocks.front();
+        juce::PluginDescription desc;
+        if (! findAudioUnitByFourCC (edit.engine, blk.type4, blk.sub4, blk.mfr4, desc))
+        {
+            if (outMsg != nullptr) *outMsg = "AudioUnit not found in scanned plugins: " + blk.mfr4 + "/" + blk.sub4;
+            return false;
+        }
+
+        const bool isInst = blk.type4.equalsIgnoreCase ("aumu");
+        if (isInst)
+        {
+            // Replace existing instrument only, preserving Audio FX inserts!
+            if (auto* existingInst = TabLogicPluginSlots::getTrackInstrument (track))
+                existingInst->deleteFromParent();
+        }
+
+        auto created = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
+        auto* ext = dynamic_cast<te::ExternalPlugin*> (created.get());
+        if (ext == nullptr)
+        {
+            if (outMsg != nullptr) *outMsg = "Could not instantiate AudioUnit: " + desc.name;
+            return false;
+        }
+
+        int insertAt = 0;
+        if (! isInst)
+        {
+            insertAt = track.pluginList.size();
+            if (auto* vp = track.getVolumePlugin())
+            {
+                const int vIdx = track.pluginList.indexOf (vp);
+                if (vIdx >= 0) insertAt = vIdx;
+            }
+        }
+        track.pluginList.insertPlugin (*created, insertAt, nullptr);
+
+        if (auto* inst = ext->getAudioPluginInstance())
+        {
+            inst->setStateInformation (blk.rawXmlUtf8.data(), static_cast<int> (blk.rawXmlUtf8.size()));
+            ext->flushPluginStateToValueTree();
+        }
+
+        if (isInst)
+            track.state.setProperty ("trackKind", "software", nullptr);
+
+        edit.getTransport().ensureContextAllocated();
+        edit.restartPlayback();
+
+        if (outMsg != nullptr)
+            *outMsg = (isInst ? "Loaded Logic Instrument '" : "Added Logic FX '") + desc.name
+                      + "' (exact Logic preset restored) onto '" + track.getName() + "'";
+        return true;
+    }
 }

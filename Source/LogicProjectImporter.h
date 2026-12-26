@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "TrackSends.h"
+#include "ChannelStripPresets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,9 +27,24 @@ namespace LogicProjectImporter
         bool ok = false;
         juce::String projectName;
         double detectedBpm = 0.0;
+        juce::String detectedKey;
+        int sigNum = 4;
+        int sigDen = 4;
         int audioTracksCreated = 0;
         int midiTracksCreated = 0;
+        int skippedUnusedAudio = 0;
+        int extractedAuPresets = 0;
+        int autoAttachedInstruments = 0;
         juce::String summary;
+    };
+
+    struct LogicProjectMeta
+    {
+        double bpm = 0.0;
+        juce::String songKey;
+        int sigNum = 4;
+        int sigDen = 4;
+        juce::StringArray unusedAudioNames;
     };
 
     inline bool isSupportedAudioFile (const juce::File& f)
@@ -104,8 +120,80 @@ namespace LogicProjectImporter
         return foundBpm;
     }
 
-    inline double extractLogicBpmFromBundle (const juce::File& logicxDir)
+    inline LogicProjectMeta parseMetaFromPlistXml (const juce::String& xmlText)
     {
+        LogicProjectMeta meta;
+        if (xmlText.isEmpty())
+            return meta;
+
+        auto xml = juce::XmlDocument::parse (xmlText);
+        if (xml == nullptr)
+            return meta;
+
+        juce::String keyRoot, keyGender;
+        std::function<void (const juce::XmlElement&)> walk = [&] (const juce::XmlElement& el)
+        {
+            juce::String lastKey;
+            for (auto* child = el.getFirstChildElement(); child != nullptr; child = child->getNextElement())
+            {
+                if (child->hasTagName ("key"))
+                {
+                    lastKey = child->getAllSubText().trim();
+                }
+                else
+                {
+                    if ((lastKey.equalsIgnoreCase ("BeatsPerMinute")
+                         || lastKey.equalsIgnoreCase ("Tempo")
+                         || lastKey.equalsIgnoreCase ("SongTempo")) && meta.bpm <= 0.0)
+                    {
+                        const double v = child->getAllSubText().trim().getDoubleValue();
+                        if (v >= 40.0 && v <= 260.0) meta.bpm = v;
+                    }
+                    else if (lastKey.equalsIgnoreCase ("SongKey"))
+                    {
+                        keyRoot = child->getAllSubText().trim();
+                    }
+                    else if (lastKey.equalsIgnoreCase ("SongGenderKey"))
+                    {
+                        keyGender = child->getAllSubText().trim();
+                    }
+                    else if (lastKey.equalsIgnoreCase ("SongSignatureNumerator"))
+                    {
+                        const int n = child->getAllSubText().trim().getIntValue();
+                        if (n >= 1 && n <= 16) meta.sigNum = n;
+                    }
+                    else if (lastKey.equalsIgnoreCase ("SongSignatureDenominator"))
+                    {
+                        const int d = child->getAllSubText().trim().getIntValue();
+                        if (d == 2 || d == 4 || d == 8 || d == 16) meta.sigDen = d;
+                    }
+                    else if (lastKey.equalsIgnoreCase ("UnusedAudioFiles") && child->hasTagName ("array"))
+                    {
+                        for (auto* item = child->getFirstChildElement(); item != nullptr; item = item->getNextElement())
+                        {
+                            const auto rawPath = item->getAllSubText().trim();
+                            if (rawPath.isNotEmpty())
+                                meta.unusedAudioNames.addIfNotAlreadyThere (juce::File (rawPath).getFileName());
+                        }
+                    }
+                    else if (child->getNumChildElements() > 0)
+                    {
+                        walk (*child);
+                    }
+                    lastKey.clear();
+                }
+            }
+        };
+        walk (*xml);
+
+        if (keyRoot.isNotEmpty())
+            meta.songKey = keyRoot + " " + (keyGender.isNotEmpty() ? keyGender : "major");
+        return meta;
+    }
+
+    inline LogicProjectMeta extractLogicMetaFromBundle (const juce::File& logicxDir)
+    {
+        LogicProjectMeta combined;
         const juce::File candidates[] = {
             logicxDir.getChildFile ("Alternatives/000/MetaData.plist"),
             logicxDir.getChildFile ("Alternatives/000/ProjectInformation.plist"),
@@ -118,7 +206,6 @@ namespace LogicProjectImporter
                 continue;
 
             juce::String text = plist.loadFileAsString();
-            // Binary macOS plist ("bplist00") -> decode cleanly with built-in macOS /usr/bin/plutil
             if (! text.contains ("<plist"))
             {
                 juce::ChildProcess proc;
@@ -128,11 +215,19 @@ namespace LogicProjectImporter
                     proc.waitForProcessToFinish (2500);
                 }
             }
-            const double bpm = parseBpmFromPlistXml (text);
-            if (bpm >= 40.0 && bpm <= 260.0)
-                return bpm;
+            const auto m = parseMetaFromPlistXml (text);
+            if (combined.bpm <= 0.0 && m.bpm > 0.0) combined.bpm = m.bpm;
+            if (combined.songKey.isEmpty() && m.songKey.isNotEmpty()) combined.songKey = m.songKey;
+            if (m.sigNum != 4 || m.sigDen != 4) { combined.sigNum = m.sigNum; combined.sigDen = m.sigDen; }
+            for (const auto& u : m.unusedAudioNames)
+                combined.unusedAudioNames.addIfNotAlreadyThere (u);
         }
-        return 0.0;
+        return combined;
+    }
+
+    inline double extractLogicBpmFromBundle (const juce::File& logicxDir)
+    {
+        return extractLogicMetaFromBundle (logicxDir).bpm;
     }
 
     inline juce::String cleanLogicTrackName (const juce::String& rawStemName)
@@ -435,15 +530,37 @@ namespace LogicProjectImporter
         res.projectName = sourceDir.getFileNameWithoutExtension();
         const bool isLogicx = sourceDir.getFileExtension().equalsIgnoreCase (".logicx");
 
-        // 1. Extract BPM from .logicx metadata plist if present
+        // 1. Extract BPM, Song Key, Time Signature & UnusedAudioFiles from .logicx MetaData.plist
+        LogicProjectMeta logicMeta;
+        std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> extractedPlugins;
         if (isLogicx)
         {
-            res.detectedBpm = extractLogicBpmFromBundle (sourceDir);
+            logicMeta = extractLogicMetaFromBundle (sourceDir);
+            res.detectedBpm = logicMeta.bpm;
+            res.detectedKey = logicMeta.songKey;
+            res.sigNum      = logicMeta.sigNum;
+            res.sigDen      = logicMeta.sigDen;
+
             if (res.detectedBpm >= 40.0 && res.detectedBpm <= 260.0)
                 edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).setBpm (res.detectedBpm);
+            if (edit.tempoSequence.getNumTimeSigs() > 0)
+            {
+                edit.tempoSequence.getTimeSig (0)->numerator   = res.sigNum;
+                edit.tempoSequence.getTimeSig (0)->denominator = res.sigDen;
+            }
+
+            // Automatically extract ALL 3rd-party AudioUnit presets from ProjectData!
+            juce::File presetsDir;
+            extractedPlugins = LogicChannelStripImporter::extractProjectDataAuPresets (edit.engine, sourceDir, res.projectName, &presetsDir);
+            res.extractedAuPresets = static_cast<int> (extractedPlugins.size());
+            edit.state.setProperty ("logicImportedProjectName", res.projectName, nullptr);
+            if (res.detectedKey.isNotEmpty())
+                edit.state.setProperty ("logicImportedKey", res.detectedKey, nullptr);
+            if (presetsDir.isDirectory() && ! extractedPlugins.empty())
+                edit.state.setProperty ("logicExtractedPresetsDir", presetsDir.getFullPathName(), nullptr);
         }
 
-        // 2. Collect audio & MIDI files
+        // 2. Collect audio & MIDI files (filtering out Logic's UnusedAudioFiles automatically!)
         juce::Array<juce::File> audioFiles;
         juce::Array<juce::File> midiFiles;
 
@@ -452,8 +569,19 @@ namespace LogicProjectImporter
             if (! d.isDirectory()) return;
             for (const auto& f : d.findChildFiles (juce::File::findFiles, false))
             {
-                if (isSupportedAudioFile (f)) audioFiles.add (f);
-                else if (isSupportedMidiFile (f)) midiFiles.add (f);
+                if (isSupportedAudioFile (f))
+                {
+                    if (logicMeta.unusedAudioNames.contains (f.getFileName(), true))
+                    {
+                        ++res.skippedUnusedAudio;
+                        continue;
+                    }
+                    audioFiles.add (f);
+                }
+                else if (isSupportedMidiFile (f))
+                {
+                    midiFiles.add (f);
+                }
             }
         };
 
@@ -465,6 +593,18 @@ namespace LogicProjectImporter
             if (audioFiles.isEmpty())
                 collectDir (sourceDir.getChildFile ("Bounces"));
             collectDir (sourceDir); // catch any exported .mid files dropped in bundle
+
+            // Also auto-discover a companion `<ProjectName>.mid` right beside `<ProjectName>.logicx`!
+            const auto parentDir = sourceDir.getParentDirectory();
+            if (parentDir.isDirectory())
+            {
+                for (const auto& sibling : parentDir.findChildFiles (juce::File::findFiles, false))
+                {
+                    if (isSupportedMidiFile (sibling)
+                        && sibling.getFileNameWithoutExtension().startsWithIgnoreCase (res.projectName.trim()))
+                        midiFiles.addIfNotAlreadyThere (sibling);
+                }
+            }
         }
         else
         {
@@ -482,7 +622,7 @@ namespace LogicProjectImporter
             return a.getFileName().compareNatural (b.getFileName()) < 0;
         });
 
-        if (audioFiles.isEmpty() && midiFiles.isEmpty())
+        if (audioFiles.isEmpty() && midiFiles.isEmpty() && extractedPlugins.empty())
         {
             res.summary = isLogicx
                 ? "No audio files found inside " + sourceDir.getFileName() + " (in Logic Pro, use File -> Export -> All Tracks as Audio Files or consolidate Media)."
@@ -659,18 +799,64 @@ namespace LogicProjectImporter
             }
         }
 
-        res.ok = (res.audioTracksCreated > 0 || res.midiTracksCreated > 0);
+        res.ok = (res.audioTracksCreated > 0 || res.midiTracksCreated > 0 || res.extractedAuPresets > 0);
         if (res.ok)
         {
+            // Auto-attach matching extracted 3rd-party AU Instruments onto imported MIDI tracks!
+            if (res.midiTracksCreated > 0 && ! extractedPlugins.empty())
+            {
+                std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> instPresets;
+                for (const auto& ep : extractedPlugins)
+                    if (ep.isInstrument) instPresets.push_back (ep);
+
+                if (! instPresets.empty())
+                {
+                    std::vector<bool> used (instPresets.size(), false);
+                    for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+                    {
+                        if (tr == nullptr || tr->state.getProperty ("trackKind", "").toString() != "software")
+                            continue;
+                        if (TabLogicPluginSlots::getTrackInstrument (*tr) != nullptr)
+                            continue;
+                        const auto trLow = tr->getName().toLowerCase();
+                        int pick = -1;
+                        for (size_t pi = 0; pi < instPresets.size(); ++pi)
+                        {
+                            if (used[pi]) continue;
+                            const auto pLow = instPresets[pi].pluginName.toLowerCase();
+                            if (trLow.contains (pLow) || pLow.contains (trLow)
+                                || ((trLow.contains ("piano") || trLow.contains ("keys")) && pLow.contains ("keyscape"))
+                                || ((trLow.contains ("synth") || trLow.contains ("pad")) && (pLow.contains ("omni") || pLow.contains ("kontakt") || pLow.contains ("sample"))))
+                            {
+                                pick = static_cast<int> (pi);
+                                break;
+                            }
+                        }
+                        if (pick >= 0)
+                        {
+                            if (LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *tr, instPresets[static_cast<size_t> (pick)].presetFile))
+                            {
+                                used[static_cast<size_t> (pick)] = true;
+                                ++res.autoAttachedInstruments;
+                            }
+                        }
+                    }
+                }
+            }
+
             // Force Tracktion Engine to rebuild the audio playback graph for the newly imported tracks!
             edit.getTransport().ensureContextAllocated();
             edit.restartPlayback();
         }
         res.summary = "Imported '" + res.projectName + "': "
                     + juce::String (res.audioTracksCreated) + " audio, "
-                    + juce::String (res.midiTracksCreated) + " MIDI track(s)"
-                    + (transcodedCount > 0 ? (" (" + juce::String (transcodedCount) + " Logic CAF/M4A converted to 24-bit WAV)") : "")
-                    + (res.detectedBpm > 0.0 ? (" @ " + juce::String (res.detectedBpm, 1) + " BPM") : "");
+                    + juce::String (res.midiTracksCreated) + " MIDI"
+                    + (res.extractedAuPresets > 0 ? (", " + juce::String (res.extractedAuPresets) + " Logic AU preset(s) extracted -> Setting menu!") : "")
+                    + (res.autoAttachedInstruments > 0 ? (" [" + juce::String (res.autoAttachedInstruments) + " auto-loaded]") : "")
+                    + (res.skippedUnusedAudio > 0 ? (", skipped " + juce::String (res.skippedUnusedAudio) + " unused") : "")
+                    + (transcodedCount > 0 ? (" (" + juce::String (transcodedCount) + " CAF/M4A -> 24-bit WAV)") : "")
+                    + (res.detectedBpm > 0.0 ? (" @ " + juce::String (res.detectedBpm, 1) + " BPM") : "")
+                    + (res.detectedKey.isNotEmpty() ? (" | " + res.detectedKey) : "");
         return res;
     }
 }

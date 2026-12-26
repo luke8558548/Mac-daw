@@ -675,9 +675,27 @@ void InspectorView::openSettingPresetMenu()
     if (t == nullptr) return;
 
     const auto savedPresets = TabLogicChannelStripPresets::listSavedPresets();
+    const auto extractedLogic = LogicChannelStripImporter::listExtractedProjectPresets (edit);
 
     juce::PopupMenu m;
     m.addSectionHeader ("CHANNEL STRIP & MY STUDIO RACKS  (" + t->getName() + ")");
+    if (! extractedLogic.empty())
+    {
+        const auto projLabel = edit.state.getProperty ("logicImportedProjectName", "Logic Project").toString();
+        juce::PopupMenu projSub;
+        projSub.addSectionHeader ("1-CLICK RESTORE EXACT LOGIC SETTINGS (FX APPENDS)");
+        for (int i = 0; i < static_cast<int> (extractedLogic.size()); ++i)
+        {
+            const auto& ep = extractedLogic[static_cast<size_t> (i)];
+            const juce::String tag = ep.isInstrument ? "[INST] " : "[+FX]  ";
+            const juce::String extra = (ep.presetName.isNotEmpty() && ! ep.presetName.equalsIgnoreCase ("Untitled"))
+                                           ? ("  (" + ep.presetName + ")")
+                                           : ("  [" + ep.manufacturer + "]");
+            projSub.addItem (5000 + i, tag + ep.pluginName + extra);
+        }
+        m.addSubMenu ("From Imported Logic Project: " + projLabel + " (" + juce::String (static_cast<int> (extractedLogic.size())) + ")", projSub);
+        m.addSeparator();
+    }
     ProsodyPluginRacks::addRacksSubMenu (m, 3000, true);
     m.addSeparator();
     m.addItem (100, "Save Channel Strip Preset As...");
@@ -780,7 +798,7 @@ void InspectorView::openSettingPresetMenu()
     m.addItem (9, "Reset Channel Strip (EQ, Sends, Pan, Vol)");
 
     juce::Component::SafePointer<InspectorView> safeThis (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis, savedPresets, logicStrips] (int id)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingBtn), [safeThis, savedPresets, logicStrips, extractedLogic] (int id)
     {
         if (safeThis == nullptr || id <= 0) return;
         auto* tr = safeThis->getSelectedTrack();
@@ -837,6 +855,15 @@ void InspectorView::openSettingPresetMenu()
             const auto& entry = logicStrips[static_cast<size_t> (id - 4000)];
             juce::String msg;
             LogicChannelStripImporter::importLogicChannelStripToTrack (safeThis->edit, *tr, entry.file, &msg);
+            safeThis->refreshFromEdit();
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+        }
+        else if (id >= 5000 && id < 5000 + static_cast<int> (extractedLogic.size()))
+        {
+            const auto& ep = extractedLogic[static_cast<size_t> (id - 5000)];
+            juce::String msg;
+            LogicChannelStripImporter::loadSingleAuPresetOntoTrack (safeThis->edit, *tr, ep.presetFile, &msg);
             safeThis->refreshFromEdit();
             if (safeThis->onMixChanged) safeThis->onMixChanged();
             if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);

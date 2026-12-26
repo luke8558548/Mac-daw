@@ -2643,12 +2643,30 @@ namespace TabLogicSelfTest
                                                                        && gotSig.numerator.get() == 6
                                                                        && gotSig.denominator.get() == 8);
 
-                                                r.check (cstOk && midMapOk,
-                                                         "Logic Migration Ready: .cst/.patch AU Preset Parser & Multi-Track .mid Tempo/Sig Import",
+                                                // Also verify full .logicx MetaData.plist (BPM, Key, Time Sig, UnusedAudioFiles) + ProjectData AU extraction
+                                                const auto mockBundle = tmpDir.getChildFile ("AutoMoveTest.logicx");
+                                                mockBundle.getChildFile ("Alternatives/000").createDirectory();
+                                                mockBundle.getChildFile ("Alternatives/000/MetaData.plist").replaceWithText (
+                                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                                    "<plist version=\"1.0\"><dict>"
+                                                    "<key>BeatsPerMinute</key><real>76.0</real>"
+                                                    "<key>SongKey</key><string>C</string>"
+                                                    "<key>SongGenderKey</key><string>major</string>"
+                                                    "<key>SongSignatureNumerator</key><integer>6</integer>"
+                                                    "<key>SongSignatureDenominator</key><integer>8</integer>"
+                                                    "<key>UnusedAudioFiles</key><array><string>Media/Audio Files/DeletedTake.wav</string></array>"
+                                                    "</dict></plist>");
+                                                const auto meta = LogicProjectImporter::extractLogicMetaFromBundle (mockBundle);
+                                                const bool metaOk = (std::abs (meta.bpm - 76.0) < 0.2
+                                                                     && meta.songKey == "C major"
+                                                                     && meta.sigNum == 6 && meta.sigDen == 8
+                                                                     && meta.unusedAudioNames.contains ("DeletedTake.wav"));
+
+                                                r.check (cstOk && midMapOk && metaOk,
+                                                         "Logic Migration Ready: .logicx MetaData/UnusedFilter, .cst/.patch AU Parser & Multi-Track .mid Tempo/Sig",
                                                          "cst=" + juce::String (cstOk ? 1 : 0)
                                                          + ", midTracks=" + juce::String (importedTr)
-                                                         + ", bpm=" + juce::String (gotBpm, 1)
-                                                         + ", sig=" + juce::String (gotSig.numerator.get()) + "/" + juce::String (gotSig.denominator.get()));
+                                                         + ", meta=" + meta.songKey + " " + juce::String (meta.sigNum) + "/" + juce::String (meta.sigDen));
                                             }
                                         }
                                     }
