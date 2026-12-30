@@ -117,6 +117,84 @@ public:
             mc->resized();
             savePng ("12_studio_welcome.png");
             mc.reset();
+
+            // Visual audit of upgraded Musical & Guitar/Amp Plugin Picker Popovers!
+            {
+                auto auditRoot = outDir.getChildFile ("_picker_audit_tmp");
+                auditRoot.createDirectory();
+                te::Engine pEng { "PickerAudit" };
+                auto addMock = [&] (const char* name, const char* maker, const char* fmt, bool isInst)
+                {
+                    juce::PluginDescription d;
+                    d.name = name;
+                    d.manufacturerName = maker;
+                    d.pluginFormatName = fmt;
+                    d.isInstrument = isInst;
+                    d.fileOrIdentifier = juce::String (fmt) + "::" + name;
+                    d.uniqueId = d.fileOrIdentifier.hashCode();
+                    pEng.getPluginManager().knownPluginList.addType (d);
+                };
+                // Representative set mirroring Luke's studio library (with AU+VST3 pairs to test Best dedup!)
+                addMock ("Keyscape", "Spectrasonics", "VST3", true);
+                addMock ("Keyscape", "Spectrasonics", "AudioUnit", true);
+                addMock ("UADx Electra 88 Vintage Keys", "Universal Audio", "VST3", true);
+                addMock ("Analog Lab V", "Arturia", "VST3", true);
+                addMock ("Addictive Drums 2", "XLN Audio", "VST3", true);
+                addMock ("Addictive Drums 2", "XLN Audio", "AudioUnit", true);
+                addMock ("Addictive Keys", "XLN Audio", "VST3", true);
+                addMock ("Ample Guitar T", "Ample Sound", "VST3", true);
+                addMock ("Trilian", "Spectrasonics", "VST3", true);
+                addMock ("Acid V", "Arturia", "VST3", true);
+                addMock ("Omnisphere", "Spectrasonics", "VST3", true);
+                addMock ("LABS", "Spitfire Audio", "VST3", true);
+                addMock ("SWAM Cello", "Audio Modeling", "VST3", true);
+                addMock ("UADx Anthem Analog Synthesizer", "Universal Audio", "VST3", true);
+
+                addMock ("Morgan Amps Suite", "Neural DSP", "VST3", false);
+                addMock ("Morgan Amps Suite", "Neural DSP", "AudioUnit", false);
+                addMock ("Tone King Imperial MKII", "Neural DSP", "VST3", false);
+                addMock ("Archetype Plini X", "Neural DSP", "VST3", false);
+                addMock ("Mesa Boogie Mark IIC+ Suite", "Neural DSP", "VST3", false);
+                addMock ("Archetype Cory Wong X", "Neural DSP", "VST3", false);
+                addMock ("Archetype John Mayer X", "Neural DSP", "VST3", false);
+                addMock ("UADx Dream '65 Reverb Amp", "Universal Audio", "VST3", false);
+                addMock ("UADx Ruby '63 Top Boost", "Universal Audio", "VST3", false);
+                addMock ("UADx Paradise Guitar Studio", "Universal Audio", "VST3", false);
+                addMock ("Darkglass Ultra", "Neural DSP", "VST3", false);
+                addMock ("Melodyne", "Celemony", "VST3", false);
+                addMock ("UADx Topline Vocal Suite", "Universal Audio", "VST3", false);
+                addMock ("FabFilter Pro-Q 4", "FabFilter", "VST3", false);
+                addMock ("UADx 1176 FET Compressor", "Universal Audio", "VST3", false);
+                addMock ("UADx LA-2A Tube Compressor", "Universal Audio", "VST3", false);
+                addMock ("ValhallaVintageVerb", "Valhalla DSP", "VST3", false);
+                addMock ("H-Delay Stereo", "Waves", "VST3", false);
+                addMock ("Ozone 12", "iZotope", "VST3", false);
+
+                auto pEdit = te::createEmptyEdit (pEng, auditRoot.getChildFile ("p.tracktionedit"));
+                pEdit->ensureNumberOfAudioTracks (1);
+                auto* tr = te::getAudioTracks (*pEdit)[0];
+                auto saveComp = [&] (juce::Component& c, const juce::String& name)
+                {
+                    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
+                    juce::PNGImageFormat png;
+                    auto f = outDir.getChildFile (name);
+                    f.deleteFile();
+                    if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                        png.writeImageToStream (img, *os);
+                };
+
+                TabLogicPluginSlots::PluginPickerPopover instPop (*pEdit, tr, TabLogicPluginSlots::SlotKind::Instrument, nullptr, nullptr, nullptr);
+                instPop.resized();
+                saveComp (instPop, "13_picker_instruments.png");
+
+                TabLogicPluginSlots::PluginPickerPopover fxPop (*pEdit, tr, TabLogicPluginSlots::SlotKind::AudioFx, nullptr, nullptr, nullptr);
+                fxPop.selectCategoryForTest ("Guitar");
+                saveComp (fxPop, "14_picker_guitar_amps.png");
+
+                pEdit.reset();
+                auditRoot.deleteRecursively();
+            }
+
             std::_Exit (0);
         }
 
@@ -128,6 +206,22 @@ public:
         }
 
         mainWindow.reset (new MainWindow (getApplicationName()));
+
+        // Jarvis / macOS Shortcuts / CLI hands-free Logic Pro migration trigger:
+        //   "Prosody Studio" --migrate-logic "Idea 3"
+        if (args.size() >= 2 && args[0] == "--migrate-logic")
+        {
+            const juce::String songArg = args[1];
+            if (auto* mc = dynamic_cast<MainComponent*> (mainWindow->getContentComponent()))
+            {
+                juce::Component::SafePointer<MainComponent> safeMc (mc);
+                juce::Timer::callAfterDelay (900, [safeMc, songArg]
+                {
+                    if (safeMc != nullptr)
+                        safeMc->triggerJarvisLogicMigration (songArg, true);
+                });
+            }
+        }
     }
 
     void shutdown() override

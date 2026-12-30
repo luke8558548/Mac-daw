@@ -83,6 +83,7 @@ public:
     void createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl);
     void openWelcomeHub();
     void showWelcomeHubIfEnabled();
+    void triggerJarvisLogicMigration (const juce::String& songNameOrPath, bool autoStart = true);
     void requestCloseWithSavePrompt (std::function<void()> onConfirmQuit);
     bool isSessionDirty() const noexcept { return hasUnsavedChanges; }
     void markSessionClean();
@@ -374,6 +375,7 @@ private:
     void onPullTabletMix();
     void onImportMediaFile();
     void onImportLogicProject();
+    void onAutoMigrateLogicProject (const juce::File& preselectedLogicx = {}, bool autoStart = false);
     void onBounceMixToWav();
     void onBounceTrackInPlace (te::Clip* singleClip = nullptr);
     void onExportAllStems (bool includeTrackFx);

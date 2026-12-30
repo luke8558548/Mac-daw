@@ -74,6 +74,7 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     styleButton (filterAllBtn, kAmber.darker (0.25f));
     styleButton (filterInstBtn, kPanelBorder);
     styleButton (filterFxBtn, kPanelBorder);
+    styleButton (dedupeBtn, juce::Colour (0xff2e5c44));
     styleButton (audioSetButton, kPanelBorder);
     styleButton (playButton, kPurplePlay);
     styleButton (loadButton, kAmber.darker (0.2f));
@@ -86,6 +87,13 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     filterAllBtn.onClick         = [this] { setCategoryFilter (CategoryFilter::All); };
     filterInstBtn.onClick        = [this] { setCategoryFilter (CategoryFilter::Instruments); };
     filterFxBtn.onClick          = [this] { setCategoryFilter (CategoryFilter::AudioFx); };
+    dedupeBtn.onClick            = [this]
+    {
+        dedupeFormats = ! dedupeFormats;
+        dedupeBtn.setButtonText (dedupeFormats ? "Best (No Dupes)" : "All Formats");
+        dedupeBtn.setColour (juce::TextButton::buttonColourId, dedupeFormats ? juce::Colour (0xff2e5c44) : kPanelBorder);
+        refreshFilteredList();
+    };
     audioSetButton.onClick       = [this] { openAudioSettings(); };
     playButton.onClick           = [this] { toggleTransport(); };
     loadButton.onClick           = [this] { loadSelectedPlugin(); };
@@ -98,6 +106,7 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     addAndMakeVisible (filterAllBtn);
     addAndMakeVisible (filterInstBtn);
     addAndMakeVisible (filterFxBtn);
+    addAndMakeVisible (dedupeBtn);
     addAndMakeVisible (audioSetButton);
     addAndMakeVisible (playButton);
     addAndMakeVisible (loadButton);
@@ -105,12 +114,14 @@ PluginHostView::PluginHostView (te::Engine& engineToUse, te::Edit& editToUse)
     addAndMakeVisible (saveStateButton);
     addAndMakeVisible (loadStateButton);
 
-    searchBox.setTextToShowWhenEmpty ("Filter plugins (e.g. Waves, UAD, Keyscape)...", kMuted);
+    searchBox.setTextToShowWhenEmpty ("Search plugins, roles, guitar amps, or genres (e.g. keys, guitar, worship, morgan)...", kMuted);
     searchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff101613));
     searchBox.setColour (juce::TextEditor::textColourId, kCream);
     searchBox.setColour (juce::TextEditor::outlineColourId, kPanelBorder);
     searchBox.onTextChange = [this] { refreshFilteredList(); };
     addAndMakeVisible (searchBox);
+
+    rebuildRoleAndVibePills();
 
     pluginListBox.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff101613));
     pluginListBox.setColour (juce::ListBox::outlineColourId, kPanelBorder);
@@ -161,14 +172,46 @@ void PluginHostView::resized()
     filterInstBtn.setBounds (topRow.removeFromLeft (92));
     topRow.removeFromLeft (4);
     filterFxBtn.setBounds (topRow.removeFromLeft (80));
+    topRow.removeFromLeft (8);
+    dedupeBtn.setBounds (topRow.removeFromLeft (112));
     playButton.setBounds (topRow.removeFromRight (96));
     topRow.removeFromRight (6);
     audioSetButton.setBounds (topRow.removeFromRight (118));
 
-    area.removeFromTop (12);
-    searchBox.setBounds (area.removeFromTop (32));
-
     area.removeFromTop (10);
+    searchBox.setBounds (area.removeFromTop (30));
+
+    auto layoutRowBtns = [] (juce::Rectangle<int> row, juce::OwnedArray<juce::TextButton>& btns)
+    {
+        if (btns.isEmpty()) return;
+        const int gap = 4;
+        const int availW = juce::jmax (1, row.getWidth() - (btns.size() - 1) * gap);
+        juce::Array<int> ws;
+        int tot = 0;
+        for (auto* b : btns) { const int w = juce::jmax (42, b->getButtonText().length() * 7 + 18); ws.add (w); tot += w; }
+        int x = 0;
+        for (int i = 0; i < btns.size(); ++i)
+        {
+            const int bw = (i + 1 == btns.size())
+                ? juce::jmax (28, row.getWidth() - x)
+                : juce::jmax (28, (availW * ws[i]) / juce::jmax (1, tot));
+            btns[i]->setBounds (row.getX() + x, row.getY(), bw, row.getHeight());
+            x += bw + gap;
+        }
+    };
+
+    if (! roleFilterBtns.isEmpty())
+    {
+        area.removeFromTop (6);
+        layoutRowBtns (area.removeFromTop (24), roleFilterBtns);
+    }
+    if (! vibeFilterBtns.isEmpty())
+    {
+        area.removeFromTop (5);
+        layoutRowBtns (area.removeFromTop (22), vibeFilterBtns);
+    }
+
+    area.removeFromTop (8);
     auto bottomStatus = area.removeFromBottom (26);
     statusLabel.setBounds (bottomStatus);
 
@@ -209,11 +252,16 @@ void PluginHostView::paintListBoxItem (int rowNumber, juce::Graphics& g,
         g.fillRect (0, 0, 3, height);
     }
 
+    const auto kind = desc.isInstrument ? TabLogicPluginSlots::SlotKind::Instrument
+                                        : TabLogicPluginSlots::SlotKind::AudioFx;
+    const auto cat = TabLogicPluginSlots::classifyPluginCategory (desc, kind);
+    const auto sub = TabLogicPluginSlots::getPluginSubTag (desc, kind);
+
     g.setColour (kCream);
-    g.setFont (juce::FontOptions (13.5f, juce::Font::plain));
-    auto label = desc.name + "  [" + desc.pluginFormatName + "]  -  " + desc.manufacturerName;
-    if (desc.isInstrument)
-        label += "  (Instrument)";
+    g.setFont (juce::FontOptions (13.0f, juce::Font::plain));
+    auto label = desc.name + "  [" + desc.pluginFormatName + "]  -  " + desc.manufacturerName + "  |  " + cat;
+    if (sub.isNotEmpty())
+        label += " (" + sub + ")";
 
     g.drawText (label, 12, 0, width - 20, height, juce::Justification::centredLeft, true);
 }
@@ -499,17 +547,71 @@ void PluginHostView::startAsyncScan()
 void PluginHostView::setCategoryFilter (CategoryFilter filter)
 {
     categoryFilter = filter;
+    selectedRoleFilter = "All";
+    selectedVibeFilter = "All";
     filterAllBtn.setColour  (juce::TextButton::buttonColourId, filter == CategoryFilter::All         ? kAmber.darker (0.25f) : kPanelBorder);
     filterInstBtn.setColour (juce::TextButton::buttonColourId, filter == CategoryFilter::Instruments ? kPurplePlay           : kPanelBorder);
     filterFxBtn.setColour   (juce::TextButton::buttonColourId, filter == CategoryFilter::AudioFx     ? juce::Colour (0xff396049) : kPanelBorder);
+    rebuildRoleAndVibePills();
+    resized();
     refreshFilteredList();
+}
+
+void PluginHostView::rebuildRoleAndVibePills()
+{
+    roleFilterBtns.clear();
+    vibeFilterBtns.clear();
+
+    if (categoryFilter == CategoryFilter::All)
+        return;
+
+    const auto kind = (categoryFilter == CategoryFilter::Instruments)
+        ? TabLogicPluginSlots::SlotKind::Instrument
+        : TabLogicPluginSlots::SlotKind::AudioFx;
+
+    for (const auto& c : TabLogicPluginSlots::getCategoriesForKind (kind))
+    {
+        auto* b = new juce::TextButton (c);
+        const bool on = (c == selectedRoleFilter);
+        const bool isGtr = (kind == TabLogicPluginSlots::SlotKind::AudioFx && c == "Guitar");
+        b->setColour (juce::TextButton::buttonColourId, on ? (isGtr ? juce::Colour (0xff8c5124) : kRowSelected) : kPanelBorder);
+        b->setColour (juce::TextButton::textColourOffId, on ? kCream : kMuted);
+        b->onClick = [this, c]
+        {
+            selectedRoleFilter = c;
+            selectedVibeFilter = "All";
+            rebuildRoleAndVibePills();
+            resized();
+            refreshFilteredList();
+        };
+        roleFilterBtns.add (b);
+        addAndMakeVisible (b);
+    }
+
+    for (const auto& v : TabLogicPluginSlots::getVibesForSelection (kind, selectedRoleFilter))
+    {
+        auto* b = new juce::TextButton (v);
+        const bool on = (v == selectedVibeFilter);
+        b->setColour (juce::TextButton::buttonColourId, on ? kAmber.darker (0.35f) : kPanelBorder.darker (0.15f));
+        b->setColour (juce::TextButton::textColourOffId, on ? kCream : kMuted);
+        b->onClick = [this, v]
+        {
+            selectedVibeFilter = v;
+            rebuildRoleAndVibePills();
+            resized();
+            refreshFilteredList();
+        };
+        vibeFilterBtns.add (b);
+        addAndMakeVisible (b);
+    }
 }
 
 void PluginHostView::refreshFilteredList()
 {
     filteredPlugins.clear();
-    const auto query = searchBox.getText().trim().toLowerCase();
+    const auto query = searchBox.getText().trim();
 
+    std::vector<juce::PluginDescription> pool;
     for (const auto& desc : engine.getPluginManager().knownPluginList.getTypes())
     {
         if (categoryFilter == CategoryFilter::Instruments && ! desc.isInstrument)
@@ -517,14 +619,31 @@ void PluginHostView::refreshFilteredList()
         if (categoryFilter == CategoryFilter::AudioFx && desc.isInstrument)
             continue;
 
-        if (query.isEmpty()
-            || desc.name.toLowerCase().contains (query)
-            || desc.manufacturerName.toLowerCase().contains (query)
-            || desc.pluginFormatName.toLowerCase().contains (query))
+        const auto kind = desc.isInstrument ? TabLogicPluginSlots::SlotKind::Instrument
+                                            : TabLogicPluginSlots::SlotKind::AudioFx;
+        if (categoryFilter != CategoryFilter::All)
         {
-            filteredPlugins.add (desc);
+            if (! TabLogicPluginSlots::pluginMatchesCategory (desc, kind, selectedRoleFilter))
+                continue;
+            if (! TabLogicPluginSlots::pluginMatchesVibe (desc, kind, selectedRoleFilter, selectedVibeFilter))
+                continue;
         }
+        if (! TabLogicPluginSlots::matchesMultiWordQuery (desc, query))
+            continue;
+
+        pool.push_back (desc);
     }
+
+    std::sort (pool.begin(), pool.end(), [] (const auto& a, const auto& b)
+    {
+        return a.name.compareIgnoreCase (b.name) < 0;
+    });
+
+    if (dedupeFormats)
+        pool = TabLogicPluginSlots::dedupeBestPlugins (pool);
+
+    for (const auto& d : pool)
+        filteredPlugins.add (d);
 
     pluginListBox.updateContent();
     pluginListBox.repaint();

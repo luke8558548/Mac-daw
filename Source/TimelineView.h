@@ -26,6 +26,7 @@ namespace te = tracktion;
  */
 class TimelineView : public juce::Component,
                      public juce::FileDragAndDropTarget,
+                     private juce::ScrollBar::Listener,
                      private juce::Timer
 {
 public:
@@ -38,8 +39,12 @@ public:
     void setSelectedTrackIndex (int idx);
     int getSelectedTrackIndex() const noexcept { return selectedTrackIdx; }
     void setVisibleBars (double bars);
+    double getVisibleBars() const noexcept { return visibleBars; }
+    double getSongLengthBars() const;
+    double getSongLengthSeconds() const;
     void setTrackHeight (float h);
     void setScrollSeconds (double sec);
+    double getScrollSeconds() const noexcept { return scrollSec; }
     void toggleAutomation();
     bool isAutomationVisible() const noexcept { return showAutomation; }
     void setAutomationParam (AutomationParam p);
@@ -183,7 +188,10 @@ private:
     void showTrackHeaderContextMenu (int trackIdx);
 
     void timerCallback() override;
+    void scrollBarMoved (juce::ScrollBar* sb, double newRangeStart) override;
+    void syncHorizontalScrollBar();
     double getBpm() const;
+    double getSecPerBar() const;
     double getViewLengthSec() const;
     float timeToX (double seconds, float areaX, float areaW) const;
     double xToTime (float x, float areaX, float areaW) const;
@@ -340,6 +348,8 @@ private:
     juce::Label  vZoomLabel { {}, "V" };
     juce::Slider vZoomSlider;
     juce::Label  zoomLabel;
+    juce::ScrollBar hScrollBar { false };
+    bool suppressHScrollCallback = false;
 
     DragMode dragMode = DragMode::None;
     te::Clip* draggedClip = nullptr;

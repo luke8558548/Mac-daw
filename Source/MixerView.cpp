@@ -764,9 +764,14 @@ MixerView::MixerView (te::Edit& editToUse)
         b.onClick = [this, f] { setViewFilter (f); };
         addAndMakeVisible (b);
     };
-    setupFilterBtn (filterAllBtn,    ViewFilter::All);
-    setupFilterBtn (filterTracksBtn, ViewFilter::TracksOnly);
-    setupFilterBtn (filterBusesBtn,  ViewFilter::BusesOnly);
+    setupFilterBtn (filterAllBtn,     ViewFilter::All);
+    setupFilterBtn (filterAudioBtn,   ViewFilter::AudioOnly);
+    setupFilterBtn (filterInstBtn,    ViewFilter::InstOnly);
+    setupFilterBtn (filterBusesBtn,   ViewFilter::BusesOnly);
+    setupFilterBtn (filterGuitarsBtn, ViewFilter::Guitars);
+    setupFilterBtn (filterKeysBtn,    ViewFilter::Keys);
+    setupFilterBtn (filterDrumsBtn,   ViewFilter::Drums);
+    setupFilterBtn (filterVocalsBtn,  ViewFilter::Vocals);
 
     popOutBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
     popOutBtn.setTooltip ("Open Mixer in a separate window for dual-monitor setups (Cmd+2)");
@@ -794,9 +799,19 @@ MixerView::MixerView (te::Edit& editToUse)
 void MixerView::setViewFilter (ViewFilter f)
 {
     viewFilter = f;
-    filterAllBtn.setColour    (juce::TextButton::buttonColourId, viewFilter == ViewFilter::All        ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark);
-    filterTracksBtn.setColour (juce::TextButton::buttonColourId, viewFilter == ViewFilter::TracksOnly ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark);
-    filterBusesBtn.setColour  (juce::TextButton::buttonColourId, viewFilter == ViewFilter::BusesOnly  ? juce::Colour (0xff275d73)  : TabLogicTheme::kPanelDark);
+    auto mark = [] (juce::TextButton& b, bool on, juce::Colour onCol)
+    {
+        b.setColour (juce::TextButton::buttonColourId, on ? onCol : TabLogicTheme::kPanelDark);
+        b.setColour (juce::TextButton::textColourOffId, on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream);
+    };
+    mark (filterAllBtn,     viewFilter == ViewFilter::All,       TabLogicTheme::kMenuActive);
+    mark (filterAudioBtn,   viewFilter == ViewFilter::AudioOnly, TabLogicTheme::kMenuActive);
+    mark (filterInstBtn,    viewFilter == ViewFilter::InstOnly,  TabLogicTheme::kPlaySurfaceBdr);
+    mark (filterBusesBtn,   viewFilter == ViewFilter::BusesOnly, juce::Colour (0xff275d73));
+    mark (filterGuitarsBtn, viewFilter == ViewFilter::Guitars,   juce::Colour (0xff8c5124));
+    mark (filterKeysBtn,    viewFilter == ViewFilter::Keys,      TabLogicTheme::kForestAccent);
+    mark (filterDrumsBtn,   viewFilter == ViewFilter::Drums,     juce::Colour (0xff8f3d35));
+    mark (filterVocalsBtn,  viewFilter == ViewFilter::Vocals,    juce::Colour (0xff8c3f58));
     rebuildStrips();
 }
 
@@ -891,10 +906,33 @@ void MixerView::rebuildStrips()
         stripContainer.addAndMakeVisible (s);
     };
 
+    auto matchesTrackFilter = [this] (te::AudioTrack* t) -> bool
+    {
+        if (t == nullptr) return false;
+        if (viewFilter == ViewFilter::All || viewFilter == ViewFilter::TracksOnly) return true;
+        if (viewFilter == ViewFilter::BusesOnly) return false;
+        const bool isAud = TabLogicPluginSlots::isAudioTrack (*t);
+        if (viewFilter == ViewFilter::AudioOnly) return isAud;
+        if (viewFilter == ViewFilter::InstOnly)  return ! isAud;
+        const auto nm = t->getName().toLowerCase();
+        if (viewFilter == ViewFilter::Guitars)
+            return nm.contains ("guitar") || nm.contains ("gtr") || nm.contains ("acoustic")
+                || nm.contains ("mesa") || nm.contains ("morgan") || nm.contains ("plini") || nm.contains ("tone king");
+        if (viewFilter == ViewFilter::Keys)
+            return nm.contains ("key") || nm.contains ("piano") || nm.contains ("pad") || nm.contains ("synth")
+                || nm.contains ("labs") || nm.contains ("moog") || nm.contains ("ba-1") || nm.contains ("organ") || nm.contains ("string");
+        if (viewFilter == ViewFilter::Drums)
+            return nm.contains ("drum") || nm.contains ("kick") || nm.contains ("snare") || nm.contains ("perc") || nm.contains ("hat") || nm.contains ("bass");
+        if (viewFilter == ViewFilter::Vocals)
+            return nm.contains ("vox") || nm.contains ("vocal") || nm.contains ("bgv") || nm.contains ("choir") || nm.contains ("lead");
+        return true;
+    };
+
     if (viewFilter != ViewFilter::BusesOnly)
         for (int i = 0; i < musical.size(); ++i)
-            addStrip (musical[i], i);
-    if (viewFilter != ViewFilter::TracksOnly)
+            if (matchesTrackFilter (musical[i]))
+                addStrip (musical[i], i);
+    if (viewFilter == ViewFilter::All || viewFilter == ViewFilter::BusesOnly)
         for (int i = 0; i < auxBuses.size(); ++i)
             addStrip (auxBuses[i], musical.size() + i);
 
@@ -910,11 +948,20 @@ void MixerView::resized()
 {
     auto a = getLocalBounds();
     auto topBar = a.removeFromTop (24).reduced (4, 2);
-    filterAllBtn.setBounds    (topBar.removeFromLeft (44));
-    topBar.removeFromLeft (4);
-    filterTracksBtn.setBounds (topBar.removeFromLeft (56));
-    topBar.removeFromLeft (4);
-    filterBusesBtn.setBounds  (topBar.removeFromLeft (56));
+    auto placeFilter = [&topBar] (juce::TextButton& b, int w)
+    {
+        b.setBounds (topBar.removeFromLeft (w));
+        topBar.removeFromLeft (3);
+    };
+    placeFilter (filterAllBtn,     38);
+    placeFilter (filterAudioBtn,   48);
+    placeFilter (filterInstBtn,    42);
+    placeFilter (filterBusesBtn,   48);
+    topBar.removeFromLeft (6);
+    placeFilter (filterGuitarsBtn, 56);
+    placeFilter (filterKeysBtn,    44);
+    placeFilter (filterDrumsBtn,   50);
+    placeFilter (filterVocalsBtn,  52);
     popOutBtn.setVisible (onPopOutMixer != nullptr);
     if (onPopOutMixer != nullptr)
         popOutBtn.setBounds (topBar.removeFromRight (74));

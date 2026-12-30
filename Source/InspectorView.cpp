@@ -1149,8 +1149,12 @@ void InspectorView::refreshFromEdit()
             }
         }
         if (! headerTitle.isBeingEdited())
-            headerTitle.setText ("T" + juce::String (selectedTrackIdx + 1) + "  " + t->getName(),
+        {
+            const double latMs = TabLogicPluginSlots::getTrackLatencyMs (*t);
+            const juce::String latBadge = (latMs >= 1.0) ? ("  [" + juce::String (latMs, 1) + "ms]") : "";
+            headerTitle.setText ("T" + juce::String (selectedTrackIdx + 1) + "  " + t->getName() + latBadge,
                                  juce::dontSendNotification);
+        }
         if (! trackStripTitle.isBeingEdited())
             trackStripTitle.setText (t->getName(), juce::dontSendNotification);
 
@@ -1164,14 +1168,23 @@ void InspectorView::refreshFromEdit()
             instSlot.kind = TabLogicPluginSlots::SlotKind::AudioInput;
             const auto inLbl = TabLogicPluginSlots::getTrackAudioInputLabel (edit, *t);
             instSlot.setSlotState (inLbl, ! inLbl.contains ("None"), false);
+            instSlot.setTooltip ("Audio Input Source (click to switch preamp/interface channel)");
         }
         else
         {
             instSlot.kind = TabLogicPluginSlots::SlotKind::Instrument;
             if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*t))
+            {
+                const double iLat = TabLogicPluginSlots::getPluginLatencyMs (inst);
                 instSlot.setSlotState (inst->getName(), true, ! inst->isEnabled());
+                instSlot.setTooltip (inst->getName() + " [" + inst->desc.pluginFormatName + "]"
+                                     + "  |  Latency: " + juce::String (iLat, 1) + " ms");
+            }
             else
+            {
                 instSlot.setSlotState ("+ Instrument", false, false);
+                instSlot.setTooltip ("Click to load VST3 / AU Software Instrument");
+            }
         }
 
         auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
@@ -1185,11 +1198,18 @@ void InspectorView::refreshFromEdit()
                 const auto scName = ProsodySidechainRouter::getPluginSidechainName (edit, *fxs[s]);
                 if (scName.isNotEmpty())
                     fxDisp += " [SC: " + scName.substring (0, 8) + "]";
+                const double fLat = TabLogicPluginSlots::getPluginLatencyMs (fxs[s]);
                 slot.setSlotState (fxDisp, true, ! fxs[s]->isEnabled());
+                slot.setTooltip (fxs[s]->getName() + " [" + fxs[s]->desc.pluginFormatName + "]"
+                                 + "  |  Latency: " + juce::String (fLat, 1) + " ms"
+                                 + "  (Drag sideways for Wet/Dry Mix, drag up/down to reorder)");
                 slot.bindMixPlugin (fxs[s]);
             }
             else
+            {
                 slot.setSlotState ("+ Audio FX", false, false);
+                slot.setTooltip ("Click to add Guitar Amp, EQ, Compressor, Reverb, Delay or Vocal FX");
+            }
         }
 
         busKnobBank.bind (t);

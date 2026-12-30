@@ -15,6 +15,7 @@
 #include "AudioTakesAndFades.h"
 #include "FlexWarpEngine.h"
 #include "LogicProjectImporter.h"
+#include "LogicMigrationBridge.h"
 #include "TrackFreezeEngine.h"
 #include "TrackVersions.h"
 #include "AudioStemMidiEngine.h"
@@ -2728,6 +2729,289 @@ namespace TabLogicSelfTest
                                                              "markerUndo=" + juce::String (mkUndoOk ? 1 : 0)
                                                              + ", eqUndo=" + juce::String (eqUndoOk ? 1 : 0)
                                                              + ", sendUndo=" + juce::String (sendUndoOk ? 1 : 0));
+                                                }
+
+                                                // 5F. Musical Role, Guitar/Amp, Genre/Vibe & Best-Format Dedup Plugin Picker Tests
+                                                {
+                                                    auto makeDesc = [] (const char* name, const char* maker, const char* fmt, bool isInst)
+                                                    {
+                                                        juce::PluginDescription d;
+                                                        d.name = name;
+                                                        d.manufacturerName = maker;
+                                                        d.pluginFormatName = fmt;
+                                                        d.isInstrument = isInst;
+                                                        return d;
+                                                    };
+
+                                                    const auto dKeyscape = makeDesc ("Keyscape", "Spectrasonics", "VST3", true);
+                                                    const auto dGtrInst  = makeDesc ("Ample Guitar T", "Ample Sound", "VST3", true);
+                                                    const auto dBassInst = makeDesc ("Trilian", "Spectrasonics", "VST3", true);
+                                                    const auto dDrums    = makeDesc ("Addictive Drums 2", "XLN Audio", "VST3", true);
+                                                    const auto dPads     = makeDesc ("Omnisphere", "Spectrasonics", "VST3", true);
+                                                    const auto dStrings  = makeDesc ("SWAM Cello", "Audio Modeling", "VST3", true);
+                                                    const auto dSynth    = makeDesc ("UADx Anthem Analog Synthesizer", "Universal Audio", "VST3", true);
+
+                                                    const bool instCatsOk =
+                                                        TabLogicPluginSlots::classifyPluginCategory (dKeyscape, TabLogicPluginSlots::SlotKind::Instrument) == "Keys"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dGtrInst,  TabLogicPluginSlots::SlotKind::Instrument) == "Guitar"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dBassInst, TabLogicPluginSlots::SlotKind::Instrument) == "Bass"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dDrums,    TabLogicPluginSlots::SlotKind::Instrument) == "Drums"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dPads,     TabLogicPluginSlots::SlotKind::Instrument) == "Pads"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dStrings,  TabLogicPluginSlots::SlotKind::Instrument) == "Strings"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dSynth,    TabLogicPluginSlots::SlotKind::Instrument) == "Synths"
+                                                        && TabLogicPluginSlots::pluginMatchesVibe (dKeyscape, TabLogicPluginSlots::SlotKind::Instrument, "All", "Worship")
+                                                        && TabLogicPluginSlots::pluginMatchesVibe (dSynth,    TabLogicPluginSlots::SlotKind::Instrument, "All", "Pop / 80s");
+
+                                                    const auto dMorgan   = makeDesc ("Morgan Amps Suite", "Neural DSP", "VST3", false);
+                                                    const auto dToneKing = makeDesc ("Tone King Imperial MKII", "Neural DSP", "VST3", false);
+                                                    const auto dMesa     = makeDesc ("Mesa Boogie Mark IIC+ Suite", "Neural DSP", "VST3", false);
+                                                    const auto dDream65  = makeDesc ("UADx Dream '65 Reverb Amp", "Universal Audio", "VST3", false);
+                                                    const auto dParadise = makeDesc ("UADx Paradise Guitar Studio", "Universal Audio", "VST3", false);
+                                                    const auto dDarkgl   = makeDesc ("Darkglass Ultra", "Neural DSP", "VST3", false);
+                                                    const auto dTopline  = makeDesc ("UADx Topline Vocal Suite", "Universal Audio", "VST3", false);
+                                                    const auto dAmpex    = makeDesc ("UADx Ampex ATR-102", "Universal Audio", "VST3", false);
+                                                    const auto dValDel   = makeDesc ("ValhallaDelay", "Valhalla DSP", "VST3", false);
+                                                    const auto dValRev   = makeDesc ("ValhallaVintageVerb", "Valhalla DSP", "VST3", false);
+                                                    const auto dOzone    = makeDesc ("Ozone 12", "iZotope", "VST3", false);
+
+                                                    const bool fxCatsOk =
+                                                        TabLogicPluginSlots::classifyPluginCategory (dMorgan,   TabLogicPluginSlots::SlotKind::AudioFx) == "Guitar"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dToneKing, TabLogicPluginSlots::SlotKind::AudioFx) == "Guitar"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dMesa,     TabLogicPluginSlots::SlotKind::AudioFx) == "Guitar"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dDream65,  TabLogicPluginSlots::SlotKind::AudioFx) == "Guitar"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dParadise, TabLogicPluginSlots::SlotKind::AudioFx) == "Guitar"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dDarkgl,   TabLogicPluginSlots::SlotKind::AudioFx) == "Bass"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dTopline,  TabLogicPluginSlots::SlotKind::AudioFx) == "Vocals"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dAmpex,    TabLogicPluginSlots::SlotKind::AudioFx) == "Mod/Tape"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dValDel,   TabLogicPluginSlots::SlotKind::AudioFx) == "Delay"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dValRev,   TabLogicPluginSlots::SlotKind::AudioFx) == "Reverb"
+                                                        && TabLogicPluginSlots::classifyPluginCategory (dOzone,    TabLogicPluginSlots::SlotKind::AudioFx) == "Master"
+                                                        && TabLogicPluginSlots::pluginMatchesVibe (dMorgan, TabLogicPluginSlots::SlotKind::AudioFx, "Guitar", "Clean / Worship")
+                                                        && TabLogicPluginSlots::pluginMatchesVibe (dMesa,   TabLogicPluginSlots::SlotKind::AudioFx, "Guitar", "High Gain")
+                                                        && TabLogicPluginSlots::matchesMultiWordQuery (dToneKing, "guitar worship");
+
+                                                    // Verify Best-Format Deduplication prefers VST3 over AU
+                                                    std::vector<juce::PluginDescription> dupes = {
+                                                        makeDesc ("Acid V", "Arturia", "AudioUnit", true),
+                                                        makeDesc ("Acid V", "Arturia", "VST3", true),
+                                                        makeDesc ("Keyscape", "Spectrasonics", "AudioUnit", true)
+                                                    };
+                                                    const auto deduped = TabLogicPluginSlots::dedupeBestPlugins (dupes);
+                                                    const bool dedupeOk = (deduped.size() == 2
+                                                                           && deduped[0].name == "Acid V"
+                                                                           && deduped[0].pluginFormatName == "VST3"
+                                                                           && deduped[1].name == "Keyscape");
+
+                                                    r.check (instCatsOk && fxCatsOk && dedupeOk,
+                                                             "Musical Plugin Picker: Instrument Roles, Guitar Amps, Vibes & Best-Format Deduplication",
+                                                             "instCats=" + juce::String (instCatsOk ? 1 : 0)
+                                                             + ", fxCats=" + juce::String (fxCatsOk ? 1 : 0)
+                                                             + ", dedupe=" + juce::String (dedupeOk ? 1 : 0));
+                                                }
+
+                                                // 5G. Full-Song Bar Capacity (175+ Bars) + Logic Pro DAW Integration (Companion Discovery, MIDI Region Grouping, Strip Tagging & Role Matching)
+                                                {
+                                                    // 1. Companion .logicx discovery across sibling subfolders ("Idea 3 Export" -> "Retreat/Idea 3.logicx")
+                                                    auto compRoot = tmpDir.getChildFile ("CompanionTest");
+                                                    auto exportDir = compRoot.getChildFile ("Idea 3 Export");
+                                                    auto nestedLogic = compRoot.getChildFile ("Retreat - idea 1").getChildFile ("Idea 3.logicx");
+                                                    exportDir.createDirectory();
+                                                    nestedLogic.getChildFile ("Alternatives/000").createDirectory();
+                                                    nestedLogic.getChildFile ("Alternatives/000/MetaData.plist").replaceWithText (
+                                                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                                        "<plist version=\"1.0\"><dict>"
+                                                        "<key>BeatsPerMinute</key><real>140.0</real>"
+                                                        "<key>SongKey</key><string>C</string>"
+                                                        "<key>SongGenderKey</key><string>major</string>"
+                                                        "<key>SongSignatureNumerator</key><integer>4</integer>"
+                                                        "<key>SongSignatureDenominator</key><integer>4</integer>"
+                                                        "</dict></plist>");
+
+                                                    const auto foundCompanion = LogicProjectImporter::findCompanionLogicxForFolder (exportDir);
+                                                    const bool companionOk = (foundCompanion == nestedLogic);
+
+                                                    // 2. Logic ProjectData strip tagging + A/B compare duplicate skip
+                                                    const auto mockPd = nestedLogic.getChildFile ("Alternatives/000/ProjectData");
+                                                    juce::String pdData;
+                                                    pdData << "Header... Audio 4 ... 46ia\x02\x00"
+                                                           << "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+                                                           << "<key>manufacturer</key><integer>1313096528</integer>"
+                                                           << "<key>name</key><string>Morgan</string>"
+                                                           << "<key>subtype</key><integer>1313685843</integer>"
+                                                           << "<key>type</key><integer>1635085670</integer></dict></plist>\n"
+                                                           // Immediate A/B compare duplicate (no 46ia!) - must be skipped!
+                                                           << "1234567890"
+                                                           << "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+                                                           << "<key>manufacturer</key><integer>1313096528</integer>"
+                                                           << "<key>name</key><string>Morgan</string>"
+                                                           << "<key>subtype</key><integer>1313685843</integer>"
+                                                           << "<key>type</key><integer>1635085670</integer></dict></plist>\n"
+                                                           << "... Inst 2 ... 46ia\x02\x00"
+                                                           << "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+                                                           << "<key>manufacturer</key><integer>1196381015</integer>"
+                                                           << "<key>name</key><string>Keyscape</string>"
+                                                           << "<key>subtype</key><integer>1265857646</integer>"
+                                                           << "<key>type</key><integer>1635085685</integer></dict></plist>\n";
+                                                    mockPd.replaceWithText (pdData);
+                                                    const auto parsedBlocks = LogicChannelStripImporter::extractEmbeddedAuPresets (mockPd);
+                                                    const bool stripParseOk = (parsedBlocks.size() == 2
+                                                                               && parsedBlocks[0].channelStripTag == "Audio 4"
+                                                                               && parsedBlocks[1].channelStripTag == "Inst 2");
+
+                                                    // 3. Multi-region Logic .mid grouping + 175-bar timeline scroll/zoom verification!
+                                                    juce::MidiFile bigMid;
+                                                    bigMid.setTicksPerQuarterNote (480);
+                                                    juce::MidiMessageSequence bigCond, ks1, ks2, dr1;
+                                                    bigCond.addEvent (juce::MidiMessage::tempoMetaEvent (428571), 0.0); // 140 BPM
+                                                    ks1.addEvent (juce::MidiMessage::textMetaEvent (3, "Keyscape "), 0.0);
+                                                    ks1.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0.0);
+                                                    ks1.addEvent (juce::MidiMessage::noteOff (1, 60), 480.0 * 4.0);
+                                                    ks2.addEvent (juce::MidiMessage::textMetaEvent (3, "Keyscape "), 0.0);
+                                                    ks2.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 480.0 * 4.0 * 160.0); // Bar 161!
+                                                    ks2.addEvent (juce::MidiMessage::noteOff (1, 64), 480.0 * 4.0 * 162.0);
+                                                    dr1.addEvent (juce::MidiMessage::textMetaEvent (3, "Drums"), 0.0);
+                                                    dr1.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 110), 480.0 * 4.0 * 100.0);
+                                                    dr1.addEvent (juce::MidiMessage::noteOff (10, 36), 480.0 * 4.0 * 101.0);
+                                                    bigMid.addTrack (bigCond); bigMid.addTrack (ks1); bigMid.addTrack (ks2); bigMid.addTrack (dr1);
+                                                    {
+                                                        juce::FileOutputStream fos (exportDir.getChildFile ("Idea 3 midi.mid"));
+                                                        bigMid.writeTo (fos, 1);
+                                                    }
+
+                                                    auto bigEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("big_song_175.tracktionedit"));
+                                                    juce::AudioFormatManager bigFm;
+                                                    bigFm.registerBasicFormats();
+                                                    const auto bigImpRes = LogicProjectImporter::importIntoEdit (*bigEdit, exportDir, bigFm, true);
+                                                    const bool groupedMidiOk = (bigImpRes.ok
+                                                                                && bigImpRes.midiTracksCreated == 2
+                                                                                && std::abs (bigImpRes.detectedBpm - 140.0) < 0.2
+                                                                                && bigImpRes.detectedKey == "C major");
+
+                                                    TimelineView bigTl (*bigEdit);
+                                                    bigTl.setSize (1200, 500);
+                                                    const double songBars = bigTl.getSongLengthBars();
+                                                    bigTl.setVisibleBars (96.0);
+                                                    bigTl.setScrollSeconds (150.0); // ~87 bars at 140 BPM (way past old 32-bar cap!)
+                                                    const bool barsOk = (songBars >= 180.0
+                                                                         && bigTl.getVisibleBars() >= 95.0
+                                                                         && bigTl.getScrollSeconds() >= 149.0);
+
+                                                    // 4. Role-based Logic plugin matching (Bass->Parallax, Drums->Addictive Drums, Cello->SWAM, Acoustic protected!)
+                                                    LogicChannelStripImporter::ExtractedLogicPlugin epParallax { {}, "Parallax X", "Neural DSP", "aumf", false, {}, "Audio 7" };
+                                                    LogicChannelStripImporter::ExtractedLogicPlugin epDrums    { {}, "Addictive Drums 2", "XLN Audio", "aumu", true, {}, "Inst 7" };
+                                                    LogicChannelStripImporter::ExtractedLogicPlugin epCello    { {}, "SWAM Cello", "Audio Modeling", "aumu", true, {}, "Inst 4" };
+                                                    LogicChannelStripImporter::ExtractedLogicPlugin epMesa     { {}, "Mesa Boogie Mark IIC+ Suite", "Neural DSP", "aumf", false, {}, "Audio 1" };
+                                                    const bool roleMatchOk =
+                                                        LogicProjectImporter::scoreTrackToExtractedPlugin ("Bass_1", false, epParallax) >= 80
+                                                        && LogicProjectImporter::scoreTrackToExtractedPlugin ("Drums", true, epDrums) >= 80
+                                                        && LogicProjectImporter::scoreTrackToExtractedPlugin ("Cello", true, epCello) >= 80
+                                                        && LogicProjectImporter::scoreTrackToExtractedPlugin ("Guitar - Mesa - Lead", false, epMesa) >= 100
+                                                        && LogicProjectImporter::scoreTrackToExtractedPlugin ("Acoustic", false, epMesa) == 0;
+
+                                                    r.check (companionOk && stripParseOk && groupedMidiOk && barsOk && roleMatchOk,
+                                                             "Logic DAW Integration & Unlimited Song Bars (175+ Bars, Companion .logicx, Strip Tags & Role Match)",
+                                                             "comp=" + juce::String (companionOk ? 1 : 0)
+                                                             + ", strips=" + juce::String (stripParseOk ? 1 : 0)
+                                                             + ", midiGrp=" + juce::String (groupedMidiOk ? 1 : 0)
+                                                             + ", bars=" + juce::String (songBars, 0)
+                                                             + ", role=" + juce::String (roleMatchOk ? 1 : 0));
+                                                }
+
+                                                // 5H. Logic Auto-Migration Bridge (Stock FX Substitution, Tone/Pan Learning, Muted [Recreate] Track) + Pre-Fader Sends + Mixer Filter!
+                                                {
+                                                    auto migRoot = tmpDir.getChildFile ("MigrationBridgeTest");
+                                                    auto migLogic = migRoot.getChildFile ("WorshipSong.logicx");
+                                                    auto migStems = migRoot.getChildFile ("WorshipSong Export");
+                                                    migLogic.getChildFile ("Alternatives/000").createDirectory();
+                                                    migStems.createDirectory();
+                                                    migLogic.getChildFile ("Alternatives/000/MetaData.plist").replaceWithText (
+                                                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                                        "<plist version=\"1.0\"><dict>"
+                                                        "<key>BeatsPerMinute</key><real>74.0</real>"
+                                                        "<key>SampleRate</key><integer>96000</integer>"
+                                                        "<key>SongKey</key><string>G</string>"
+                                                        "<key>SongGenderKey</key><string>major</string>"
+                                                        "</dict></plist>");
+                                                    migLogic.getChildFile ("Alternatives/000/ProjectData").replaceWithText (
+                                                        "Audio 1 ... Channel EQ ... Inst 1 ... Alchemy ... Output 1 ... Mastering");
+
+                                                    // Write a left-panned Guitar WAV + a bounced Alchemy Pad WAV
+                                                    auto writeTestStereoWav = [] (const juce::File& dst, float gainL, float gainR)
+                                                    {
+                                                        juce::AudioBuffer<float> buf (2, 48000);
+                                                        for (int i = 0; i < 48000; ++i)
+                                                        {
+                                                            const float s = std::sin (2.0f * juce::MathConstants<float>::pi * 220.0f * static_cast<float> (i) / 48000.0f);
+                                                            buf.setSample (0, i, s * gainL);
+                                                            buf.setSample (1, i, s * gainR);
+                                                        }
+                                                        juce::WavAudioFormat wf;
+                                                        std::unique_ptr<juce::OutputStream> os (dst.createOutputStream());
+                                                        if (auto w = wf.createWriterFor (os, juce::AudioFormatWriterOptions()
+                                                                                                .withSampleRate (48000.0)
+                                                                                                .withNumChannels (2)
+                                                                                                .withBitsPerSample (24)))
+                                                            w->writeFromAudioSampleBuffer (buf, 0, 48000);
+                                                    };
+                                                    writeTestStereoWav (migStems.getChildFile ("Guitar - Lead.wav"), 0.50f, 0.05f);
+                                                    writeTestStereoWav (migStems.getChildFile ("Alchemy Pad.wav"),   0.25f, 0.25f);
+
+                                                    const auto plan = LogicMigrationBridge::analyzeLogicProject (fEng, migLogic);
+                                                    const bool planOk = (plan.valid
+                                                                         && plan.sampleRateHz == 96000
+                                                                         && plan.hasLogicMastering
+                                                                         && ! plan.stockFx.empty()
+                                                                         && ! plan.stockInstruments.empty());
+
+                                                    auto migEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("mig_bridge.tracktionedit"));
+                                                    juce::AudioFormatManager migFm;
+                                                    migFm.registerBasicFormats();
+                                                    const auto migRes = LogicMigrationBridge::executeSmartMigration (
+                                                        *migEdit, plan, migStems, migFm, true, true, true, true);
+
+                                                    bool learnedLeftPanOk = false;
+                                                    bool mutedRecreateOk  = false;
+                                                    bool preFaderSendOk   = false;
+                                                    for (auto* tr : TrackSendsState::getMusicalTracks (*migEdit))
+                                                    {
+                                                        if (tr == nullptr) continue;
+                                                        if (tr->getName().containsIgnoreCase ("Guitar - Lead"))
+                                                        {
+                                                            if (auto* vp = tr->getVolumePlugin())
+                                                                learnedLeftPanOk = (vp->getPan() < -0.5f);
+
+                                                            // Verify Pre-Fader Aux Send moves AuxSendPlugin BEFORE VolumeAndPanPlugin!
+                                                            auto st = TrackSendsState::loadFromTrack (*tr);
+                                                            st.slots[0].busIndex = 0;
+                                                            st.slots[0].gainDb   = -6.0;
+                                                            st.slots[0].enabled  = true;
+                                                            st.slots[0].preFader = true;
+                                                            TrackSendsState::saveToTrack (*tr, st);
+                                                            int sendIdx = -1, volIdx = tr->pluginList.indexOf (tr->getVolumePlugin());
+                                                            for (int pi = 0; pi < tr->pluginList.size(); ++pi)
+                                                                if (dynamic_cast<te::AuxSendPlugin*> (tr->pluginList[pi]) != nullptr)
+                                                                    sendIdx = pi;
+                                                            preFaderSendOk = (sendIdx >= 0 && volIdx >= 0 && sendIdx < volIdx);
+                                                        }
+                                                        if (tr->getName().containsIgnoreCase ("[Recreate]"))
+                                                            mutedRecreateOk = tr->isMuted (false);
+                                                    }
+
+                                                    const auto jarvisCmd = StudioRemoteServer::parseQueryString ("c=migrate_logic&a=Idea%203&b=auto");
+                                                    const bool jarvisOk = (jarvisCmd.cmd == "migrate_logic"
+                                                                           && jarvisCmd.a == "Idea 3"
+                                                                           && jarvisCmd.b == "auto"
+                                                                           && LogicMigrationBridge::findLogicProjectByNameOrPath (migLogic.getFullPathName()) == migLogic);
+
+                                                    r.check (planOk && migRes.ok && migRes.enabledMasterAssistant
+                                                             && learnedLeftPanOk && mutedRecreateOk && preFaderSendOk && jarvisOk,
+                                                             "Logic Auto-Migration Bridge (Stock FX, Pan Learning, Muted [Recreate], Jarvis API) & Pre-Fader Sends",
+                                                             "plan=" + juce::String (planOk ? 1 : 0)
+                                                             + ", master=" + juce::String (migRes.enabledMasterAssistant ? 1 : 0)
+                                                             + ", pan=" + juce::String (learnedLeftPanOk ? 1 : 0)
+                                                             + ", recreate=" + juce::String (mutedRecreateOk ? 1 : 0)
+                                                             + ", preFader=" + juce::String (preFaderSendOk ? 1 : 0)
+                                                             + ", jarvis=" + juce::String (jarvisOk ? 1 : 0));
                                                 }
                                             }
                                         }

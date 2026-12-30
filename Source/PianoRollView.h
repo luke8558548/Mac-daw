@@ -133,7 +133,7 @@ private:
     // Chunkier Logic Pro default note size on first open! (full 7-octave range C1..C7)
     static constexpr int    kMinNote   = 24;   // C1
     static constexpr int    kMaxNote   = 108;  // C7
-    static constexpr double kMaxBeats  = 128.0; // 32 bars
+    double getMaxBeats() const;
     double pixelsPerBeat = 76.0; // 20 .. 220 px/beat
     float  rowHeightPx   = 20.0f; // 10 .. 34 px/row (chunky default!)
     double scrollBeats   = 0.0;

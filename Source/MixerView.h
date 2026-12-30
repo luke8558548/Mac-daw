@@ -26,7 +26,7 @@ class MixerView : public juce::Component,
                   private juce::Timer
 {
 public:
-    enum class ViewFilter { All, TracksOnly, BusesOnly };
+    enum class ViewFilter { All, TracksOnly, BusesOnly, AudioOnly, InstOnly, Guitars, Keys, Drums, Vocals };
 
     explicit MixerView (te::Edit& editToUse);
     ~MixerView() override;
@@ -143,10 +143,16 @@ private:
     int selectedTrackIdx = 0;
     int stripWidthPx = 136; // Pinch-to-zoom 102 .. 176 px!
     ViewFilter viewFilter = ViewFilter::All;
-    juce::TextButton filterAllBtn    { "All" };
-    juce::TextButton filterTracksBtn { "Tracks" };
-    juce::TextButton filterBusesBtn  { "Buses" };
-    juce::TextButton popOutBtn       { "Pop Out" };
+    juce::TextButton filterAllBtn     { "All" };
+    juce::TextButton filterAudioBtn   { "Audio" };
+    juce::TextButton filterInstBtn    { "Inst" };
+    juce::TextButton filterTracksBtn  { "Tracks" };
+    juce::TextButton filterBusesBtn   { "Buses" };
+    juce::TextButton filterGuitarsBtn { "Guitars" };
+    juce::TextButton filterKeysBtn    { "Keys" };
+    juce::TextButton filterDrumsBtn   { "Drums" };
+    juce::TextButton filterVocalsBtn  { "Vocals" };
+    juce::TextButton popOutBtn        { "Pop Out" };
     juce::Viewport viewport;
     juce::Component stripContainer;
     juce::OwnedArray<Strip> strips;

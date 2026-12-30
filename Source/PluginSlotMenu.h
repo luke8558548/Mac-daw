@@ -29,6 +29,7 @@ namespace TabLogicPluginSlots
     enum class SlotKind { MidiFx, Instrument, AudioInput, AudioFx };
 
     struct SlotButton : public juce::Component,
+                        public juce::SettableTooltipClient,
                         private juce::Timer
     {
         ~SlotButton() override { stopTimer(); }
@@ -530,42 +531,381 @@ namespace TabLogicPluginSlots
     }
 
     //==========================================================================
-    // Smart Logic Pro–style category classifier & multi-word search helper
+    // Smart Musical Role, Guitar/Amp, Genre/Vibe Classifier & Multi-Word Search
+    inline bool hayContainsAny (const juce::String& hay, std::initializer_list<const char*> needles)
+    {
+        for (const char* n : needles)
+            if (hay.contains (n))
+                return true;
+        return false;
+    }
+
+    inline bool isGuitarAmpOrRigPlugin (const juce::String& hay)
+    {
+        // Exclude bass-dedicated Neural DSP / Ampeg suites and Ampex tape machines
+        if (hayContainsAny (hay, { "darkglass", "parallax", "ampeg", "svt", "b-15", "bass amp", "ampex", "mantra" }))
+            return false;
+
+        if (hayContainsAny (hay, {
+                "neural dsp", "archetype", "morgan amp", "morgan", "tone king",
+                "mesa boogie", "mesa ", "mark iic", "fortin", "soldano", "slo-100",
+                "petrucci", "plini", "cory wong", "john mayer", "mateus asato",
+                "tim henson", "gojira", "nolly", "rabea", "abasi", "omega ampworks",
+                "paradise guitar", "dream '65", "dream 65", "ruby '63", "ruby 63",
+                "lion '68", "lion 68", "woodrow '55", "woodrow 55", "showtime '64", "showtime 64",
+                "guitar rig", "amplitube", "helix", "bias fx", "bias amp", "th-u",
+                "s-gear", "tonex", "neural amp", "mercuriall", "bogren", "kuassa",
+                "nembrini", "scuffham", "two notes", "wall of sound", "genome",
+                "waves gtr", "gtr3", "guitar", "amp room", "softube amp", "cabinet",
+                "cabsim", "ir loader", "overdrive", "distortion", "fuzz",
+                "tube screamer", "klon", "stomp", "wah", "pedal", "marshall",
+                "fender", "matchless", "friedman", "diezel", "bogner", "crunch" }))
+            return true;
+
+        // Match standalone "amp" / "amps" without matching sample/clamp/stamp/damp/ampex
+        if ((hay.contains (" amp") || hay.startsWith ("amp ") || hay.contains ("amps"))
+            && ! hayContainsAny (hay, { "preamp", "sample", "clamp", "stamp", "damp", "ampex", "ramp" }))
+            return true;
+
+        return false;
+    }
+
     inline juce::String classifyPluginCategory (const juce::PluginDescription& d, SlotKind kind)
     {
         const auto hay = (d.name + " " + d.category + " " + d.manufacturerName).toLowerCase();
         if (kind == SlotKind::Instrument)
         {
-            if (hay.contains ("drum") || hay.contains ("perc") || hay.contains ("kit") || hay.contains ("beat"))
+            if (hayContainsAny (hay, {
+                    "drum", "perc", "kit", "beat", "groove", "superior", "ezdrummer",
+                    "bfd", "battery", "ssd", "slate drum", "triaz", "spark", "808",
+                    "909", "rhythm", "maschine", "modus", "xo ", "atlas" }))
                 return "Drums";
-            if (hay.contains ("piano") || hay.contains ("key") || hay.contains ("organ") || hay.contains ("rhodes")
-                || hay.contains ("wurli") || hay.contains ("b3") || hay.contains ("clav"))
+
+            if (hayContainsAny (hay, {
+                    "guitar", "ample guitar", "strum", "nylon", "banjo", "mandolin",
+                    "ukulele", "picked", "telecaster", "stratocaster", "les paul" }))
+                return "Guitar";
+
+            if (hayContainsAny (hay, {
+                    "bass", "trilian", "ample bass", "modo bass", "scarbee",
+                    "minitaur", "sub 37", "sub phatty", "acid v", "acid ", "303",
+                    "sublab", "subboom" }))
+                return "Bass";
+
+            if (hayContainsAny (hay, {
+                    "piano", "keyscape", "addictive keys", "electra 88", "electra",
+                    "rhodes", "wurli", "clav", "organ", "b3", "waterfall", "upright",
+                    "grand", "stage-73", "mellotron", "cp-70", "lounge lizard",
+                    "pianoteq", "noir", "una corda", "alicia", "ravenscroft",
+                    "harpsichord", "celesta", "vibraphone", "marimba", "mallet",
+                    "hammond", "farfisa", "vox continental", "solina", "key" }))
                 return "Keys";
-            if (hay.contains ("synth") || hay.contains ("moog") || hay.contains ("arp") || hay.contains ("analog")
-                || hay.contains ("juno") || hay.contains ("prophet") || hay.contains ("acid") || hay.contains ("opal")
-                || hay.contains ("omnisphere") || hay.contains ("pad"))
-                return "Synth";
+
+            if (hayContainsAny (hay, {
+                    "string", "orch", "violin", "cello", "viola", "brass", "horn",
+                    "trumpet", "trombone", "sax", "flute", "clarinet", "oboe",
+                    "woodwind", "swam", "audio modeling", "choir", "vocal",
+                    "ensemble", "symphony", "chamber", "harp", "cinestrings",
+                    "bbc ", "crow hill" }))
+                return "Strings";
+
+            if (hayContainsAny (hay, {
+                    "pad", "omnisphere", "ambient", "atmosphere", "shimmer", "drone",
+                    "texture", "cloud", "ether", "labs", "spitfire", "aether",
+                    "swell", "atmos", "nebula", "horizon", "lush" }))
+                return "Pads";
+
+            if (hayContainsAny (hay, {
+                    "synth", "analog lab", "anthem", "polymax", "opal", "moog",
+                    "minimoog", "prophet", "juno", "jun-6", "jupiter", "jup-8",
+                    "ob-x", "ob-e", "arp", "oberheim", "serum", "diva", "pigments",
+                    "vital", "massive", "absynth", "cherry audio", "buchla", "cs-80",
+                    "dx7", "matrix", "mini v", "cz ", "sq80", "emulator", "synclavier",
+                    "ba-1", "atoms", "wavetable", "modular", "eurorack", "zenology",
+                    "nexus", "sylenth", "spire", "dune", "zebra", "hive", "repro",
+                    "phase plant", "falcon", "surge", "dexed", "tal-u-no", "u-he",
+                    "arturia", "analog" }))
+                return "Synths";
+
             return "Other";
         }
         else
         {
-            if (hay.contains ("eq") || hay.contains ("filter") || hay.contains ("pultec") || hay.contains ("helios") || hay.contains ("pro-q"))
+            if (hayContainsAny (hay, {
+                    "darkglass", "parallax", "ampeg", "svt", "b-15", "bass amp",
+                    "bass rider", "rbass", "maxxbass", "loair", "sansamp", "sub-bass",
+                    "subbass", "aguilar", "gallien", "markbass" }))
+                return "Bass";
+
+            if (isGuitarAmpOrRigPlugin (hay))
+                return "Guitar";
+
+            if (hayContainsAny (hay, {
+                    "melodyne", "waves tune", "auto-tune", "autotune", "avox",
+                    "topline vocal", "mantra", "nectar", "vocal", "vox", "deesser",
+                    "de-esser", "sibilance", "doubler", "harmony", "harmonizer",
+                    "pitch", "formant", "alterboy", "silk vocal", "fresh air",
+                    "breath", "rvox", "voice", "antares", "celemony", "metatune",
+                    "ovox" }))
+                return "Vocals";
+
+            if (hayContainsAny (hay, {
+                    "ozone", "pro-l", "l1 ", "l2 ", "l3", "tg mastering", "mastering",
+                    "masterdesk", "loudness", "insight", "tonal balance", "true peak",
+                    "standardclip", "kclip", "inflator", "god particle", "youlean",
+                    "stealth limiter", "elevate" }))
+                return "Master";
+
+            if (hayContainsAny (hay, {
+                    "pro-q", "eq", "pultec", "helios", "1073", "1084", "api 550",
+                    "api 560", "hitsville eq", "filter", "soothe", "gullfoss",
+                    "tdr nova", "kirchhoff", "f6", "q10", "bax", "massive passive",
+                    "tilt", "scheps" }))
                 return "EQ";
-            if (hay.contains ("comp") || hay.contains ("limit") || hay.contains ("1176") || hay.contains ("la-2a")
-                || hay.contains ("la-3a") || hay.contains ("2500") || hay.contains ("dbx") || hay.contains ("gate")
-                || hay.contains ("dynam") || hay.contains ("maxim") || hay.contains ("175") || hay.contains ("176"))
+
+            if (hayContainsAny (hay, {
+                    "comp", "limit", "1176", "la-2a", "la-3a", "la-6176", "2500",
+                    "dbx", "gate", "dynam", "maxim", "175", "176", "distressor",
+                    "fairchild", "670", "cla-2a", "cla-76", "cla-3a", "pro-c",
+                    "pro-mb", "pro-g", "c4", "c6", "shadow hills", "varimu",
+                    "tube-tech", "cl 1b", "transient", "smack", "expander",
+                    "bus comp", "ssl g", "vca", "fet", "opto" }))
                 return "Dynamics";
-            if (hay.contains ("reverb") || hay.contains ("chamber") || hay.contains ("lexicon") || hay.contains ("plate")
-                || hay.contains ("hall") || hay.contains ("spring") || hay.contains ("space"))
-                return "Reverb";
-            if (hay.contains ("delay") || hay.contains ("echo") || hay.contains ("tape"))
+
+            if (hayContainsAny (hay, {
+                    "delay", "h-delay", "echo", "galaxy tape", "re-201", "echoboy",
+                    "timeless", "repeater", "ep-34", "bbd", "slap", "chrono",
+                    "crystallizer", "replika", "comeback kid", "outer space" }))
                 return "Delay";
-            if (hay.contains ("tune") || hay.contains ("pitch") || hay.contains ("auto-tune") || hay.contains ("avox")
-                || hay.contains ("chorus") || hay.contains ("flang") || hay.contains ("phas") || hay.contains ("tremolo")
-                || hay.contains ("amp") || hay.contains ("guitar") || hay.contains ("archetype"))
-                return "Pitch/FX";
+
+            if (hayContainsAny (hay, {
+                    "valhalla", "reverb", "chamber", "lexicon", "224", "480",
+                    "plate", "emt", "140", "250", "hall", "spring", "room",
+                    "space", "shimmer", "supermassive", "blackhole", "altiverb",
+                    "seventh heaven", "liquidsonics", "pro-r", "raum", "neoverb",
+                    "crystalline", "sound city", "hitsville reverb", "rverb",
+                    "h-reverb", "verberate" }))
+                return "Reverb";
+
+            if (hayContainsAny (hay, {
+                    "chorus", "flang", "phas", "tremolo", "vibrato", "rotary",
+                    "leslie", "brigade", "studio d", "dimension", "tape", "studer",
+                    "ampex", "oxide", "verve analog", "rc-20", "saturn", "decapitator",
+                    "saturat", "warmth", "lo-fi", "lofi", "vinyl", "cassette",
+                    "kramer", "j37", "panman", "autopan", "microshift", "widener",
+                    "s1 ", "imager", "stereo", "uni-vibe", "ring mod", "bitcrush",
+                    "console", "channel strip", "preamp", "tube", "exciter" }))
+                return "Mod/Tape";
+
             return "Other";
         }
+    }
+
+    inline juce::StringArray getCategoriesForKind (SlotKind kind)
+    {
+        if (kind == SlotKind::Instrument)
+            return { "All", "Keys", "Guitar", "Bass", "Synths", "Pads", "Drums", "Strings", "Other" };
+        return { "All", "Guitar", "Bass", "Vocals", "EQ", "Dynamics", "Reverb", "Delay", "Mod/Tape", "Master" };
+    }
+
+    inline bool pluginMatchesCategory (const juce::PluginDescription& d, SlotKind kind, const juce::String& category)
+    {
+        if (category == "All" || category.isEmpty())
+            return true;
+
+        const auto primary = classifyPluginCategory (d, kind);
+        if (primary == category)
+            return true;
+
+        const auto hay = (d.name + " " + d.category + " " + d.manufacturerName).toLowerCase();
+        if (kind == SlotKind::Instrument)
+        {
+            if (category == "Keys" && hayContainsAny (hay, { "analog lab", "omnisphere", "labs", "spitfire", "crow hill", "kontakt" }))
+                return true;
+            if (category == "Pads" && hayContainsAny (hay, { "analog lab", "polymax", "anthem", "prophet", "juno", "diva", "pigments", "crow hill", "kontakt" }))
+                return true;
+            if (category == "Synths" && hayContainsAny (hay, { "omnisphere", "acid v", "aether" }))
+                return true;
+            if (category == "Bass" && hayContainsAny (hay, { "moog", "minimoog", "analog lab", "omnisphere", "kontakt" }))
+                return true;
+            if (category == "Strings" && hayContainsAny (hay, { "labs", "spitfire", "omnisphere", "kontakt" }))
+                return true;
+            if (category == "Guitar" && hayContainsAny (hay, { "ample sound", "kontakt", "omnisphere" }) && ! hay.contains ("bass"))
+                return true;
+        }
+        else
+        {
+            if (category == "Master" && hayContainsAny (hay, { "shadow hills", "massive passive", "api 2500", "fairchild", "ampex", "studer", "pro-q", "pro-mb" }))
+                return true;
+            if (category == "Mod/Tape" && hayContainsAny (hay, { "galaxy tape", "supermassive", "juno" }))
+                return true;
+        }
+        return false;
+    }
+
+    inline juce::StringArray getVibesForSelection (SlotKind kind, const juce::String& activeCategory)
+    {
+        if (kind == SlotKind::Instrument)
+            return { "All", "Worship", "Pop / 80s", "Rock / Indie", "Cinematic", "Vintage", "Acoustic" };
+
+        if (activeCategory == "Guitar")
+            return { "All", "Amps", "Clean / Worship", "Crunch / Rock", "High Gain", "Pedals / Cab" };
+
+        return { "All", "Worship", "Rock / Indie", "Pop / Modern", "Vintage", "Acoustic" };
+    }
+
+    inline bool pluginMatchesVibe (const juce::PluginDescription& d,
+                                   SlotKind kind,
+                                   const juce::String& activeCategory,
+                                   const juce::String& vibe)
+    {
+        if (vibe == "All" || vibe.isEmpty())
+            return true;
+
+        const auto hay = (d.name + " " + d.category + " " + d.manufacturerName).toLowerCase();
+        const auto primary = classifyPluginCategory (d, kind);
+
+        if (kind == SlotKind::Instrument)
+        {
+            if (vibe == "Worship")
+                return primary == "Keys" || primary == "Pads" || primary == "Strings"
+                    || hayContainsAny (hay, { "keyscape", "omnisphere", "labs", "spitfire", "crow hill",
+                                              "electra", "anthem", "polymax", "analog lab", "prophet",
+                                              "juno", "waterfall", "b3", "organ", "aether", "diva", "pigments", "kontakt" });
+            if (vibe == "Pop / 80s")
+                return primary == "Synths" || primary == "Bass" || primary == "Drums"
+                    || hayContainsAny (hay, { "juno", "jun-6", "jupiter", "jup-8", "dx7", "prophet",
+                                              "polymax", "anthem", "opal", "analog lab", "acid", "serum",
+                                              "pigments", "electra", "clav", "808", "909", "cherry audio", "ba-1" });
+            if (vibe == "Rock / Indie")
+                return primary == "Guitar" || primary == "Bass" || primary == "Drums"
+                    || hayContainsAny (hay, { "waterfall", "b3", "organ", "rhodes", "wurli", "electra",
+                                              "keyscape", "piano", "mellotron", "addictive", "upright" });
+            if (vibe == "Cinematic")
+                return primary == "Strings" || primary == "Pads"
+                    || hayContainsAny (hay, { "omnisphere", "spitfire", "labs", "crow hill", "swam",
+                                              "audio modeling", "kontakt", "absynth", "aether", "pigments", "piano" });
+            if (vibe == "Vintage")
+                return hayContainsAny (hay, { "electra", "waterfall", "b3", "organ", "moog", "minimoog",
+                                              "rhodes", "wurli", "clav", "mellotron", "analog", "prophet",
+                                              "juno", "jupiter", "arp", "oberheim", "cs-80", "cherry audio",
+                                              "arturia", "keyscape", "addictive keys", "acid", "upright" });
+            if (vibe == "Acoustic")
+                return primary == "Strings" || primary == "Guitar"
+                    || hayContainsAny (hay, { "keyscape", "addictive keys", "piano", "grand", "upright",
+                                              "addictive drums", "acoustic", "nylon", "swam", "audio modeling",
+                                              "spitfire", "labs", "crow hill", "ample" });
+            return true;
+        }
+
+        // Audio FX Guitar sub-styles
+        if (activeCategory == "Guitar")
+        {
+            if (vibe == "Amps")
+                return hayContainsAny (hay, {
+                    "neural dsp", "archetype", "morgan", "tone king", "mesa", "mark iic",
+                    "fortin", "soldano", "slo-100", "petrucci", "plini", "cory wong",
+                    "john mayer", "mateus asato", "tim henson", "gojira", "nolly", "rabea",
+                    "abasi", "dream '65", "dream 65", "ruby '63", "ruby 63", "lion '68", "lion 68",
+                    "woodrow", "showtime", "paradise guitar", "guitar rig", "amplitube",
+                    "helix", "tonex", "s-gear", "th-u", "bias", "amp" });
+            if (vibe == "Clean / Worship")
+                return hayContainsAny (hay, {
+                    "morgan", "tone king", "dream '65", "dream 65", "ruby '63", "ruby 63",
+                    "showtime", "woodrow", "cory wong", "john mayer", "mateus asato",
+                    "plini", "paradise guitar", "matchless", "fender", "vox", "ac30",
+                    "deluxe", "twin", "clean", "s-gear", "guitar rig", "amplitube", "helix" });
+            if (vibe == "Crunch / Rock")
+                return hayContainsAny (hay, {
+                    "lion '68", "lion 68", "marshall", "plexi", "morgan", "woodrow",
+                    "plini", "asato", "tim henson", "soldano", "paradise guitar", "mesa",
+                    "friedman", "guitar rig", "amplitube", "helix", "crunch" });
+            if (vibe == "High Gain")
+                return hayContainsAny (hay, {
+                    "mesa", "mark iic", "fortin", "nameless", "soldano", "slo-100",
+                    "petrucci", "gojira", "nolly", "rabea", "abasi", "plini",
+                    "diezel", "bogren", "stl ", "metal", "high gain", "lead" });
+            if (vibe == "Pedals / Cab")
+                return hayContainsAny (hay, {
+                    "cab", "cabinet", "ir ", "two notes", "wall of sound", "overdrive",
+                    "distortion", "fuzz", "screamer", "klon", "pedal", "stomp", "wah",
+                    "paradise guitar", "guitar rig", "amplitube", "helix" });
+            return true;
+        }
+
+        // General Audio FX Vibes
+        if (vibe == "Worship")
+            return primary == "Reverb" || primary == "Delay" || primary == "EQ"
+                || hayContainsAny (hay, { "valhalla", "lexicon", "capitol", "h-delay", "galaxy",
+                                          "morgan", "tone king", "dream", "ruby", "pro-q", "la-2a",
+                                          "1176", "pultec", "melodyne", "topline", "shimmer", "supermassive" });
+        if (vibe == "Rock / Indie")
+            return primary == "Guitar" || primary == "Bass" || primary == "Dynamics"
+                || hayContainsAny (hay, { "1176", "distressor", "api", "ssl", "neve", "1073", "helios",
+                                          "studer", "oxide", "decapitator", "saturn", "cla-", "pultec" });
+        if (vibe == "Pop / Modern")
+            return primary == "Vocals" || primary == "Master" || primary == "EQ"
+                || hayContainsAny (hay, { "pro-q", "pro-c", "pro-l", "pro-mb", "ozone", "melodyne",
+                                          "waves tune", "topline", "mantra", "fresh air", "soothe",
+                                          "valhalla", "h-delay", "la-2a", "1176", "rvox" });
+        if (vibe == "Vintage")
+            return primary == "Mod/Tape"
+                || hayContainsAny (hay, { "pultec", "helios", "1073", "la-2a", "la-3a", "1176", "la-6176",
+                                          "fairchild", "670", "studer", "ampex", "oxide", "verve", "galaxy",
+                                          "capitol", "lexicon", "pure plate", "hitsville", "sound city",
+                                          "brigade", "waterfall", "dream", "ruby", "woodrow", "lion", "tone king" });
+        if (vibe == "Acoustic")
+            return primary == "EQ" || primary == "Reverb" || primary == "Vocals"
+                || hayContainsAny (hay, { "la-2a", "pultec", "pro-q", "capitol", "pure plate",
+                                          "lexicon", "valhalla", "sound city", "melodyne", "soothe" });
+        return true;
+    }
+
+    inline juce::String getPluginSubTag (const juce::PluginDescription& d, SlotKind kind)
+    {
+        const auto hay = (d.name + " " + d.category + " " + d.manufacturerName).toLowerCase();
+        if (kind == SlotKind::AudioFx && classifyPluginCategory (d, kind) == "Guitar")
+        {
+            if (hayContainsAny (hay, { "mesa", "mark iic", "fortin", "nameless", "soldano", "slo-100",
+                                       "petrucci", "gojira", "nolly", "rabea", "abasi", "diezel", "bogren", "metal" }))
+                return "High Gain Amp";
+            if (hayContainsAny (hay, { "plini", "tim henson", "lion '68", "lion 68", "marshall", "plexi", "friedman", "crunch" }))
+                return "Crunch / Rock Amp";
+            if (pluginMatchesVibe (d, kind, "Guitar", "Clean / Worship")) return "Clean / Worship Amp";
+            if (pluginMatchesVibe (d, kind, "Guitar", "Pedals / Cab"))    return "Pedal / Cab";
+            return "Guitar Amp";
+        }
+        if (kind == SlotKind::Instrument)
+        {
+            if (pluginMatchesVibe (d, kind, "All", "Worship"))      return "Worship";
+            if (pluginMatchesVibe (d, kind, "All", "Pop / 80s"))    return "Pop / 80s";
+            if (pluginMatchesVibe (d, kind, "All", "Acoustic"))     return "Acoustic";
+            if (pluginMatchesVibe (d, kind, "All", "Rock / Indie")) return "Rock / Indie";
+            if (pluginMatchesVibe (d, kind, "All", "Vintage"))      return "Vintage";
+            if (pluginMatchesVibe (d, kind, "All", "Cinematic"))    return "Cinematic";
+        }
+        return {};
+    }
+
+    inline std::vector<juce::PluginDescription> dedupeBestPlugins (const std::vector<juce::PluginDescription>& input)
+    {
+        std::vector<juce::PluginDescription> result;
+        std::map<juce::String, size_t> indexByKey;
+        for (const auto& d : input)
+        {
+            const auto key = d.name.trim().toLowerCase() + "|" + d.manufacturerName.trim().toLowerCase();
+            auto it = indexByKey.find (key);
+            if (it == indexByKey.end())
+            {
+                indexByKey[key] = result.size();
+                result.push_back (d);
+            }
+            else if (d.pluginFormatName == "VST3" && result[it->second].pluginFormatName != "VST3")
+            {
+                result[it->second] = d; // Prefer VST3 when both AU and VST3 exist
+            }
+        }
+        return result;
     }
 
     inline bool matchesMultiWordQuery (const juce::PluginDescription& d, const juce::String& query)
@@ -574,7 +914,16 @@ namespace TabLogicPluginSlots
         if (trimmed.isEmpty())
             return true;
 
-        const auto hay = (d.name + " " + d.manufacturerName + " " + d.pluginFormatName + " " + d.category).toLowerCase();
+        const auto kind = d.isInstrument ? SlotKind::Instrument : SlotKind::AudioFx;
+        const auto cat  = classifyPluginCategory (d, kind);
+        const auto sub  = getPluginSubTag (d, kind);
+        juce::String vibeHints;
+        for (const auto& v : getVibesForSelection (kind, cat))
+            if (v != "All" && pluginMatchesVibe (d, kind, cat, v))
+                vibeHints << " " << v;
+
+        const auto hay = (d.name + " " + d.manufacturerName + " " + d.pluginFormatName
+                          + " " + d.category + " " + cat + " " + sub + " " + vibeHints).toLowerCase();
         auto tokens = juce::StringArray::fromTokens (trimmed, " ", "");
         for (const auto& tok : tokens)
             if (tok.isNotEmpty() && ! hay.contains (tok))
@@ -599,6 +948,29 @@ namespace TabLogicPluginSlots
                 if (! ext->desc.isInstrument)
                     fxs.add (ext);
         return fxs;
+    }
+
+    inline double getPluginLatencyMs (te::ExternalPlugin* ext)
+    {
+        if (ext == nullptr || ! ext->isEnabled())
+            return 0.0;
+        if (auto* inst = ext->getAudioPluginInstance())
+        {
+            const double sr = juce::jmax (44100.0, inst->getSampleRate());
+            const int samps = inst->getLatencySamples();
+            if (samps > 0)
+                return (static_cast<double> (samps) / sr) * 1000.0;
+        }
+        return 0.0;
+    }
+
+    inline double getTrackLatencyMs (te::AudioTrack& track)
+    {
+        double total = 0.0;
+        for (auto* p : track.pluginList)
+            if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                total += getPluginLatencyMs (ext);
+        return total;
     }
 
     inline bool isUadPlugin (const juce::PluginDescription& d)
@@ -918,13 +1290,14 @@ namespace TabLogicPluginSlots
 
     //==========================================================================
     /**
-     * Sleek Logic Pro 11–style Searchable Plugin Picker Popover:
-     *  - Auto-focused Spotlight search box (multi-word matching, Up/Down/Enter/Esc)
-     *  - Format filter pills (All | VST3 | AU)
-     *  - Smart Category pills (EQ, Dynamics, Reverb, Delay, Pitch/FX or Synth, Keys, Drums)
-     *  - Left sidebar: All / Recent / Manufacturers
-     *  - Right clean 2-line list with format badges; single-click or Enter loads immediately!
-     *  - Occupied slot bar at top: Open GUI | Bypass | No Plug-in
+     * Musical & Genre-Aware Plugin Picker Popover (Studio Inspector, Mixer & Stage):
+     *  - Auto-focused Spotlight search box (matches names, makers, roles, amps & genres!)
+     *  - Smart Format pills: Best (deduped VST3/AU) | VST3 | AU | All
+     *  - Instrument Roles: All | Keys | Guitar | Bass | Synths | Pads | Drums | Strings | Other
+     *  - Audio FX Roles:   All | Guitar | Bass | Vocals | EQ | Dynamics | Reverb | Delay | Mod/Tape | Master
+     *  - Dynamic Vibe / Genre / Guitar-Amp Style bar right below categories
+     *  - Context-aware 1-click Favorites strip (switches to Guitar Amps when Guitar FX is selected!)
+     *  - Dynamic Brand sidebar showing only matching makers + live counts
      */
     class PluginPickerPopover : public juce::Component,
                                 private juce::TextEditor::Listener
@@ -948,7 +1321,6 @@ namespace TabLogicPluginSlots
         {
             recentIds = loadRecentPluginIds();
 
-            // Collect all plugins matching Instrument vs Audio FX
             for (const auto& d : edit.engine.getPluginManager().knownPluginList.getTypes())
             {
                 const bool matchKind = (kind == SlotKind::Instrument) ? d.isInstrument : (! d.isInstrument);
@@ -960,21 +1332,8 @@ namespace TabLogicPluginSlots
                 return a.name.compareIgnoreCase (b.name) < 0;
             });
 
-            // Build left sidebar vendor list ("★ UAD Studio", "All", "Recent", then sorted manufacturers)
-            vendorRows.add ("UAD Studio");
-            vendorRows.add ("All");
-            vendorRows.add ("Recent");
-            std::set<juce::String> vendorSet;
-            for (const auto& d : allMatching)
-            {
-                const auto v = d.manufacturerName.trim().isNotEmpty() ? d.manufacturerName.trim() : juce::String ("Other");
-                vendorSet.insert (v);
-            }
-            for (const auto& v : vendorSet)
-                vendorRows.add (v);
-
             // Title & count
-            titleLabel.setText (kind == SlotKind::Instrument ? "INSTRUMENTS" : "AUDIO FX", juce::dontSendNotification);
+            titleLabel.setText (kind == SlotKind::Instrument ? "INSTRUMENTS" : "AUDIO FX & AMPS", juce::dontSendNotification);
             titleLabel.setFont (TabLogicTheme::uiFont (11.5f, true));
             titleLabel.setColour (juce::Label::textColourId,
                                   kind == SlotKind::Instrument ? TabLogicTheme::kPlaySurfaceBdr.brighter (0.45f)
@@ -986,20 +1345,22 @@ namespace TabLogicPluginSlots
             countLabel.setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (countLabel);
 
-            // Format pills (All | VST3 | AU)
-            auto setupFmtBtn = [this] (juce::TextButton& b, int mode)
+            // Format pills (Best | VST3 | AU | All) - defaults to Best (deduped) so plugins never show twice!
+            auto setupFmtBtn = [this] (juce::TextButton& b, int mode, const juce::String& tip)
             {
+                b.setTooltip (tip);
                 b.onClick = [this, mode]
                 {
                     formatFilter = mode;
                     updateFilterColours();
-                    rebuildFilteredList();
+                    rebuildVendorsAndList();
                 };
                 addAndMakeVisible (b);
             };
-            setupFmtBtn (fmtAllBtn,  0);
-            setupFmtBtn (fmtVst3Btn, 1);
-            setupFmtBtn (fmtAuBtn,   2);
+            setupFmtBtn (fmtBestBtn, 0, "Deduplicated list (1 entry per plugin, preferring VST3)");
+            setupFmtBtn (fmtVst3Btn, 1, "Show VST3 plugins only");
+            setupFmtBtn (fmtAuBtn,   2, "Show AudioUnit (AU) plugins only");
+            setupFmtBtn (fmtAllBtn,  3, "Show both VST3 and AU duplicates");
 
             // Occupied-slot quick action bar
             if (existing != nullptr)
@@ -1127,109 +1488,82 @@ namespace TabLogicPluginSlots
             }
 
             // Auto-focused Spotlight search box
-            searchBox.setTextToShowWhenEmpty (kind == SlotKind::Instrument
-                                                  ? "Search instruments (Keyscape, Analog Lab, Moog)..."
-                                                  : "Search Audio FX (1176, LA-3A, Waves, Lexicon)...",
-                                              TabLogicTheme::kMutedCream.withAlpha (0.65f));
+            searchBox.setTextToShowWhenEmpty (
+                kind == SlotKind::Instrument
+                    ? "Search instruments, roles, or genres (e.g. keys, guitar, bass, worship, 80s)..."
+                    : "Search FX, guitar amps, vocals, or genres (e.g. guitar amp, morgan, reverb, 1176)...",
+                TabLogicTheme::kMutedCream.withAlpha (0.65f));
             searchBox.setColour (juce::TextEditor::backgroundColourId, TabLogicTheme::kForestBg);
             searchBox.setColour (juce::TextEditor::textColourId, TabLogicTheme::kCreamText);
             searchBox.setColour (juce::TextEditor::outlineColourId, TabLogicTheme::kAmberEdge.withAlpha (0.65f));
-            searchBox.setFont (TabLogicTheme::uiFont (12.5f, false));
+            searchBox.setFont (TabLogicTheme::uiFont (12.0f, false));
             searchBox.addListener (this);
             addAndMakeVisible (searchBox);
 
-            // Smart Category pills
-            juce::StringArray cats = (kind == SlotKind::Instrument)
-                ? juce::StringArray { "All", "Synth", "Keys", "Drums", "Other" }
-                : juce::StringArray { "All", "EQ", "Dynamics", "Reverb", "Delay", "Pitch/FX" };
+            // Row prefix labels
+            auto styleRowTag = [this] (juce::Label& lbl, const juce::String& txt)
+            {
+                lbl.setText (txt, juce::dontSendNotification);
+                lbl.setFont (TabLogicTheme::lcdFont (8.5f));
+                lbl.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream.withAlpha (0.78f));
+                lbl.setJustificationType (juce::Justification::centredLeft);
+                addAndMakeVisible (lbl);
+            };
+            styleRowTag (catRowLabel,  kind == SlotKind::Instrument ? "TYPE" : "ROLE");
+            styleRowTag (vibeRowLabel, "VIBE");
+            styleRowTag (favRowLabel,  "FAVS");
 
-            for (const auto& c : cats)
+            // Musical Role / Category pills
+            for (const auto& c : getCategoriesForKind (kind))
             {
                 auto* b = new juce::TextButton (c);
                 b->onClick = [this, c]
                 {
                     selectedCategory = c;
+                    selectedVibe = "All";
+                    rebuildVibeButtons();
+                    rebuildQuickPickButtons();
                     updateFilterColours();
-                    rebuildFilteredList();
+                    rebuildVendorsAndList();
+                    resized();
                 };
                 categoryButtons.add (b);
                 addAndMakeVisible (b);
             }
 
-            // 1-Click UAD Stock & Pro-Q 4 Quick-Load Strip!
-            struct QuickPick { const char* label; const char* needle; };
-            const std::vector<QuickPick> quickPicks = (kind == SlotKind::AudioFx)
-                ? std::vector<QuickPick> {
-                    { "Pro-Q 4",   "Pro-Q 4" },
-                    { "1176",      "UADx 1176 FET" },
-                    { "LA-2A",     "UADx LA-2A Tube" },
-                    { "LA-6176",   "UADx LA-6176" },
-                    { "Pultec",    "UADx Pultec" },
-                    { "Chambers",  "UADx Capitol Chambers" },
-                    { "Galaxy",    "UADx Galaxy Tape" }
-                }
-                : std::vector<QuickPick> {
-                    { "Keyscape",  "Keyscape" },
-                    { "Electra 88","UADx Electra 88" },
-                    { "Anthem",    "UADx Anthem" },
-                    { "Analog Lab","Analog Lab" }
-                };
+            rebuildVibeButtons();
+            rebuildQuickPickButtons();
 
-            for (const auto& qp : quickPicks)
-            {
-                juce::PluginDescription match;
-                if (findPluginByQuery (edit.engine, qp.needle, kind == SlotKind::Instrument, match, true))
-                {
-                    auto* qb = new juce::TextButton (qp.label);
-                    const bool isUad = isUadPlugin (match);
-                    qb->setColour (juce::TextButton::buttonColourId,
-                                   isUad ? TabLogicTheme::kAmberTape.darker (0.48f) : TabLogicTheme::kForestAccent.darker (0.28f));
-                    qb->setTooltip ("1-Click Stock Load: " + match.name + " [" + match.pluginFormatName + "]");
-                    qb->onClick = [this, match]
-                    {
-                        if (alreadyActivated || (! isMasterTarget && track == nullptr)) return;
-                        alreadyActivated = true;
-                        auto cb = changedCb;
-                        auto safeTrack = track;
-                        const bool master = isMasterTarget;
-                        auto safeExisting = existing;
-                        auto k = kind;
-                        auto& ed = edit;
-                        dismissPopover();
-                        juce::MessageManager::callAsync ([&ed, safeTrack, master, match, k, safeExisting, cb]
-                        {
-                            juce::String err;
-                            te::ExternalPlugin* loaded = nullptr;
-                            if (master)
-                                loaded = loadMasterPluginIntoSlot (ed, match, safeExisting.get(), true, &err);
-                            else if (safeTrack != nullptr)
-                                loaded = loadPluginIntoSlot (ed, *safeTrack, match, k, safeExisting.get(), true, &err);
-                            if (loaded == nullptr && err.isNotEmpty())
-                                juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Issue", err);
-                            if (cb) cb();
-                        });
-                    };
-                    quickStockBtns.add (qb);
-                    addAndMakeVisible (qb);
-                }
-            }
-
-            // Left Vendor ListBox (default to "All" at row 1, with "★ UAD Studio" pinned right at row 0!)
+            // Left Dynamic Brand ListBox
             vendorList.setModel (&vendorModel);
             vendorList.setRowHeight (24);
             vendorList.setColour (juce::ListBox::backgroundColourId, TabLogicTheme::kPanelDark);
             vendorList.setColour (juce::ListBox::outlineColourId, TabLogicTheme::kWalnutEdge);
-            vendorList.selectRow (1);
             addAndMakeVisible (vendorList);
 
             // Right Plugin ListBox
             pluginList.setModel (&pluginModel);
-            pluginList.setRowHeight (38);
+            pluginList.setRowHeight (40);
             pluginList.setColour (juce::ListBox::backgroundColourId, TabLogicTheme::kForestBg);
             pluginList.setColour (juce::ListBox::outlineColourId, TabLogicTheme::kWalnutEdge);
             addAndMakeVisible (pluginList);
 
-            // Bottom subtle footer link to full Plugin Manager / Scanner
+            // Footer: Reset Filters + Full Plugin Manager
+            resetFiltersBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+            resetFiltersBtn.onClick = [this]
+            {
+                selectedCategory = "All";
+                selectedVibe = "All";
+                selectedVendorKey = "All";
+                searchBox.setText ({}, juce::dontSendNotification);
+                rebuildVibeButtons();
+                rebuildQuickPickButtons();
+                updateFilterColours();
+                rebuildVendorsAndList();
+                resized();
+            };
+            addAndMakeVisible (resetFiltersBtn);
+
             manageBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
             manageBtn.onClick = [this]
             {
@@ -1241,12 +1575,11 @@ namespace TabLogicPluginSlots
             addAndMakeVisible (manageBtn);
 
             updateFilterColours();
-            rebuildFilteredList();
+            rebuildVendorsAndList();
 
-            const int h = (existing != nullptr) ? 516 : 482;
-            setSize (476, h);
+            const int h = (existing != nullptr) ? 566 : 532;
+            setSize (648, h);
 
-            // Auto-focus search field right after CallOutBox shows
             juce::Component::SafePointer<PluginPickerPopover> safeThis (this);
             juce::MessageManager::callAsync ([safeThis]
             {
@@ -1254,6 +1587,28 @@ namespace TabLogicPluginSlots
                     safeThis->searchBox.grabKeyboardFocus();
             });
         }
+
+        void selectCategoryForTest (const juce::String& cat)
+        {
+            selectedCategory = cat;
+            selectedVibe = "All";
+            selectedVendorKey = "All";
+            rebuildVibeButtons();
+            rebuildQuickPickButtons();
+            updateFilterColours();
+            rebuildVendorsAndList();
+            resized();
+        }
+
+        void selectVibeForTest (const juce::String& vibe)
+        {
+            selectedVibe = vibe;
+            updateFilterColours();
+            rebuildVendorsAndList();
+            resized();
+        }
+
+        int getFilteredCount() const noexcept { return static_cast<int> (filtered.size()); }
 
         void paint (juce::Graphics& g) override
         {
@@ -1267,13 +1622,15 @@ namespace TabLogicPluginSlots
             auto a = getLocalBounds().reduced (10);
 
             auto top = a.removeFromTop (24);
-            titleLabel.setBounds (top.removeFromLeft (110));
-            fmtAuBtn.setBounds   (top.removeFromRight (36));
+            titleLabel.setBounds (top.removeFromLeft (140));
+            fmtAllBtn.setBounds  (top.removeFromRight (32));
             top.removeFromRight (3);
-            fmtVst3Btn.setBounds (top.removeFromRight (44));
+            fmtAuBtn.setBounds   (top.removeFromRight (32));
             top.removeFromRight (3);
-            fmtAllBtn.setBounds  (top.removeFromRight (34));
-            top.removeFromRight (6);
+            fmtVst3Btn.setBounds (top.removeFromRight (42));
+            top.removeFromRight (3);
+            fmtBestBtn.setBounds (top.removeFromRight (42));
+            top.removeFromRight (8);
             countLabel.setBounds (top);
 
             if (existing != nullptr)
@@ -1282,13 +1639,13 @@ namespace TabLogicPluginSlots
                 auto act = a.removeFromTop (26);
                 if (kind == SlotKind::AudioFx)
                 {
-                    moveDnBtn.setBounds (act.removeFromRight (26));
+                    moveDnBtn.setBounds (act.removeFromRight (28));
                     act.removeFromRight (3);
-                    moveUpBtn.setBounds (act.removeFromRight (26));
+                    moveUpBtn.setBounds (act.removeFromRight (28));
                     act.removeFromRight (4);
                     if (! isMasterTarget && track != nullptr)
                     {
-                        sidechainBtn.setBounds (act.removeFromRight (76));
+                        sidechainBtn.setBounds (act.removeFromRight (84));
                         act.removeFromRight (4);
                     }
                 }
@@ -1303,36 +1660,67 @@ namespace TabLogicPluginSlots
             a.removeFromTop (6);
             searchBox.setBounds (a.removeFromTop (30));
 
+            auto layoutProportionalPills = [] (juce::Rectangle<int> row,
+                                               juce::OwnedArray<juce::TextButton>& btns,
+                                               int gap)
+            {
+                if (btns.isEmpty()) return;
+                const int n = btns.size();
+                const int availW = juce::jmax (1, row.getWidth() - (n - 1) * gap);
+                juce::Array<int> weights;
+                int totalWeight = 0;
+                for (auto* b : btns)
+                {
+                    const int w = juce::jmax (34, b->getButtonText().length() * 7 + 16);
+                    weights.add (w);
+                    totalWeight += w;
+                }
+                int usedX = 0;
+                for (int i = 0; i < n; ++i)
+                {
+                    const int bw = (i + 1 == n)
+                        ? juce::jmax (24, row.getWidth() - usedX)
+                        : juce::jmax (24, (availW * weights[i]) / juce::jmax (1, totalWeight));
+                    btns[i]->setBounds (row.getX() + usedX, row.getY(), bw, row.getHeight());
+                    usedX += bw + gap;
+                }
+            };
+
+            // Musical Role / Category row
+            a.removeFromTop (6);
+            auto catRow = a.removeFromTop (24);
+            catRowLabel.setBounds (catRow.removeFromLeft (38));
+            layoutProportionalPills (catRow, categoryButtons, 3);
+
+            // Genre / Vibe / Guitar-Amp Style row
+            a.removeFromTop (5);
+            auto vibeRow = a.removeFromTop (22);
+            vibeRowLabel.setBounds (vibeRow.removeFromLeft (38));
+            layoutProportionalPills (vibeRow, vibeButtons, 3);
+
+            // 1-Click Favorites row (context-aware!)
             if (! quickStockBtns.isEmpty())
             {
-                a.removeFromTop (6);
+                favRowLabel.setVisible (true);
+                a.removeFromTop (5);
                 auto qBar = a.removeFromTop (22);
-                const int nq = quickStockBtns.size();
-                const int qw = (qBar.getWidth() - (nq - 1) * 4) / juce::jmax (1, nq);
-                for (int i = 0; i < nq; ++i)
-                {
-                    quickStockBtns[i]->setBounds (qBar.removeFromLeft (qw));
-                    if (i + 1 < nq) qBar.removeFromLeft (4);
-                }
+                favRowLabel.setBounds (qBar.removeFromLeft (38));
+                layoutProportionalPills (qBar, quickStockBtns, 4);
             }
-
-            a.removeFromTop (6);
-            auto catBar = a.removeFromTop (22);
-            const int numCats = categoryButtons.size();
-            const int cw = (catBar.getWidth() - (numCats - 1) * 4) / juce::jmax (1, numCats);
-            for (int i = 0; i < numCats; ++i)
+            else
             {
-                categoryButtons[i]->setBounds (catBar.removeFromLeft (cw));
-                if (i + 1 < numCats) catBar.removeFromLeft (4);
+                favRowLabel.setVisible (false);
             }
 
-            a.removeFromTop (6);
+            a.removeFromTop (7);
             auto foot = a.removeFromBottom (24);
+            resetFiltersBtn.setBounds (foot.removeFromLeft (106));
+            foot.removeFromLeft (6);
             manageBtn.setBounds (foot);
             a.removeFromBottom (6);
 
-            // Split: Left Vendors (130px) | Right Plugin Results
-            vendorList.setBounds (a.removeFromLeft (130));
+            // Split: Left Dynamic Brands (172px) | Right Plugin Results
+            vendorList.setBounds (a.removeFromLeft (172));
             a.removeFromLeft (6);
             pluginList.setBounds (a);
         }
@@ -1363,9 +1751,18 @@ namespace TabLogicPluginSlots
         }
 
     private:
+        struct VendorRow
+        {
+            juce::String key;
+            juce::String displayLabel;
+            int count = 0;
+            bool isSpecial = false;
+            bool isUad = false;
+        };
+
         void textEditorTextChanged (juce::TextEditor&) override
         {
-            rebuildFilteredList();
+            rebuildFilteredListOnly();
         }
 
         void textEditorReturnKeyPressed (juce::TextEditor&) override
@@ -1387,50 +1784,259 @@ namespace TabLogicPluginSlots
             pluginList.scrollToEnsureRowIsOnscreen (next);
         }
 
+        void rebuildVibeButtons()
+        {
+            vibeButtons.clear();
+            vibeRowLabel.setText ((kind == SlotKind::AudioFx && selectedCategory == "Guitar") ? "AMPS" : "VIBE",
+                                  juce::dontSendNotification);
+            for (const auto& v : getVibesForSelection (kind, selectedCategory))
+            {
+                auto* b = new juce::TextButton (v);
+                b->onClick = [this, v]
+                {
+                    selectedVibe = v;
+                    updateFilterColours();
+                    rebuildVendorsAndList();
+                };
+                vibeButtons.add (b);
+                addAndMakeVisible (b);
+            }
+        }
+
+        void rebuildQuickPickButtons()
+        {
+            quickStockBtns.clear();
+            struct QuickPick { const char* label; const char* needle; };
+            std::vector<QuickPick> picks;
+            if (kind == SlotKind::AudioFx)
+            {
+                if (selectedCategory == "Guitar")
+                {
+                    picks = {
+                        { "Morgan",    "Morgan" },
+                        { "Tone King", "Tone King" },
+                        { "Plini",     "Plini" },
+                        { "Mesa IIC+", "Mesa" },
+                        { "Dream 65",  "Dream" },
+                        { "Ruby 63",   "Ruby" },
+                        { "Paradise",  "Paradise Guitar" },
+                        { "Cory Wong", "Cory Wong" },
+                        { "John Mayer","John Mayer" }
+                    };
+                }
+                else if (selectedCategory == "Bass")
+                {
+                    picks = {
+                        { "Darkglass", "Darkglass" },
+                        { "Parallax",  "Parallax" },
+                        { "Ampeg",     "Ampeg" },
+                        { "RBass",     "RBass" },
+                        { "LA-2A",     "UADx LA-2A" }
+                    };
+                }
+                else if (selectedCategory == "Vocals")
+                {
+                    picks = {
+                        { "Melodyne",  "Melodyne" },
+                        { "Topline",   "Topline Vocal" },
+                        { "Mantra",    "Mantra" },
+                        { "Waves Tune","Waves Tune" },
+                        { "LA-2A",     "UADx LA-2A" },
+                        { "1176",      "UADx 1176" }
+                    };
+                }
+                else
+                {
+                    picks = {
+                        { "Pro-Q 4",   "Pro-Q 4" },
+                        { "Morgan",    "Morgan" },
+                        { "1176",      "UADx 1176 FET" },
+                        { "LA-2A",     "UADx LA-2A Tube" },
+                        { "Valhalla",  "Valhalla" },
+                        { "H-Delay",   "H-Delay" },
+                        { "Chambers",  "UADx Capitol Chambers" },
+                        { "Melodyne",  "Melodyne" }
+                    };
+                }
+            }
+            else
+            {
+                picks = {
+                    { "Keyscape",  "Keyscape" },
+                    { "Electra 88","UADx Electra 88" },
+                    { "Analog Lab","Analog Lab" },
+                    { "Add. Drums","Addictive Drums" },
+                    { "Anthem",    "UADx Anthem" },
+                    { "Waterfall", "Waterfall" },
+                    { "LABS",      "LABS" }
+                };
+            }
+
+            for (const auto& qp : picks)
+            {
+                if (quickStockBtns.size() >= 6)
+                    break;
+                juce::PluginDescription match;
+                if (findPluginByQuery (edit.engine, qp.needle, kind == SlotKind::Instrument, match, true))
+                {
+                    auto* qb = new juce::TextButton (qp.label);
+                    const bool isUad = isUadPlugin (match);
+                    const bool isGuitarAmp = (kind == SlotKind::AudioFx && classifyPluginCategory (match, kind) == "Guitar");
+                    qb->setColour (juce::TextButton::buttonColourId,
+                                   isGuitarAmp ? juce::Colour (0xff6b3e1f)
+                                               : (isUad ? TabLogicTheme::kAmberTape.darker (0.48f)
+                                                        : TabLogicTheme::kForestAccent.darker (0.28f)));
+                    qb->setTooltip ("1-Click Load: " + match.name + " [" + match.pluginFormatName + "]");
+                    qb->onClick = [this, match]
+                    {
+                        if (alreadyActivated || (! isMasterTarget && track == nullptr)) return;
+                        alreadyActivated = true;
+                        auto cb = changedCb;
+                        auto safeTrack = track;
+                        const bool master = isMasterTarget;
+                        auto safeExisting = existing;
+                        auto k = kind;
+                        auto& ed = edit;
+                        dismissPopover();
+                        juce::MessageManager::callAsync ([&ed, safeTrack, master, match, k, safeExisting, cb]
+                        {
+                            juce::String err;
+                            te::ExternalPlugin* loaded = nullptr;
+                            if (master)
+                                loaded = loadMasterPluginIntoSlot (ed, match, safeExisting.get(), true, &err);
+                            else if (safeTrack != nullptr)
+                                loaded = loadPluginIntoSlot (ed, *safeTrack, match, k, safeExisting.get(), true, &err);
+                            if (loaded == nullptr && err.isNotEmpty())
+                                juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Issue", err);
+                            if (cb) cb();
+                        });
+                    };
+                    quickStockBtns.add (qb);
+                    addAndMakeVisible (qb);
+                }
+            }
+        }
+
         void updateFilterColours()
         {
             auto mark = [] (juce::TextButton& b, bool on, juce::Colour onCol)
             {
                 b.setColour (juce::TextButton::buttonColourId, on ? onCol : TabLogicTheme::kPanelDark);
+                b.setColour (juce::TextButton::textColourOffId, on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream);
             };
-            mark (fmtAllBtn,  formatFilter == 0, TabLogicTheme::kMenuActive);
+            mark (fmtBestBtn, formatFilter == 0, TabLogicTheme::kForestAccent);
             mark (fmtVst3Btn, formatFilter == 1, TabLogicTheme::kAmberTape.darker (0.25f));
-            mark (fmtAuBtn,   formatFilter == 2, TabLogicTheme::kForestAccent);
+            mark (fmtAuBtn,   formatFilter == 2, TabLogicTheme::kForestAccent.darker (0.12f));
+            mark (fmtAllBtn,  formatFilter == 3, TabLogicTheme::kMenuActive);
 
             for (auto* b : categoryButtons)
-                mark (*b, b->getButtonText() == selectedCategory, TabLogicTheme::kMenuActive);
+            {
+                const bool on = (b->getButtonText() == selectedCategory);
+                const bool isGuitarHighlight = (kind == SlotKind::AudioFx && b->getButtonText() == "Guitar");
+                mark (*b, on, isGuitarHighlight ? juce::Colour (0xff8c5124) : TabLogicTheme::kMenuActive);
+            }
+
+            for (auto* b : vibeButtons)
+            {
+                const bool on = (b->getButtonText() == selectedVibe);
+                mark (*b, on, TabLogicTheme::kAmberTape.darker (0.38f));
+            }
         }
 
-        void rebuildFilteredList()
+        std::vector<juce::PluginDescription> getFormatAndRoleFilteredPool() const
+        {
+            std::vector<juce::PluginDescription> pool;
+            pool.reserve (allMatching.size());
+            for (const auto& d : allMatching)
+            {
+                if (formatFilter == 1 && d.pluginFormatName != "VST3") continue;
+                if (formatFilter == 2 && d.pluginFormatName != "AudioUnit") continue;
+                if (! pluginMatchesCategory (d, kind, selectedCategory)) continue;
+                if (! pluginMatchesVibe (d, kind, selectedCategory, selectedVibe)) continue;
+                pool.push_back (d);
+            }
+            if (formatFilter == 0)
+                pool = dedupeBestPlugins (pool);
+            return pool;
+        }
+
+        void rebuildVendorsAndList()
+        {
+            const auto pool = getFormatAndRoleFilteredPool();
+
+            // Count per manufacturer in current Category + Vibe pool
+            int uadCount = 0;
+            int recentCount = 0;
+            std::map<juce::String, int> makerCounts;
+            for (const auto& d : pool)
+            {
+                if (isUadPlugin (d)) ++uadCount;
+                const auto v = d.manufacturerName.trim().isNotEmpty() ? d.manufacturerName.trim() : juce::String ("Other");
+                makerCounts[v]++;
+            }
+            for (const auto& recId : recentIds)
+            {
+                for (const auto& d : pool)
+                {
+                    if (d.createIdentifierString() == recId)
+                    {
+                        ++recentCount;
+                        break;
+                    }
+                }
+            }
+
+            vendorRows.clear();
+            vendorRows.push_back ({ "All", "All Brands", static_cast<int> (pool.size()), true, false });
+            if (recentCount > 0)
+                vendorRows.push_back ({ "Recent", "Recent", recentCount, true, false });
+            if (uadCount > 0)
+                vendorRows.push_back ({ "UAD Studio", "UAD Studio", uadCount, true, true });
+
+            for (const auto& kv : makerCounts)
+                vendorRows.push_back ({ kv.first, kv.first, kv.second, false, false });
+
+            int rowToSelect = 0;
+            for (int i = 0; i < static_cast<int> (vendorRows.size()); ++i)
+            {
+                if (vendorRows[static_cast<size_t> (i)].key == selectedVendorKey)
+                {
+                    rowToSelect = i;
+                    break;
+                }
+            }
+            selectedVendorKey = vendorRows[static_cast<size_t> (rowToSelect)].key;
+
+            suppressVendorSelectionCallback = true;
+            vendorList.updateContent();
+            vendorList.selectRow (rowToSelect);
+            vendorList.repaint();
+            suppressVendorSelectionCallback = false;
+
+            rebuildFilteredListOnly();
+        }
+
+        void rebuildFilteredListOnly()
         {
             filtered.clear();
             const auto query = searchBox.getText().trim();
             const bool searching = query.isNotEmpty();
 
-            const int vRow = vendorList.getSelectedRow();
-            const juce::String selectedVendor = (vRow >= 0 && vRow < vendorRows.size()) ? vendorRows[vRow] : "All";
+            const auto pool = getFormatAndRoleFilteredPool();
 
-            auto passesCommon = [this, &query] (const juce::PluginDescription& d)
+            if (! searching && selectedVendorKey == "UAD Studio")
             {
-                if (formatFilter == 1 && d.pluginFormatName != "VST3") return false;
-                if (formatFilter == 2 && d.pluginFormatName != "AudioUnit") return false;
-                if (selectedCategory != "All" && classifyPluginCategory (d, kind) != selectedCategory) return false;
-                return matchesMultiWordQuery (d, query);
-            };
-
-            if (! searching && selectedVendor == "UAD Studio")
-            {
-                for (const auto& d : allMatching)
-                    if (isUadPlugin (d) && passesCommon (d))
+                for (const auto& d : pool)
+                    if (isUadPlugin (d))
                         filtered.push_back (d);
             }
-            else if (! searching && selectedVendor == "Recent")
+            else if (! searching && selectedVendorKey == "Recent")
             {
                 for (const auto& recId : recentIds)
                 {
-                    for (const auto& d : allMatching)
+                    for (const auto& d : pool)
                     {
-                        if (d.createIdentifierString() == recId && passesCommon (d))
+                        if (d.createIdentifierString() == recId)
                         {
                             filtered.push_back (d);
                             break;
@@ -1440,21 +2046,19 @@ namespace TabLogicPluginSlots
             }
             else
             {
-                // When searching, search across ALL vendors immediately (Spotlight behavior!)
-                for (const auto& d : allMatching)
+                for (const auto& d : pool)
                 {
-                    if (! passesCommon (d))
+                    if (! matchesMultiWordQuery (d, query))
                         continue;
-                    if (! searching && selectedVendor != "All")
+                    if (! searching && selectedVendorKey != "All")
                     {
                         const auto v = d.manufacturerName.trim().isNotEmpty() ? d.manufacturerName.trim() : juce::String ("Other");
-                        if (v != selectedVendor)
+                        if (v != selectedVendorKey)
                             continue;
                     }
                     filtered.push_back (d);
                 }
 
-                // Rank exact prefix matches first when typing
                 if (searching)
                 {
                     const auto qLow = query.toLowerCase();
@@ -1470,6 +2074,11 @@ namespace TabLogicPluginSlots
                     });
                 }
             }
+
+            const bool anyFilter = (selectedCategory != "All" || selectedVibe != "All"
+                                    || selectedVendorKey != "All" || searching);
+            resetFiltersBtn.setEnabled (anyFilter);
+            resetFiltersBtn.setAlpha (anyFilter ? 1.0f : 0.45f);
 
             countLabel.setText (juce::String (filtered.size()) + " found", juce::dontSendNotification);
             pluginList.updateContent();
@@ -1521,29 +2130,42 @@ namespace TabLogicPluginSlots
             PluginPickerPopover& owner;
             explicit VendorListModel (PluginPickerPopover& o) : owner (o) {}
 
-            int getNumRows() override { return owner.vendorRows.size(); }
+            int getNumRows() override { return static_cast<int> (owner.vendorRows.size()); }
 
             void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
             {
-                if (row < 0 || row >= owner.vendorRows.size()) return;
+                if (row < 0 || row >= static_cast<int> (owner.vendorRows.size())) return;
+                const auto& vr = owner.vendorRows[static_cast<size_t> (row)];
+
                 if (selected)
                 {
                     g.fillAll (TabLogicTheme::kMenuActive);
                     g.setColour (TabLogicTheme::kAmberTape);
                     g.fillRect (0, 0, 3, h);
                 }
-                const bool isUadRow = (row == 0);
-                const bool isSpecial = (row <= 2);
+
+                // Right-aligned live count badge
+                const juce::String cntStr (vr.count);
+                g.setColour (selected ? TabLogicTheme::kCreamText.withAlpha (0.85f)
+                                      : TabLogicTheme::kMutedCream.withAlpha (0.60f));
+                g.setFont (TabLogicTheme::lcdFont (8.5f));
+                g.drawText (cntStr, w - 34, 0, 28, h, juce::Justification::centredRight, false);
+
                 g.setColour (selected ? TabLogicTheme::kCreamText
-                                      : (isUadRow ? TabLogicTheme::kAmberTape
-                                                  : (isSpecial ? TabLogicTheme::kAmberCenter : TabLogicTheme::kMutedCream)));
-                g.setFont (TabLogicTheme::uiFont (10.5f, selected || isSpecial));
-                g.drawText (owner.vendorRows[row], 8, 0, w - 12, h, juce::Justification::centredLeft, true);
+                                      : (vr.isUad ? TabLogicTheme::kAmberTape
+                                                  : (vr.isSpecial ? TabLogicTheme::kAmberCenter : TabLogicTheme::kMutedCream)));
+                g.setFont (TabLogicTheme::uiFont (10.5f, selected || vr.isSpecial));
+                g.drawText (vr.displayLabel, 8, 0, w - 42, h, juce::Justification::centredLeft, true);
             }
 
-            void selectedRowsChanged (int) override
+            void selectedRowsChanged (int lastRowSelected) override
             {
-                owner.rebuildFilteredList();
+                if (owner.suppressVendorSelectionCallback) return;
+                if (lastRowSelected >= 0 && lastRowSelected < static_cast<int> (owner.vendorRows.size()))
+                {
+                    owner.selectedVendorKey = owner.vendorRows[static_cast<size_t> (lastRowSelected)].key;
+                    owner.rebuildFilteredListOnly();
+                }
             }
         };
 
@@ -1554,26 +2176,45 @@ namespace TabLogicPluginSlots
 
             int getNumRows() override { return static_cast<int> (owner.filtered.size()); }
 
+            static juce::Colour accentForCategory (const juce::String& cat)
+            {
+                if (cat == "Guitar")   return juce::Colour (0xffd4823a);
+                if (cat == "Bass")     return juce::Colour (0xff3a9e8f);
+                if (cat == "Vocals")   return juce::Colour (0xffc96b84);
+                if (cat == "Keys")     return TabLogicTheme::kForestAccent.brighter (0.25f);
+                if (cat == "Synths")   return TabLogicTheme::kPlaySurfaceBdr.brighter (0.35f);
+                if (cat == "Pads")     return juce::Colour (0xff5f8fd4);
+                if (cat == "Drums")    return juce::Colour (0xffcf5a4a);
+                if (cat == "Strings")  return juce::Colour (0xffb89b5e);
+                if (cat == "Reverb" || cat == "Delay") return juce::Colour (0xff579bb8);
+                return TabLogicTheme::kAmberTape;
+            }
+
             void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
             {
                 if (row < 0 || row >= static_cast<int> (owner.filtered.size())) return;
                 const auto& d = owner.filtered[static_cast<size_t> (row)];
+                const auto cat = classifyPluginCategory (d, owner.kind);
+                const auto catCol = accentForCategory (cat);
 
                 if (selected)
                 {
-                    g.fillAll (TabLogicTheme::kMenuActive.withAlpha (0.85f));
-                    g.setColour (TabLogicTheme::kAmberTape);
+                    g.fillAll (TabLogicTheme::kMenuActive.withAlpha (0.88f));
+                    g.setColour (catCol);
                     g.fillRect (0, 0, 3, h);
                 }
-                else if (row % 2 == 1)
+                else
                 {
-                    g.fillAll (TabLogicTheme::kPanelDark.withAlpha (0.35f));
+                    if (row % 2 == 1)
+                        g.fillAll (TabLogicTheme::kPanelDark.withAlpha (0.35f));
+                    g.setColour (catCol.withAlpha (0.45f));
+                    g.fillRect (0, 6, 2, h - 12);
                 }
 
                 // Right-aligned format pill badge (VST3 amber / AU green)
                 const bool isVst3 = (d.pluginFormatName == "VST3");
                 const juce::String badge = isVst3 ? "VST3" : "AU";
-                juce::Rectangle<float> badgeRect (static_cast<float> (w - 42), static_cast<float> (h) * 0.5f - 8.0f, 34.0f, 16.0f);
+                juce::Rectangle<float> badgeRect (static_cast<float> (w - 44), static_cast<float> (h) * 0.5f - 8.0f, 34.0f, 16.0f);
                 g.setColour ((isVst3 ? TabLogicTheme::kAmberTape : TabLogicTheme::kForestAccent).withAlpha (0.25f));
                 g.fillRoundedRectangle (badgeRect, 3.0f);
                 g.setColour (isVst3 ? TabLogicTheme::kAmberTape : TabLogicTheme::kForestAccent.brighter (0.35f));
@@ -1583,13 +2224,16 @@ namespace TabLogicPluginSlots
                 // Line 1: Plugin Name
                 g.setColour (TabLogicTheme::kCreamText);
                 g.setFont (TabLogicTheme::uiFont (12.0f, true));
-                g.drawText (d.name, 10, 3, w - 58, 17, juce::Justification::centredLeft, true);
+                g.drawText (d.name, 10, 4, w - 62, 17, juce::Justification::centredLeft, true);
 
-                // Line 2: Manufacturer + Category
-                const auto cat = classifyPluginCategory (d, owner.kind);
+                // Line 2: Manufacturer | Category | Optional Vibe/Amp sub-tag
+                const auto subTag = getPluginSubTag (d, owner.kind);
+                juce::String meta = d.manufacturerName + "  |  " + cat;
+                if (subTag.isNotEmpty())
+                    meta += "  |  " + subTag;
                 g.setColour (TabLogicTheme::kMutedCream);
                 g.setFont (TabLogicTheme::uiFont (9.5f, false));
-                g.drawText (d.manufacturerName + "  |  " + cat, 10, 20, w - 58, 14, juce::Justification::centredLeft, true);
+                g.drawText (meta, 10, 21, w - 62, 14, juce::Justification::centredLeft, true);
             }
 
             void listBoxItemClicked (int row, const juce::MouseEvent&) override
@@ -1599,6 +2243,7 @@ namespace TabLogicPluginSlots
         };
 
         bool alreadyActivated = false;
+        bool suppressVendorSelectionCallback = false;
 
         te::Edit& edit;
         te::AudioTrack::Ptr track;
@@ -1610,34 +2255,42 @@ namespace TabLogicPluginSlots
 
         std::vector<juce::PluginDescription> allMatching;
         std::vector<juce::PluginDescription> filtered;
-        juce::StringArray vendorRows;
+        std::vector<VendorRow> vendorRows;
         juce::StringArray recentIds;
 
-        int formatFilter = 0; // 0 = All, 1 = VST3, 2 = AU
+        int formatFilter = 0; // 0 = Best (deduped), 1 = VST3, 2 = AU, 3 = All
         juce::String selectedCategory = "All";
+        juce::String selectedVibe = "All";
+        juce::String selectedVendorKey = "All";
 
         juce::Label titleLabel;
         juce::Label countLabel;
-        juce::TextButton fmtAllBtn  { "All" };
+        juce::TextButton fmtBestBtn { "Best" };
         juce::TextButton fmtVst3Btn { "VST3" };
         juce::TextButton fmtAuBtn   { "AU" };
+        juce::TextButton fmtAllBtn  { "All" };
 
-        juce::TextButton openGuiBtn { "Open GUI" };
-        juce::TextButton bypassBtn  { "Bypass" };
-        juce::TextButton removeBtn  { "No Plug-in" };
-        juce::TextButton moveUpBtn  { "Up" };
-        juce::TextButton moveDnBtn  { "Dn" };
+        juce::TextButton openGuiBtn   { "Open GUI" };
+        juce::TextButton bypassBtn    { "Bypass" };
+        juce::TextButton removeBtn    { "No Plug-in" };
+        juce::TextButton moveUpBtn    { "Up" };
+        juce::TextButton moveDnBtn    { "Dn" };
         juce::TextButton sidechainBtn { "SC: Off" };
 
         juce::TextEditor searchBox;
-        juce::OwnedArray<juce::TextButton> quickStockBtns;
+        juce::Label catRowLabel;
+        juce::Label vibeRowLabel;
+        juce::Label favRowLabel;
         juce::OwnedArray<juce::TextButton> categoryButtons;
+        juce::OwnedArray<juce::TextButton> vibeButtons;
+        juce::OwnedArray<juce::TextButton> quickStockBtns;
 
         VendorListModel vendorModel;
         PluginListModel pluginModel;
         juce::ListBox vendorList { "Vendors", nullptr };
         juce::ListBox pluginList { "Plugins", nullptr };
-        juce::TextButton manageBtn { "Open Full Plugin Manager / Scanner..." };
+        juce::TextButton resetFiltersBtn { "Reset Filters" };
+        juce::TextButton manageBtn       { "Open Full Plugin Manager / Scanner..." };
     };
 
     /** Launches the anchored Logic Pro 11–style Search Plug-ins popover cleanly from any track slot! */

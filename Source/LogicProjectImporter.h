@@ -38,6 +38,7 @@ namespace LogicProjectImporter
         int extractedAuPresets = 0;
         int autoAttachedInstruments = 0;
         int autoAttachedFx = 0;
+        int autoAttachedBusFx = 0;
         juce::String summary;
     };
 
@@ -554,45 +555,188 @@ namespace LogicProjectImporter
         const auto plToks = tokenize (plLow);
         for (const auto& t : trToks)
         {
-            if (t.length() < 4 || kStopWords.contains (t)) continue;
+            if (t.length() < 3 || kStopWords.contains (t)) continue;
             for (const auto& p : plToks)
             {
-                if (p.length() < 4 || kStopWords.contains (p)) continue;
-                if (t == p || (t.length() >= 5 && p.startsWith (t)) || (p.length() >= 5 && t.startsWith (p)))
+                if (p.length() < 3 || kStopWords.contains (p)) continue;
+                if (t == p || (t.length() >= 4 && p.startsWith (t)) || (p.length() >= 4 && t.startsWith (p)))
                     return true;
             }
         }
         return false;
     }
 
+    inline juce::String cleanExportFolderBaseName (const juce::String& folderName)
+    {
+        auto s = folderName.trim();
+        static const char* kSuffixes[] = {
+            " - stems", " - export", " - audio", " - midi", " - mix",
+            "_stems", "_export", "_audio", "_midi", "_mix", "_bounces",
+            " stems", " export", " audio", " midi", " mix", " bounces", " tracks"
+        };
+        bool stripped = true;
+        while (stripped)
+        {
+            stripped = false;
+            for (const char* suf : kSuffixes)
+            {
+                const juce::String sf (suf);
+                if (s.endsWithIgnoreCase (sf) && s.length() > sf.length() + 1)
+                {
+                    s = s.dropLastCharacters (sf.length()).trim();
+                    stripped = true;
+                }
+            }
+        }
+        return s;
+    }
+
     inline juce::File findCompanionLogicxForFolder (const juce::File& folder)
     {
         if (! folder.isDirectory()) return {};
         if (folder.getFileExtension().equalsIgnoreCase (".logicx")) return folder;
+
         // 1. Inside folder itself
         for (const auto& d : folder.findChildFiles (juce::File::findDirectories, false))
             if (d.getFileExtension().equalsIgnoreCase (".logicx")) return d;
-        // 2. Sibling .logicx matching folder name
-        const auto base = folder.getFileName().upToFirstOccurrenceOf ("_", false, false).trim();
-        auto checkDir = [&] (const juce::File& searchDir) -> juce::File
+
+        const auto rawName   = folder.getFileName().trim();
+        const auto cleanBase = cleanExportFolderBaseName (rawName);
+
+        auto nameMatches = [&] (const juce::File& logicBundle) -> int
         {
-            if (! searchDir.isDirectory()) return {};
-            for (const auto& d : searchDir.findChildFiles (juce::File::findDirectories, false))
+            const auto dn = logicBundle.getFileNameWithoutExtension().trim();
+            if (dn.equalsIgnoreCase (cleanBase) || dn.equalsIgnoreCase (rawName))
+                return 100;
+            if (cleanBase.length() >= 4 && (dn.startsWithIgnoreCase (cleanBase) || cleanBase.startsWithIgnoreCase (dn)))
+                return 75;
+            if (dn.length() >= 4 && rawName.startsWithIgnoreCase (dn))
+                return 60;
+            return 0;
+        };
+
+        juce::File bestMatch;
+        int bestScore = 0;
+
+        auto scanDirectoryUpToDepth = [&] (const juce::File& rootDir, int maxDepth)
+        {
+            if (! rootDir.isDirectory()) return;
+            std::function<void (const juce::File&, int)> walk = [&] (const juce::File& dir, int depth)
             {
-                if (d.getFileExtension().equalsIgnoreCase (".logicx"))
+                for (const auto& child : dir.findChildFiles (juce::File::findDirectories, false))
                 {
-                    const auto dn = d.getFileNameWithoutExtension().trim();
-                    if (dn.equalsIgnoreCase (folder.getFileName().trim())
-                        || (base.length() >= 4 && dn.startsWithIgnoreCase (base))
-                        || (dn.length() >= 4 && folder.getFileName().startsWithIgnoreCase (dn)))
-                        return d;
+                    if (child.getFileName().startsWithChar ('.')) continue;
+                    if (child.getFileExtension().equalsIgnoreCase (".logicx"))
+                    {
+                        const int sc = nameMatches (child);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            bestMatch = child;
+                        }
+                    }
+                    else if (depth < maxDepth)
+                    {
+                        walk (child, depth + 1);
+                    }
+                }
+            };
+            walk (rootDir, 0);
+        };
+
+        // 2. Same parent folder AND 1 level inside sibling folders (e.g. Desktop/Retreat - idea 1/Idea 3.logicx!)
+        scanDirectoryUpToDepth (folder.getParentDirectory(), 1);
+        if (bestScore >= 100) return bestMatch;
+
+        // 3. ~/Music/Logic (depth 1) & ~/Desktop (depth 1)
+        scanDirectoryUpToDepth (juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Logic"), 1);
+        if (bestScore >= 100) return bestMatch;
+
+        scanDirectoryUpToDepth (juce::File::getSpecialLocation (juce::File::userDesktopDirectory), 1);
+        if (bestScore >= 100) return bestMatch;
+
+        // 4. Instant macOS Spotlight lookup for "<cleanBase>.logicx" anywhere on the user's drive/Dropbox!
+        if (cleanBase.length() >= 3)
+        {
+            juce::ChildProcess proc;
+            if (proc.start (juce::StringArray { "/usr/bin/mdfind", "-name", cleanBase + ".logicx" }))
+            {
+                const auto lines = juce::StringArray::fromLines (proc.readAllProcessOutput());
+                proc.waitForProcessToFinish (1800);
+                for (const auto& line : lines)
+                {
+                    const juce::File f (line.trim());
+                    if (f.isDirectory() && f.getFileExtension().equalsIgnoreCase (".logicx"))
+                    {
+                        const int sc = nameMatches (f);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            bestMatch = f;
+                        }
+                    }
                 }
             }
-            return {};
-        };
-        if (auto found = checkDir (folder.getParentDirectory()); found.isDirectory())
-            return found;
-        return checkDir (juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Logic"));
+        }
+
+        return bestMatch;
+    }
+
+    inline int scoreTrackToExtractedPlugin (const juce::String& trackName,
+                                            bool isSoftwareTrack,
+                                            const LogicChannelStripImporter::ExtractedLogicPlugin& ep)
+    {
+        if (isSoftwareTrack != ep.isInstrument)
+            return 0;
+
+        const auto trLow = trackName.toLowerCase();
+        const auto plLow = ep.pluginName.toLowerCase();
+
+        // Protect acoustic guitar stems from electric amp sims
+        if (! isSoftwareTrack && trLow.contains ("acoustic") && ! plLow.contains ("acoustic"))
+            return 0;
+
+        // 1. Direct token / name match (e.g. "Moog"->"UADx Moog Minimoog", "Keyscape"->"Keyscape",
+        //    "BA-1"->"BA-1", "Labs - Pads"->"LABS", "Cello"->"SWAM Cello", "Guitar - Morgan"->"Morgan Amps Suite")
+        if (trackMatchesPluginTokens (trackName, ep.pluginName))
+            return 100;
+
+        // 2. Smart musical role matching via TabLogicPluginSlots::classifyPluginCategory!
+        juce::PluginDescription dummy;
+        dummy.name = ep.pluginName;
+        dummy.manufacturerName = ep.manufacturer;
+        dummy.isInstrument = ep.isInstrument;
+        const auto kind = ep.isInstrument ? TabLogicPluginSlots::SlotKind::Instrument
+                                          : TabLogicPluginSlots::SlotKind::AudioFx;
+        const auto cat = TabLogicPluginSlots::classifyPluginCategory (dummy, kind);
+
+        if (isSoftwareTrack)
+        {
+            if ((trLow.contains ("drum") || trLow.contains ("kit") || trLow.contains ("perc")) && cat == "Drums")
+                return 85;
+            if ((trLow.contains ("cello") || trLow.contains ("violin") || trLow.contains ("string") || trLow.contains ("orch")) && cat == "Strings")
+                return 85;
+            if ((trLow.contains ("piano") || trLow.contains ("keys") || trLow.contains ("rhodes") || trLow.contains ("organ")) && cat == "Keys")
+                return 80;
+            if ((trLow.contains ("pad") || trLow.contains ("atmos") || trLow.contains ("ambient")) && cat == "Pads")
+                return 80;
+            if ((trLow.contains ("bass") || trLow.contains ("sub")) && cat == "Bass")
+                return 80;
+            if ((trLow.contains ("synth") || trLow.contains ("lead") || trLow.contains ("arp")) && cat == "Synths")
+                return 75;
+            if (trLow.contains ("guitar") && cat == "Guitar")
+                return 80;
+        }
+        else
+        {
+            if ((trLow.contains ("bass") || trLow.contains ("sub")) && cat == "Bass")
+                return 85;
+            if ((trLow.contains ("vox") || trLow.contains ("vocal") || trLow.contains ("lead vox")) && cat == "Vocals")
+                return 80;
+            if ((trLow.contains ("guitar") || trLow.contains ("gtr")) && cat == "Guitar")
+                return 65;
+        }
+        return 0;
     }
 
     inline ImportResult importIntoEdit (te::Edit& edit,
@@ -839,7 +983,9 @@ namespace LogicProjectImporter
             }
         }
 
-        // 4. Import any accompanying MIDI tracks (e.g. Logic Pro Export All MIDI Tracks as MIDI File)
+        // 4. Import any accompanying MIDI tracks (grouped by track name so Logic's split MIDI regions
+        //    land cleanly on ONE Software Instrument track at their exact bar start/end positions!)
+        std::vector<te::AudioTrack*> importedMidiTracks;
         for (const auto& mfFile : midiFiles)
         {
             juce::FileInputStream fis (mfFile);
@@ -847,15 +993,27 @@ namespace LogicProjectImporter
             if (! fis.openedOk() || ! mf.readFrom (fis))
                 continue;
 
-            // If BPM wasn't already set by .logicx plist, apply the MIDI file's exact Tempo & Time-Sig map!
-            if (res.detectedBpm <= 0.0)
-            {
-                const double midBpm = applyMidiTempoAndSigMap (edit, mf);
-                if (midBpm >= 40.0 && midBpm <= 260.0)
-                    res.detectedBpm = midBpm;
-            }
-            const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+            // Always apply MIDI Tempo Map & Time Signature changes (if .logicx didn't supply BPM, record it too!)
+            const double midBpm = applyMidiTempoAndSigMap (edit, mf);
+            if (res.detectedBpm <= 0.0 && midBpm >= 40.0 && midBpm <= 260.0)
+                res.detectedBpm = midBpm;
+
             const double tpq = juce::jmax (1.0, static_cast<double> (mf.getTimeFormat()));
+            const double beatsPerBar = static_cast<double> (juce::jlimit (1, 16, res.sigNum)) * (4.0 / static_cast<double> (juce::jmax (2, res.sigDen)));
+
+            struct MidiRegionChunk
+            {
+                juce::MidiMessageSequence seq;
+                double minBeat = 0.0;
+                double maxBeat = 4.0;
+            };
+            struct GroupedMidiTrack
+            {
+                juce::String cleanName;
+                std::vector<MidiRegionChunk> chunks;
+            };
+            std::vector<GroupedMidiTrack> groupedMidi;
+
             for (int ti = 0; ti < mf.getNumTracks(); ++ti)
             {
                 auto* seq = mf.getTrack (ti);
@@ -864,155 +1022,298 @@ namespace LogicProjectImporter
                 juce::MidiMessageSequence copy (*seq);
                 copy.updateMatchedPairs();
                 bool hasNotes = false;
-                double maxBeat = 4.0;
+                double minBeat = 1.0e9;
+                double maxBeat = 0.0;
                 juce::String trackLabel;
                 for (int i = 0; i < copy.getNumEvents(); ++i)
                 {
-                    const auto& msg = copy.getEventPointer (i)->message;
+                    const auto* ev = copy.getEventPointer (i);
+                    const auto& msg = ev->message;
                     if (msg.isTrackNameEvent())
                         trackLabel = msg.getTextFromTextMetaEvent().trim();
                     if (msg.isNoteOn())
                     {
                         hasNotes = true;
-                        maxBeat = juce::jmax (maxBeat, msg.getTimeStamp() / tpq + 1.0);
+                        const double onB  = juce::jmax (0.0, msg.getTimeStamp() / tpq);
+                        const double offB = (ev->noteOffObject != nullptr)
+                                                ? juce::jmax (onB + 0.125, ev->noteOffObject->message.getTimeStamp() / tpq)
+                                                : (onB + 0.5);
+                        minBeat = juce::jmin (minBeat, onB);
+                        maxBeat = juce::jmax (maxBeat, offB);
                     }
                 }
                 if (! hasNotes) continue;
 
+                const auto cleanName = trackLabel.isNotEmpty()
+                                           ? cleanLogicTrackName (trackLabel)
+                                           : cleanLogicTrackName (mfFile.getFileNameWithoutExtension());
+                int groupIdx = -1;
+                for (int gi = 0; gi < static_cast<int> (groupedMidi.size()); ++gi)
+                {
+                    if (groupedMidi[static_cast<size_t> (gi)].cleanName.equalsIgnoreCase (cleanName))
+                    {
+                        groupIdx = gi;
+                        break;
+                    }
+                }
+                if (groupIdx < 0)
+                {
+                    groupIdx = static_cast<int> (groupedMidi.size());
+                    groupedMidi.push_back ({ cleanName, {} });
+                }
+                groupedMidi[static_cast<size_t> (groupIdx)].chunks.push_back ({ std::move (copy), minBeat, maxBeat });
+            }
+
+            for (auto& grp : groupedMidi)
+            {
                 te::TrackInsertPoint tip (nullptr, insertAfter);
                 auto track = edit.insertNewAudioTrack (tip, nullptr);
                 if (track == nullptr) break;
                 insertAfter = track.get();
 
-                const auto cleanName = trackLabel.isNotEmpty()
-                                           ? cleanLogicTrackName (trackLabel)
-                                           : cleanLogicTrackName (mfFile.getFileNameWithoutExtension());
-                track->setName (cleanName);
+                track->setName (grp.cleanName);
                 track->state.setProperty ("trackKind", "software", nullptr);
-                const int colIdx = guessColourSwatchIndex (cleanName);
+                const int colIdx = guessColourSwatchIndex (grp.cleanName);
                 if (colIdx >= 0)
                     track->state.setProperty ("tabLogicColour", colIdx, nullptr);
 
-                const double lenSec = std::ceil (maxBeat / 4.0) * 4.0 * (60.0 / bpm);
-                te::TimeRange r (te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (lenSec));
-                if (auto mc = track->insertMIDIClip (cleanName, r, nullptr))
+                // Sort regions chronologically so separate Logic regions stay clean & non-overlapping on 1 track!
+                std::sort (grp.chunks.begin(), grp.chunks.end(), [] (const MidiRegionChunk& a, const MidiRegionChunk& b)
                 {
-                    for (int i = 0; i < copy.getNumEvents(); ++i)
+                    return a.minBeat < b.minBeat;
+                });
+
+                te::MidiClip::Ptr activeClip;
+                double activeClipStartBeat = 0.0;
+                double activeClipEndBeat   = 0.0;
+
+                for (const auto& ch : grp.chunks)
+                {
+                    const double regStartBeat = juce::jmax (0.0, std::floor (ch.minBeat / beatsPerBar) * beatsPerBar);
+                    const double regEndBeat   = juce::jmax (regStartBeat + beatsPerBar,
+                                                            std::ceil (ch.maxBeat / beatsPerBar) * beatsPerBar);
+
+                    if (activeClip != nullptr && regStartBeat < activeClipEndBeat - 0.01)
                     {
-                        const auto* ev = copy.getEventPointer (i);
+                        // Merge overlapping region cleanly into active clip and extend end if needed
+                        if (regEndBeat > activeClipEndBeat)
+                        {
+                            activeClipEndBeat = regEndBeat;
+                            const auto newEndSec = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (activeClipEndBeat));
+                            activeClip->setEnd (newEndSec, true);
+                        }
+                    }
+                    else
+                    {
+                        const auto startTime = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (regStartBeat));
+                        const auto endTime   = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (regEndBeat));
+                        activeClip = track->insertMIDIClip (grp.cleanName, te::TimeRange (startTime, endTime), nullptr);
+                        activeClipStartBeat = regStartBeat;
+                        activeClipEndBeat   = regEndBeat;
+                    }
+
+                    if (activeClip == nullptr) continue;
+                    for (int i = 0; i < ch.seq.getNumEvents(); ++i)
+                    {
+                        const auto* ev = ch.seq.getEventPointer (i);
                         if (ev->message.isNoteOn())
                         {
-                            const double onB = ev->message.getTimeStamp() / tpq;
+                            const double onB  = juce::jmax (0.0, ev->message.getTimeStamp() / tpq - activeClipStartBeat);
                             const double offB = (ev->noteOffObject != nullptr)
-                                                    ? (ev->noteOffObject->message.getTimeStamp() / tpq)
+                                                    ? juce::jmax (onB + 0.125, ev->noteOffObject->message.getTimeStamp() / tpq - activeClipStartBeat)
                                                     : (onB + 0.5);
-                            mc->getSequence().addNote (ev->message.getNoteNumber(),
-                                                       te::BeatPosition::fromBeats (onB),
-                                                       te::BeatDuration::fromBeats (juce::jmax (0.125, offB - onB)),
-                                                       ev->message.getVelocity(), 0, nullptr);
+                            activeClip->getSequence().addNote (ev->message.getNoteNumber(),
+                                                               te::BeatPosition::fromBeats (onB),
+                                                               te::BeatDuration::fromBeats (juce::jmax (0.125, offB - onB)),
+                                                               ev->message.getVelocity(), 0, nullptr);
                         }
                         else if (ev->message.isController())
                         {
-                            mc->getSequence().addControllerEvent (
-                                te::BeatPosition::fromBeats (ev->message.getTimeStamp() / tpq),
+                            const double ccB = juce::jmax (0.0, ev->message.getTimeStamp() / tpq - activeClipStartBeat);
+                            activeClip->getSequence().addControllerEvent (
+                                te::BeatPosition::fromBeats (ccB),
                                 ev->message.getControllerNumber(),
                                 ev->message.getControllerValue() << 7,
                                 nullptr);
                         }
                     }
-                    ++res.midiTracksCreated;
                 }
+                importedMidiTracks.push_back (track.get());
+                ++res.midiTracksCreated;
             }
         }
 
         res.ok = (res.audioTracksCreated > 0 || res.midiTracksCreated > 0 || res.extractedAuPresets > 0);
         if (res.ok)
         {
-            // Auto-attach matching extracted 3rd-party AU Instruments onto imported MIDI tracks!
-            if (res.midiTracksCreated > 0 && ! extractedPlugins.empty())
+            // Group extracted Logic AU presets into real Channel Strips (preserving multi-plugin chains!)
+            struct LogicChannelStripGroup
             {
-                std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> instPresets;
-                for (const auto& ep : extractedPlugins)
-                    if (ep.isInstrument) instPresets.push_back (ep);
-
-                if (! instPresets.empty())
+                juce::String stripTag;
+                bool hasInstrument = false;
+                bool isAux = false;
+                int auxNumber = 0;
+                std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> plugins;
+            };
+            std::vector<LogicChannelStripGroup> stripGroups;
+            for (const auto& ep : extractedPlugins)
+            {
+                const juce::String tag = ep.channelStripTag.trim();
+                int idx = -1;
+                if (tag.isNotEmpty())
                 {
-                    std::vector<bool> used (instPresets.size(), false);
-                    for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+                    for (int si = 0; si < static_cast<int> (stripGroups.size()); ++si)
                     {
-                        if (tr == nullptr || tr->state.getProperty ("trackKind", "").toString() != "software")
-                            continue;
-                        if (TabLogicPluginSlots::getTrackInstrument (*tr) != nullptr)
-                            continue;
-                        const auto trLow = tr->getName().toLowerCase();
-                        int pick = -1;
-                        for (size_t pi = 0; pi < instPresets.size(); ++pi)
+                        if (stripGroups[static_cast<size_t> (si)].stripTag.equalsIgnoreCase (tag))
                         {
-                            if (used[pi]) continue;
-                            const auto pLow = instPresets[pi].pluginName.toLowerCase();
-                            if (trLow.contains (pLow) || pLow.contains (trLow)
-                                || ((trLow.contains ("piano") || trLow.contains ("keys")) && pLow.contains ("keyscape"))
-                                || ((trLow.contains ("synth") || trLow.contains ("pad")) && (pLow.contains ("omni") || pLow.contains ("kontakt") || pLow.contains ("sample"))))
+                            idx = si;
+                            break;
+                        }
+                    }
+                }
+                if (idx < 0)
+                {
+                    idx = static_cast<int> (stripGroups.size());
+                    LogicChannelStripGroup g;
+                    g.stripTag = tag.isNotEmpty() ? tag : ("Strip_" + juce::String (idx + 1));
+                    if (g.stripTag.startsWithIgnoreCase ("Aux "))
+                    {
+                        g.isAux = true;
+                        g.auxNumber = g.stripTag.fromFirstOccurrenceOf ("Aux ", false, true).trim().getIntValue();
+                    }
+                    stripGroups.push_back (std::move (g));
+                }
+                auto& grp = stripGroups[static_cast<size_t> (idx)];
+                if (ep.isInstrument) grp.hasInstrument = true;
+                grp.plugins.push_back (ep);
+            }
+
+            std::vector<bool> usedStrip (stripGroups.size(), false);
+
+            // 5A. Auto-load FULL Logic Instrument Channel Strips (Instrument + any Audio FX on that Inst strip!)
+            if (! importedMidiTracks.empty() && ! stripGroups.empty())
+            {
+                for (auto* tr : importedMidiTracks)
+                {
+                    if (tr == nullptr || TabLogicPluginSlots::getTrackInstrument (*tr) != nullptr)
+                        continue;
+
+                    int bestIdx = -1;
+                    int bestScore = 0;
+                    for (size_t si = 0; si < stripGroups.size(); ++si)
+                    {
+                        if (usedStrip[si] || ! stripGroups[si].hasInstrument) continue;
+                        for (const auto& ep : stripGroups[si].plugins)
+                        {
+                            if (! ep.isInstrument) continue;
+                            const int sc = scoreTrackToExtractedPlugin (tr->getName(), true, ep);
+                            if (sc > bestScore)
                             {
-                                pick = static_cast<int> (pi);
-                                break;
+                                bestScore = sc;
+                                bestIdx = static_cast<int> (si);
                             }
                         }
-                        if (pick >= 0)
+                    }
+                    // Allow reusing an already-matched instrument strip if track explicitly names it (e.g. 2nd Keyscape/LABS)
+                    if (bestIdx < 0)
+                    {
+                        for (size_t si = 0; si < stripGroups.size(); ++si)
                         {
-                            if (LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *tr, instPresets[static_cast<size_t> (pick)].presetFile))
+                            if (! stripGroups[si].hasInstrument) continue;
+                            for (const auto& ep : stripGroups[si].plugins)
                             {
-                                used[static_cast<size_t> (pick)] = true;
-                                ++res.autoAttachedInstruments;
+                                if (! ep.isInstrument) continue;
+                                const int sc = scoreTrackToExtractedPlugin (tr->getName(), true, ep);
+                                if (sc >= 100 && sc > bestScore)
+                                {
+                                    bestScore = sc;
+                                    bestIdx = static_cast<int> (si);
+                                }
+                            }
+                        }
+                    }
+                    if (bestIdx >= 0)
+                    {
+                        usedStrip[static_cast<size_t> (bestIdx)] = true;
+                        for (const auto& ep : stripGroups[static_cast<size_t> (bestIdx)].plugins)
+                        {
+                            if (LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *tr, ep.presetFile))
+                            {
+                                if (ep.isInstrument) ++res.autoAttachedInstruments;
+                                else                 ++res.autoAttachedFx;
                             }
                         }
                     }
                 }
             }
 
-            // Auto-attach matching extracted 3rd-party AU Amp / FX plugins onto imported Audio tracks!
-            // (e.g. Guitar - Mesa -> Mesa Boogie Mark IIC+ Suite, Guitar - Morgan -> Morgan Amps Suite,
-            //  Guitar - Plini -> Archetype Plini X, Guitar - Tone King -> Tone King Imperial MKII!)
-            if (autoAttachFxPlugins && ! importedAudioTracks.empty() && ! extractedPlugins.empty())
+            // 5B. Auto-load FULL Logic Audio Channel Strips (Amps, Bass Rigs, Vocal Suites, EQ/Comp chains!)
+            if (autoAttachFxPlugins && ! importedAudioTracks.empty() && ! stripGroups.empty())
             {
-                std::vector<LogicChannelStripImporter::ExtractedLogicPlugin> fxPresets;
-                for (const auto& ep : extractedPlugins)
-                    if (! ep.isInstrument) fxPresets.push_back (ep);
-
-                if (! fxPresets.empty())
+                for (auto* tr : importedAudioTracks)
                 {
-                    std::vector<bool> usedFx (fxPresets.size(), false);
-                    for (auto* tr : importedAudioTracks)
+                    if (tr == nullptr) continue;
+
+                    int bestIdx = -1;
+                    int bestScore = 0;
+                    for (size_t si = 0; si < stripGroups.size(); ++si)
                     {
-                        if (tr == nullptr) continue;
-                        int pick = -1;
-                        // Prefer unused matching preset instance first (e.g. Mesa #1 -> Lead, Mesa #2 -> Rhythm)
-                        for (size_t fi = 0; fi < fxPresets.size(); ++fi)
+                        if (usedStrip[si] || stripGroups[si].hasInstrument || stripGroups[si].isAux) continue;
+                        for (const auto& ep : stripGroups[si].plugins)
                         {
-                            if (! usedFx[fi] && trackMatchesPluginTokens (tr->getName(), fxPresets[fi].pluginName))
+                            const int sc = scoreTrackToExtractedPlugin (tr->getName(), false, ep);
+                            if (sc > bestScore)
                             {
-                                pick = static_cast<int> (fi);
-                                break;
+                                bestScore = sc;
+                                bestIdx = static_cast<int> (si);
                             }
                         }
-                        // Fallback: allow reusing an already-matched amp preset if track explicitly names it
-                        if (pick < 0)
+                    }
+                    if (bestIdx < 0)
+                    {
+                        for (size_t si = 0; si < stripGroups.size(); ++si)
                         {
-                            for (size_t fi = 0; fi < fxPresets.size(); ++fi)
+                            if (stripGroups[si].hasInstrument || stripGroups[si].isAux) continue;
+                            for (const auto& ep : stripGroups[si].plugins)
                             {
-                                if (trackMatchesPluginTokens (tr->getName(), fxPresets[fi].pluginName))
+                                const int sc = scoreTrackToExtractedPlugin (tr->getName(), false, ep);
+                                if (sc >= 100 && sc > bestScore)
                                 {
-                                    pick = static_cast<int> (fi);
-                                    break;
+                                    bestScore = sc;
+                                    bestIdx = static_cast<int> (si);
                                 }
                             }
                         }
-                        if (pick >= 0)
+                    }
+                    if (bestIdx >= 0)
+                    {
+                        usedStrip[static_cast<size_t> (bestIdx)] = true;
+                        for (const auto& ep : stripGroups[static_cast<size_t> (bestIdx)].plugins)
                         {
-                            if (LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *tr, fxPresets[static_cast<size_t> (pick)].presetFile))
+                            if (! ep.isInstrument
+                                && LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *tr, ep.presetFile))
                             {
-                                usedFx[static_cast<size_t> (pick)] = true;
                                 ++res.autoAttachedFx;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5C. Auto-load Logic Aux Bus FX (e.g. Aux 1 -> Bus 1 Reverb, Aux 2 -> Bus 2 Comp!)
+            if (autoAttachFxPlugins && ! stripGroups.empty())
+            {
+                for (const auto& grp : stripGroups)
+                {
+                    if (! grp.isAux || grp.auxNumber < 1 || grp.auxNumber > 16) continue;
+                    if (auto* busTr = TrackSendsState::ensureAuxBusTrack (edit, grp.auxNumber - 1))
+                    {
+                        for (const auto& ep : grp.plugins)
+                        {
+                            if (! ep.isInstrument
+                                && LogicChannelStripImporter::loadSingleAuPresetOntoTrack (edit, *busTr, ep.presetFile))
+                            {
+                                ++res.autoAttachedBusFx;
                             }
                         }
                     }
@@ -1023,13 +1324,15 @@ namespace LogicProjectImporter
             edit.getTransport().ensureContextAllocated();
             edit.restartPlayback();
         }
-        const int totalAuto = res.autoAttachedInstruments + res.autoAttachedFx;
+        const int totalAuto = res.autoAttachedInstruments + res.autoAttachedFx + res.autoAttachedBusFx;
         res.summary = "Imported '" + res.projectName + "': "
                     + juce::String (res.audioTracksCreated) + " audio"
                     + (res.packedTakeFolders > 0 ? (" (" + juce::String (res.packedTakeFolders) + " take folder(s) packed)") : "")
                     + ", " + juce::String (res.midiTracksCreated) + " MIDI"
-                    + (res.extractedAuPresets > 0 ? (", " + juce::String (res.extractedAuPresets) + " Logic AU preset(s) extracted") : "")
-                    + (totalAuto > 0 ? (" [" + juce::String (totalAuto) + " auto-loaded onto tracks!]") : "")
+                    + (res.extractedAuPresets > 0 ? (", " + juce::String (res.extractedAuPresets) + " Logic AU preset(s)") : "")
+                    + (totalAuto > 0 ? (" [loaded " + juce::String (res.autoAttachedInstruments) + " inst, "
+                                        + juce::String (res.autoAttachedFx) + " FX"
+                                        + (res.autoAttachedBusFx > 0 ? (", " + juce::String (res.autoAttachedBusFx) + " bus FX") : "") + "]") : "")
                     + (res.skippedUnusedAudio > 0 ? (", skipped " + juce::String (res.skippedUnusedAudio) + " unused") : "")
                     + (transcodedCount > 0 ? (" (" + juce::String (transcodedCount) + " CAF/M4A -> 24-bit WAV)") : "")
                     + (res.detectedBpm > 0.0 ? (" @ " + juce::String (res.detectedBpm, 1) + " BPM") : "")

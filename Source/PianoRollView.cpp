@@ -482,10 +482,21 @@ void PianoRollView::setVerticalZoom (float newRowHeight)
     repaint();
 }
 
+double PianoRollView::getMaxBeats() const
+{
+    double maxBeat = edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (edit.getLength().inSeconds())).inBeats();
+    for (auto* tr : te::getAudioTracks (edit))
+        if (tr != nullptr)
+            for (auto* c : tr->getClips())
+                if (c != nullptr)
+                    maxBeat = juce::jmax (maxBeat, edit.tempoSequence.toBeats (c->getPosition().getEnd()).inBeats());
+    return juce::jlimit (512.0, 4096.0, std::ceil ((maxBeat + 64.0) / 16.0) * 16.0);
+}
+
 void PianoRollView::setScrollBeats (double beat)
 {
     const double visibleBeats = getGridRect().getWidth() / juce::jmax (1.0, pixelsPerBeat);
-    const double maxStart = juce::jmax (0.0, kMaxBeats - visibleBeats);
+    const double maxStart = juce::jmax (0.0, getMaxBeats() - visibleBeats);
     scrollBeats = juce::jlimit (0.0, maxStart, beat);
     repaint();
 }
@@ -1045,7 +1056,7 @@ juce::Rectangle<float> PianoRollView::getLaneRect() const
 double PianoRollView::xToBeat (float x) const
 {
     auto grid = getGridRect();
-    return juce::jlimit (0.0, kMaxBeats, scrollBeats + static_cast<double> (x - grid.getX()) / juce::jmax (1.0, pixelsPerBeat));
+    return juce::jlimit (0.0, getMaxBeats(), scrollBeats + static_cast<double> (x - grid.getX()) / juce::jmax (1.0, pixelsPerBeat));
 }
 
 float PianoRollView::beatToX (double beat) const
@@ -1370,7 +1381,7 @@ void PianoRollView::applyLaneEditAt (juce::Point<float> pos, bool eraseMode)
     {
         const int ccNum = activeControllerNumber();
         const double rawBeat = xToBeat (pos.x);
-        const double snappedBeat = juce::jlimit (0.0, kMaxBeats - 0.125,
+        const double snappedBeat = juce::jlimit (0.0, getMaxBeats() - 0.125,
                                                  snapToGrid ? (std::round (rawBeat * 4.0) * 0.25) : rawBeat);
 
         mc->getSequence().removeControllersBetween (
@@ -1433,7 +1444,7 @@ void PianoRollView::paint (juce::Graphics& g)
 
     const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
     const double visibleBeats = grid.getWidth() / juce::jmax (1.0, pixelsPerBeat);
-    const double endVisibleBeat = juce::jmin (kMaxBeats, scrollBeats + visibleBeats + 1.0);
+    const double endVisibleBeat = juce::jmin (getMaxBeats(), scrollBeats + visibleBeats + 1.0);
 
     // 1. Dedicated Piano Roll Bar/Beat Ruler (with Cycle bar highlight!)
     g.setColour (TabLogicTheme::kHeaderBg);
@@ -2637,7 +2648,7 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
         const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
         const double targetEnd = doSnap ? (std::round (cursorBeat * 4.0) * 0.25) : cursorBeat;
         const double minLen = doSnap ? 0.25 : 0.04;
-        const double newLen = juce::jlimit (minLen, kMaxBeats - dragOriginBeat, targetEnd - dragOriginBeat);
+        const double newLen = juce::jlimit (minLen, getMaxBeats() - dragOriginBeat, targetEnd - dragOriginBeat);
         draggedNote->setStartAndLength (te::BeatPosition::fromBeats (dragOriginBeat),
                                         te::BeatDuration::fromBeats (newLen),
                                         nullptr);
@@ -2651,7 +2662,7 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
             auditionNoteOn (newNote, draggedNote->getVelocity());
         const double rawStart = xToBeat (e.position.x) - dragClickOffsetBeats;
         const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
-        const double targetStart = juce::jlimit (0.0, kMaxBeats - dragOriginLength,
+        const double targetStart = juce::jlimit (0.0, getMaxBeats() - dragOriginLength,
                                                  doSnap ? (std::round (rawStart * 4.0) * 0.25) : rawStart);
         draggedNote->setNoteNumber (newNote, nullptr);
         draggedNote->setStartAndLength (te::BeatPosition::fromBeats (targetStart),

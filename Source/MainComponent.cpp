@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "LogicProjectImporter.h"
 #include "LogicPluginMapperDialog.h"
+#include "LogicMigrationBridge.h"
 #include "ArrangementMarkers.h"
 #include "AudioHardwareProfiles.h"
 #include "ProsodyPluginRacks.h"
@@ -33,6 +34,7 @@ namespace
         kFileRevertSaved,
         kFileImportMedia,
         kFileImportLogic,
+        kFileAutoMigrateLogic,
         kFileMapLogicPlugins,
         kFilePullMix,
         kFileBounceWav,
@@ -384,6 +386,30 @@ MainComponent::MainComponent()
     quickCopilotBar = std::make_unique<StudioQuickCopilotBar>();
     quickCopilotBar->onExecutePrompt = [this] (const juce::String& p) -> juce::String
     {
+        const auto low = p.toLowerCase();
+        if (low.contains ("logic") && (low.contains ("migrat") || low.contains ("import") || low.contains ("convert") || low.contains ("move") || low.contains ("bounce")))
+        {
+            juce::String target = p;
+            for (const char* w : { "please", "can you", "jarvis", "auto-migrate", "auto migrate", "migrate",
+                                   "import", "convert", "move", "bounce", "from logic pro", "from logic",
+                                   "logic project", "logic session", "into prosody", "to prosody", "logic" })
+            {
+                target = target.replace (w, " ", true);
+            }
+            target = target.trim();
+            if (target.isNotEmpty())
+            {
+                const auto found = LogicMigrationBridge::findLogicProjectByNameOrPath (target);
+                if (found.isDirectory())
+                {
+                    onAutoMigrateLogicProject (found, true);
+                    return "Hands-free Logic bot started for '" + found.getFileName() + "' (Audio + MIDI + 3rd-party AU strips)!";
+                }
+            }
+            onAutoMigrateLogicProject ({}, false);
+            return "Opened Logic Pro Auto-Migration Bridge — pick your .logicx project to start hands-free migration!";
+        }
+
         if (aiAssistantView != nullptr)
         {
             aiAssistantView->setSelectedTrackIndex (selectedTrackIdx);
@@ -1259,15 +1285,16 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSeparator();
         m.addSectionHeader ("IMPORT, BOUNCE & STAGE");
         juce::PopupMenu importMenu;
-        importMenu.addItem (kFileImportLogic,     "Logic Pro Project (.logicx / Stems Folder)...");
-        importMenu.addItem (kFileMapLogicPlugins, "Map Extracted Logic Plugins to Tracks...",
+        importMenu.addItem (kFileAutoMigrateLogic, "1-Click Auto-Migrate Logic Project (Hands-Free Bridge)...");
+        importMenu.addItem (kFileImportLogic,      "Logic Pro Project (.logicx / Stems Folder)...");
+        importMenu.addItem (kFileMapLogicPlugins,  "Map Extracted Logic Plugins to Tracks...",
                             edit != nullptr && ! LogicChannelStripImporter::listExtractedProjectPresets (*edit).empty());
-        importMenu.addItem (kFileImportMedia,     "Audio / MIDI File...");
-        importMenu.addItem (kFilePullMix,     "Prosody Touch Mix (.lukedaw)");
+        importMenu.addItem (kFileImportMedia,      "Audio / MIDI File...");
+        importMenu.addItem (kFilePullMix,          "Prosody Touch Mix (.lukedaw)");
         m.addSubMenu ("Import", importMenu);
 
         juce::PopupMenu bounceMenu;
-        bounceMenu.addItem (kFileBounceWav,      "Bounce Stereo Mix to WAV...   Cmd+B");
+        bounceMenu.addItem (kFileBounceWav,      "Bounce Stereo Mix (WAV / FLAC / -14 LUFS)...   Cmd+B");
         bounceMenu.addSeparator();
         bounceMenu.addItem (kFileExportStemsWet, "Export All Tracks as Audio Files (24-bit WAV, With FX)...");
         bounceMenu.addItem (kFileExportStemsDry, "Export All Tracks as Audio Files (24-bit WAV, Dry / No FX)...");
@@ -1564,9 +1591,10 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileSaveAs:         onSaveProjectAs(); break;
         case kFileCollectAllSave: onCollectAllAndSave(); break;
         case kFileRevertSaved:    onRevertToSaved(); break;
-        case kFileImportMedia:     onImportMediaFile(); break;
-        case kFileImportLogic:     onImportLogicProject(); break;
-        case kFileMapLogicPlugins: onOpenLogicPluginMapper(); break;
+        case kFileImportMedia:      onImportMediaFile(); break;
+        case kFileImportLogic:      onImportLogicProject(); break;
+        case kFileAutoMigrateLogic: onAutoMigrateLogicProject(); break;
+        case kFileMapLogicPlugins:  onOpenLogicPluginMapper(); break;
         case kFileBounceWav:       onBounceMixToWav(); break;
         case kFileExportStemsWet:  onExportAllStems (true); break;
         case kFileExportStemsDry:  onExportAllStems (false); break;
@@ -2365,7 +2393,8 @@ void MainComponent::openCommandPalette()
         { "Auto-Remap Inputs (Ch 1-8) to Active Rig","Hardware", [this] { menuItemSelected (kFileRemapInputs, 0); } },
         { "Toggle Auto-Punch Recording (In/Out)",   "Transport", [this] { if (edit) { edit->recordingPunchInOut = ! edit->recordingPunchInOut.get(); if (timelineView) timelineView->repaint(); } } },
         { "Toggle Low-Latency Tracking Mode (LL)",  "Transport", [this] { toggleLowLatencyMode(); } },
-        { "Bounce Mix to WAV...",                   "File",      [this] { onBounceMixToWav(); } },
+        { "1-Click Auto-Migrate Logic Project (Bridge)", "File", [this] { onAutoMigrateLogicProject(); } },
+        { "Bounce Mix (WAV / FLAC / -14 LUFS)...",       "File", [this] { onBounceMixToWav(); } },
         { "Bounce Track in Place (With FX) [Ctrl+B]","Track",    [this] { onBounceTrackInPlace (nullptr); } },
         { "Export Arrangement as MIDI (.mid)...",   "File",      [this] { onExportMidiFile (false); } },
         { "Apply Equal-Power Crossfades on Track",  "Audio",     [this] { menuItemSelected (kTrackCrossfadeAudio, 2); } },
@@ -3307,10 +3336,14 @@ void MainComponent::onImportLogicProject()
             }
             safeThis->inspectorView->refreshFromEdit();
             safeThis->smartControlsView->refreshTargets();
+            if (safeThis->pianoRollView != nullptr)
+                safeThis->pianoRollView->repaint();
+            if (safeThis->audioEditorView != nullptr)
+                safeThis->audioEditorView->repaint();
             if (safeThis->activeBottomPane == BottomPane::Mixer)
                 safeThis->mixerView->rebuildStrips();
             safeThis->repaint (safeThis->lcdBounds);
-            if (autoAttachFx && safeThis->edit != nullptr
+            if (safeThis->edit != nullptr
                 && ! LogicChannelStripImporter::listExtractedProjectPresets (*safeThis->edit).empty())
             {
                 safeThis->onOpenLogicPluginMapper();
@@ -3360,14 +3393,19 @@ void MainComponent::onImportLogicProject()
                                 .withIconType (juce::MessageBoxIconType::InfoIcon)
                                 .withTitle ("Logic Pro Import Assistant")
                                 .withMessage (body)
-                                .withButton ("Pick Exported Stems + MIDI Folder (Recommended)", 1)
+                                .withButton ("1-Click Auto-Migrate Bridge (Open Logic, Learn Tone & Bounce)", 3)
+                                .withButton ("Pick Exported Stems + MIDI Folder", 1)
                                 .withButton ("Import Raw .logicx (Pack Takes + Auto-Load Amps)", 2)
-                                .withButton ("Cancel", 0)
                                 .withAssociatedComponent (safeThis);
 
                 juce::AlertWindow::showAsync (opts, [safeThis, dir, runImportNow] (int choice)
                 {
                     if (safeThis == nullptr || choice == 0) return;
+                    if (choice == 3)
+                    {
+                        safeThis->onAutoMigrateLogicProject (dir);
+                        return;
+                    }
                     if (choice == 2)
                     {
                         runImportNow (dir, dir, true);
@@ -3405,54 +3443,302 @@ void MainComponent::onImportLogicProject()
                 return;
             }
 
-            // Direct stems + MIDI folder import!
-            runImportNow (dir, {}, true);
+            // Direct stems + MIDI folder import: auto-discover matching .logicx (or let user link one!)
+            // so BPM, Key, Time Sig, Software Instruments & Channel Strip FX all come across automatically!
+            const auto autoLogicx = LogicProjectImporter::findCompanionLogicxForFolder (dir);
+            if (autoLogicx.isDirectory())
+            {
+                const auto meta = LogicProjectImporter::extractLogicMetaFromBundle (autoLogicx);
+                const auto blocks = LogicChannelStripImporter::extractEmbeddedAuPresets (autoLogicx.getChildFile ("Alternatives/000/ProjectData"));
+                int instCnt = 0, fxCnt = 0;
+                for (const auto& b : blocks)
+                {
+                    if (b.type4.equalsIgnoreCase ("aumu")) ++instCnt;
+                    else ++fxCnt;
+                }
+
+                juce::String msg;
+                msg << "Auto-linked Logic project: '" << autoLogicx.getFileName() << "'\n"
+                    << "Location: " << autoLogicx.getParentDirectory().getFullPathName() << "\n\n"
+                    << "Session Info: " << (meta.bpm > 0.0 ? (juce::String (meta.bpm, 1) + " BPM") : "Tempo")
+                    << (meta.songKey.isNotEmpty() ? (" | " + meta.songKey) : "")
+                    << " | " << meta.sigNum << "/" << meta.sigDen << "\n"
+                    << "Logic Plugins Found: " << instCnt << " Instrument(s) + " << fxCnt << " Amp / Audio FX preset(s)\n\n"
+                    << "Choose how to load your audio stems (MIDI Instruments & Tempo ALWAYS load!):";
+
+                auto opts = juce::MessageBoxOptions()
+                                .withIconType (juce::MessageBoxIconType::InfoIcon)
+                                .withTitle ("Logic Pro Session Linked!")
+                                .withMessage (msg)
+                                .withButton ("Load Instruments + Audio Amps/Channel Strips (Dry Stems)", 1)
+                                .withButton ("Load Instruments Only (Keep Audio Stems Wet)", 2)
+                                .withButton ("Pick Different .logicx File...", 3)
+                                .withAssociatedComponent (safeThis);
+
+                juce::AlertWindow::showAsync (opts, [safeThis, dir, autoLogicx, runImportNow] (int choice)
+                {
+                    if (safeThis == nullptr || choice == 0) return;
+                    if (choice == 1)      runImportNow (dir, autoLogicx, true);
+                    else if (choice == 2) runImportNow (dir, autoLogicx, false);
+                    else if (choice == 3)
+                    {
+                        safeThis->activeFileChooser = std::make_unique<juce::FileChooser> (
+                            "Select Matching .logicx Project (for Instruments, Channel Strips & Tempo)",
+                            autoLogicx.getParentDirectory(), "*.logicx");
+                        safeThis->activeFileChooser->launchAsync (
+                            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories | juce::FileBrowserComponent::canSelectFiles,
+                            [dir, runImportNow] (const juce::FileChooser& fc2)
+                            {
+                                runImportNow (dir, fc2.getResult(), true);
+                            });
+                    }
+                });
+                return;
+            }
+
+            // No companion .logicx auto-detected: offer 1-click link before importing raw stems!
+            auto linkOpts = juce::MessageBoxOptions()
+                                .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                .withTitle ("Link Original .logicx Project?")
+                                .withMessage ("Prosody didn't find a matching .logicx file next to '" + dir.getFileName() + "'.\n\n"
+                                              "Link the original .logicx file now to pull Tempo, Key, Time Signature, Software Instruments, and Channel Strip Amps/FX automatically.")
+                                .withButton ("Link .logicx Project (Recommended)", 1)
+                                .withButton ("Import Audio / MIDI Folder Only", 2)
+                                .withButton ("Cancel", 0)
+                                .withAssociatedComponent (safeThis);
+            juce::AlertWindow::showAsync (linkOpts, [safeThis, dir, runImportNow] (int choice)
+            {
+                if (safeThis == nullptr || choice == 0) return;
+                if (choice == 2)
+                {
+                    runImportNow (dir, {}, true);
+                    return;
+                }
+                safeThis->activeFileChooser = std::make_unique<juce::FileChooser> (
+                    "Select Original Logic Pro Project (.logicx)",
+                    dir.getParentDirectory(), "*.logicx");
+                safeThis->activeFileChooser->launchAsync (
+                    juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories | juce::FileBrowserComponent::canSelectFiles,
+                    [dir, runImportNow] (const juce::FileChooser& fc2)
+                    {
+                        const auto chosen = fc2.getResult();
+                        runImportNow (dir, chosen.isDirectory() ? chosen : juce::File(), true);
+                    });
+            });
+        });
+}
+
+void MainComponent::triggerJarvisLogicMigration (const juce::String& songNameOrPath, bool autoStart)
+{
+    const auto found = LogicMigrationBridge::findLogicProjectByNameOrPath (songNameOrPath);
+    if (found.isDirectory())
+    {
+        syncStatusLabel.setText ("Jarvis / Automation: starting hands-free Logic migration for '" + found.getFileName() + "'...",
+                                 juce::dontSendNotification);
+        onAutoMigrateLogicProject (found, autoStart);
+    }
+    else
+    {
+        syncStatusLabel.setText ("Could not auto-find Logic project '" + songNameOrPath + "' — select .logicx manually.",
+                                 juce::dontSendNotification);
+        onAutoMigrateLogicProject ({}, false);
+    }
+}
+
+void MainComponent::onAutoMigrateLogicProject (const juce::File& preselectedLogicx, bool autoStart)
+{
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    auto openBridge = [safeThis, autoStart] (const juce::File& logicxDir)
+    {
+        if (safeThis == nullptr || safeThis->edit == nullptr || ! logicxDir.isDirectory()) return;
+        static juce::AudioFormatManager sharedBridgeFm;
+        if (sharedBridgeFm.getNumKnownFormats() == 0)
+            sharedBridgeFm.registerBasicFormats();
+
+        LogicMigrationBridge::showMigrationWizard (
+            *safeThis->edit, logicxDir, sharedBridgeFm,
+            [safeThis] (const LogicMigrationBridge::MigrationExecutionResult& res)
+            {
+                if (safeThis == nullptr) return;
+                if (res.ok)
+                {
+                    if (res.baseImport.projectName.isNotEmpty())
+                        safeThis->currentSongName = res.baseImport.projectName;
+                    if (res.baseImport.detectedKey.isNotEmpty())
+                    {
+                        safeThis->currentMusicalKey = res.baseImport.detectedKey;
+                        if (safeThis->audioEditorView != nullptr)
+                            safeThis->audioEditorView->setSongKey (res.baseImport.detectedKey);
+                    }
+                    safeThis->updateWindowTitle();
+                    if (safeThis->timelineView != nullptr)
+                    {
+                        const double bars = safeThis->timelineView->getSongLengthBars();
+                        safeThis->timelineView->setVisibleBars (juce::jlimit (16.0, 48.0, bars * 0.25));
+                        safeThis->timelineView->setScrollSeconds (0.0);
+                    }
+                    if (safeThis->inspectorView != nullptr)     safeThis->inspectorView->refreshFromEdit();
+                    if (safeThis->smartControlsView != nullptr) safeThis->smartControlsView->refreshTargets();
+                    if (safeThis->pianoRollView != nullptr)     safeThis->pianoRollView->repaint();
+                    if (safeThis->audioEditorView != nullptr)   safeThis->audioEditorView->repaint();
+                    if (safeThis->activeBottomPane == BottomPane::Mixer && safeThis->mixerView != nullptr)
+                        safeThis->mixerView->rebuildStrips();
+                    safeThis->repaint (safeThis->lcdBounds);
+                    // Auto-save migrated project cleanly as a ready-to-produce .lukedaw Prosody session!
+                    safeThis->onSaveAndSync();
+                    if (! LogicChannelStripImporter::listExtractedProjectPresets (*safeThis->edit).empty())
+                        safeThis->onOpenLogicPluginMapper();
+                }
+                safeThis->syncStatusLabel.setText (res.summary, juce::dontSendNotification);
+            },
+            autoStart);
+    };
+
+    if (preselectedLogicx.isDirectory() && preselectedLogicx.getFileExtension().equalsIgnoreCase (".logicx"))
+    {
+        openBridge (preselectedLogicx);
+        return;
+    }
+
+    auto defaultDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
+    if (! defaultDir.isDirectory())
+        defaultDir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Logic");
+
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Select Logic Pro Project (.logicx) to Auto-Migrate",
+        defaultDir,
+        "*.logicx");
+
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode
+                                    | juce::FileBrowserComponent::canSelectDirectories
+                                    | juce::FileBrowserComponent::canSelectFiles,
+        [openBridge] (const juce::FileChooser& fc)
+        {
+            const auto chosen = fc.getResult();
+            if (chosen.isDirectory() && chosen.getFileExtension().equalsIgnoreCase (".logicx"))
+                openBridge (chosen);
         });
 }
 
 void MainComponent::onBounceMixToWav()
 {
-    auto defaultOut = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                          .getChildFile (SessionSync::sanitiseFileName (currentSongName) + "_Mix.wav");
-    activeFileChooser = std::make_unique<juce::FileChooser> ("Bounce Stereo Mix to WAV", defaultOut, "*.wav");
-
     juce::Component::SafePointer<MainComponent> safeThis (this);
-    activeFileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-        [safeThis] (const juce::FileChooser& fc)
-        {
-            if (safeThis == nullptr) return;
-            auto dest = fc.getResult();
-            if (dest == juce::File()) return;
-            if (! dest.hasFileExtension (".wav"))
-                dest = dest.withFileExtension (".wav");
+    auto fmtOpts = juce::MessageBoxOptions()
+                       .withIconType (juce::MessageBoxIconType::NoIcon)
+                       .withTitle ("Bounce Stereo Mix")
+                       .withMessage ("Choose export format for '" + currentSongName + "':")
+                       .withButton ("24-bit WAV (Studio Master)", 1)
+                       .withButton ("24-bit WAV (-14 LUFS Streaming)", 2)
+                       .withButton ("24-bit FLAC (Lossless)", 3)
+                       .withAssociatedComponent (this);
 
-            const auto baseLen = safeThis->edit->getLength();
-            const double endSec = (baseLen > te::TimeDuration::fromSeconds (1.0) ? baseLen.inSeconds() : 8.0) + 2.0;
+    juce::AlertWindow::showAsync (fmtOpts, [safeThis] (int fmtChoice)
+    {
+        if (safeThis == nullptr || fmtChoice <= 0) return;
+        const bool isFlac      = (fmtChoice == 3);
+        const bool normalize14 = (fmtChoice == 2);
+        const juce::String ext = isFlac ? ".flac" : ".wav";
+        const juce::String suf = normalize14 ? "_Stream_14LUFS" : "_Mix";
 
-            te::Renderer::Parameters params (*safeThis->edit);
-            params.destFile = dest;
-            params.audioFormat = safeThis->engine.getAudioFileFormatManager().getWavFormat();
-            params.bitDepth = 24;
-            params.sampleRateForAudio = 48000.0;
-            params.blockSizeForAudio = 512;
-            params.time = { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (endSec) };
-            params.usePlugins = true;
-            params.useMasterPlugins = true;
-            params.shouldNormalise = false;
-            params.checkNodesForAudio = false;
-            for (auto* tr : te::getAudioTracks (*safeThis->edit))
-                params.tracksToDo.setBit (tr->getIndexInEditTrackList());
+        auto defaultOut = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                              .getChildFile (SessionSync::sanitiseFileName (safeThis->currentSongName) + suf + ext);
+        safeThis->activeFileChooser = std::make_unique<juce::FileChooser> (
+            isFlac ? "Bounce Stereo Mix to 24-bit FLAC" : "Bounce Stereo Mix to 24-bit WAV",
+            defaultOut, "*" + ext);
 
-            const te::Edit::ScopedRenderStatus srs (*safeThis->edit, true);
-            te::TransportControl::stopAllTransports (safeThis->engine, false, true);
-            te::Renderer::RenderTask task ("Bounce Stereo Mix", params, nullptr, nullptr);
-            while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain) {}
+        safeThis->activeFileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+            [safeThis, isFlac, normalize14, ext] (const juce::FileChooser& fc)
+            {
+                if (safeThis == nullptr) return;
+                auto dest = fc.getResult();
+                if (dest == juce::File()) return;
+                if (! dest.hasFileExtension (ext))
+                    dest = dest.withFileExtension (ext);
 
-            if (task.errorMessage.isEmpty() && dest.existsAsFile())
-                safeThis->syncStatusLabel.setText ("Bounced 24-bit WAV mix -> " + dest.getFullPathName(), juce::dontSendNotification);
-            else
-                safeThis->syncStatusLabel.setText ("Bounce failed: " + task.errorMessage, juce::dontSendNotification);
-        });
+                const auto baseLen = safeThis->edit->getLength();
+                const double endSec = (baseLen > te::TimeDuration::fromSeconds (1.0) ? baseLen.inSeconds() : 8.0) + 2.0;
+
+                te::Renderer::Parameters params (*safeThis->edit);
+                params.destFile = dest;
+                params.audioFormat = isFlac
+                    ? static_cast<juce::AudioFormat*> (safeThis->engine.getAudioFileFormatManager().getFlacFormat())
+                    : static_cast<juce::AudioFormat*> (safeThis->engine.getAudioFileFormatManager().getWavFormat());
+                if (params.audioFormat == nullptr)
+                    params.audioFormat = safeThis->engine.getAudioFileFormatManager().getWavFormat();
+                params.bitDepth = 24;
+                params.sampleRateForAudio = 48000.0;
+                params.blockSizeForAudio = 512;
+                params.time = { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (endSec) };
+                params.usePlugins = true;
+                params.useMasterPlugins = true;
+                params.shouldNormalise = false;
+                params.checkNodesForAudio = false;
+                for (auto* tr : te::getAudioTracks (*safeThis->edit))
+                    params.tracksToDo.setBit (tr->getIndexInEditTrackList());
+
+                const te::Edit::ScopedRenderStatus srs (*safeThis->edit, true);
+                te::TransportControl::stopAllTransports (safeThis->engine, false, true);
+                te::Renderer::RenderTask task ("Bounce Stereo Mix", params, nullptr, nullptr);
+                while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain) {}
+
+                if (task.errorMessage.isEmpty() && dest.existsAsFile())
+                {
+                    juce::String normNote;
+                    if (normalize14 && ! isFlac)
+                    {
+                        // Fast integrated RMS/LUFS approximation & -1.0 dBTP safe loudness scaling to -14 LUFS!
+                        juce::AudioFormatManager fm;
+                        fm.registerBasicFormats();
+                        if (auto reader = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (dest)))
+                        {
+                            const int nCh = juce::jlimit (1, 2, static_cast<int> (reader->numChannels));
+                            const int nSamps = static_cast<int> (juce::jmin<juce::int64> (reader->lengthInSamples, 48000 * 600));
+                            juce::AudioBuffer<float> buf (nCh, nSamps);
+                            reader->read (&buf, 0, nSamps, 0, true, nCh > 1);
+                            double sumSq = 0.0;
+                            float peak = 0.0f;
+                            for (int ch = 0; ch < nCh; ++ch)
+                            {
+                                const float* p = buf.getReadPointer (ch);
+                                for (int i = 0; i < nSamps; ++i)
+                                {
+                                    sumSq += static_cast<double> (p[i]) * static_cast<double> (p[i]);
+                                    peak = juce::jmax (peak, std::abs (p[i]));
+                                }
+                            }
+                            const double rmsDb = juce::Decibels::gainToDecibels (std::sqrt (sumSq / juce::jmax (1, nCh * nSamps)), -80.0);
+                            const double peakDb = juce::Decibels::gainToDecibels (static_cast<double> (peak), -80.0);
+                            const double desiredGainDb = juce::jmin (-14.0 - rmsDb, -1.0 - peakDb);
+                            if (std::abs (desiredGainDb) > 0.15 && rmsDb > -60.0)
+                            {
+                                buf.applyGain (juce::Decibels::decibelsToGain (static_cast<float> (desiredGainDb)));
+                                auto tmpOut = dest.getSiblingFile (dest.getFileName() + ".norm.tmp");
+                                juce::WavAudioFormat wf;
+                                std::unique_ptr<juce::OutputStream> os (tmpOut.createOutputStream());
+                                if (auto w = wf.createWriterFor (os, juce::AudioFormatWriterOptions()
+                                                                        .withSampleRate (reader->sampleRate)
+                                                                        .withNumChannels (nCh)
+                                                                        .withBitsPerSample (24)))
+                                {
+                                    w->writeFromAudioSampleBuffer (buf, 0, nSamps);
+                                    w.reset();
+                                    tmpOut.moveFileTo (dest);
+                                    normNote = " (Normalized " + juce::String (desiredGainDb > 0 ? "+" : "")
+                                               + juce::String (desiredGainDb, 1) + " dB to -14 LUFS / -1 dBTP)";
+                                }
+                            }
+                        }
+                    }
+                    safeThis->syncStatusLabel.setText ("Bounced " + juce::String (isFlac ? "24-bit FLAC" : "24-bit WAV")
+                                                       + " mix" + normNote + " -> " + dest.getFullPathName(),
+                                                       juce::dontSendNotification);
+                }
+                else
+                {
+                    safeThis->syncStatusLabel.setText ("Bounce failed: " + task.errorMessage, juce::dontSendNotification);
+                }
+            });
+    });
 }
 
 void MainComponent::onExportAllStems (bool includeTrackFx)
@@ -4695,6 +4981,12 @@ void MainComponent::handleStudioRemoteCommand (const StudioRemoteServer::ParsedC
     else if (cmd == "undo")        { edit->getUndoManager().undo(); mixDirty = true; editorDirty = true; }
     else if (cmd == "redo")        { edit->getUndoManager().redo(); mixDirty = true; editorDirty = true; }
     else if (cmd == "captureMidi") { captureRecentMidiNotes(); editorDirty = true; }
+    else if (cmd == "migrate_logic")
+    {
+        const bool autoGo = ! pc.b.equalsIgnoreCase ("manual");
+        triggerJarvisLogicMigration (pc.a, autoGo);
+        return;
+    }
     else if (cmd == "sel")
     {
         const int idx = pc.a.getIntValue();

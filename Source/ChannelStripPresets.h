@@ -554,6 +554,7 @@ namespace LogicChannelStripImporter
         juce::String sub4;         // e.g. "MXVM", "NiO5", "53AU"
         juce::String mfr4;         // e.g. "ksWV", "-NI-", "!UAD"
         juce::String presetName;
+        juce::String channelStripTag; // e.g. "Audio 1", "Inst 2", "Aux 1" from Logic ProjectData
         std::string rawXmlUtf8;
     };
 
@@ -622,6 +623,36 @@ namespace LogicChannelStripImporter
         return true;
     }
 
+    inline juce::String extractNearestLogicStripTag (const std::string& raw, size_t startIdx, size_t endIdx)
+    {
+        if (endIdx <= startIdx || endIdx > raw.size()) return {};
+        static const char* kPrefixes[4] = { "Audio ", "Inst ", "Aux ", "Output " };
+        juce::String best;
+        size_t bestPos = 0;
+        for (const char* pfx : kPrefixes)
+        {
+            const size_t plen = std::strlen (pfx);
+            size_t p = startIdx;
+            while (p + plen < endIdx)
+            {
+                const size_t hit = raw.find (pfx, p);
+                if (hit == std::string::npos || hit >= endIdx) break;
+                const bool leftOk = (hit == 0) || ! std::isalnum (static_cast<unsigned char> (raw[hit - 1]));
+                size_t d = hit + plen;
+                while (d < endIdx && std::isdigit (static_cast<unsigned char> (raw[d]))) ++d;
+                const bool rightOk = (d > hit + plen) && (d - (hit + plen) <= 3)
+                                     && (d == endIdx || ! std::isalnum (static_cast<unsigned char> (raw[d])));
+                if (leftOk && rightOk && hit >= bestPos)
+                {
+                    bestPos = hit;
+                    best = juce::String (raw.substr (hit, d - hit));
+                }
+                p = hit + 1;
+            }
+        }
+        return best;
+    }
+
     inline void scanFileForAuPresets (const juce::File& f, std::vector<AuPresetBlock>& out)
     {
         if (! f.existsAsFile()) return;
@@ -646,6 +677,9 @@ namespace LogicChannelStripImporter
         }
 
         size_t pos = 0;
+        size_t lastEndIdx = 0;
+        juce::String lastFourCcKey;
+        juce::String currentStripTag;
         const std::string startTag = "<?xml";
         const std::string endTag   = "</plist>";
         while (pos < raw.size())
@@ -658,7 +692,32 @@ namespace LogicChannelStripImporter
             const std::string chunk = raw.substr (s, endIdx - s);
             AuPresetBlock blk;
             if (parseAuPlistXml (chunk, blk))
-                out.push_back (std::move (blk));
+            {
+                const juce::String key = blk.type4 + "/" + blk.sub4 + "/" + blk.mfr4;
+
+                // Skip Logic Pro's immediate Compare/A-B backup snapshot right after </plist> (no "46ia" AU slot header)
+                bool isCompareDuplicate = false;
+                if (lastEndIdx > 0 && s >= lastEndIdx && (s - lastEndIdx) < 96 && key == lastFourCcKey)
+                {
+                    const auto gap = raw.substr (lastEndIdx, s - lastEndIdx);
+                    if (gap.find ("46ia") == std::string::npos)
+                        isCompareDuplicate = true;
+                }
+
+                if (! isCompareDuplicate)
+                {
+                    const size_t lookBack = (s > 2600) ? (s - 2600) : 0;
+                    const size_t scanFrom = juce::jmax (lastEndIdx, lookBack);
+                    const auto foundStrip = extractNearestLogicStripTag (raw, scanFrom, s);
+                    if (foundStrip.isNotEmpty())
+                        currentStripTag = foundStrip;
+                    blk.channelStripTag = currentStripTag;
+                    out.push_back (std::move (blk));
+                }
+
+                lastEndIdx = endIdx;
+                lastFourCcKey = key;
+            }
             pos = endIdx;
         }
     }
@@ -872,6 +931,7 @@ namespace LogicChannelStripImporter
         juce::String type4;
         bool isInstrument = false;
         juce::String presetName;
+        juce::String channelStripTag;
     };
 
     inline juce::File getExtractedPresetsRootDir()
@@ -922,10 +982,10 @@ namespace LogicChannelStripImporter
             outFile.replaceWithData (blk.rawXmlUtf8.data(), blk.rawXmlUtf8.size());
 
             if (matched)
-                out.push_back ({ outFile, pName, mfr, blk.type4, isInst, blk.presetName });
+                out.push_back ({ outFile, pName, mfr, blk.type4, isInst, blk.presetName, blk.channelStripTag });
         }
 
-        // Write a tiny manifest JSON so Inspector menu displays exact human-readable plugin names fast!
+        // Write a tiny manifest JSON so Inspector menu & Mapper display exact human-readable names & strips!
         juce::Array<juce::var> arr;
         for (const auto& e : out)
         {
@@ -936,6 +996,7 @@ namespace LogicChannelStripImporter
             o->setProperty ("type4", e.type4);
             o->setProperty ("isInstrument", e.isInstrument);
             o->setProperty ("presetName", e.presetName);
+            o->setProperty ("channelStripTag", e.channelStripTag);
             arr.add (juce::var (o));
         }
         destDir.getChildFile ("manifest.json").replaceWithText (juce::JSON::toString (juce::var (arr), true));
@@ -966,7 +1027,8 @@ namespace LogicChannelStripImporter
                         o->getProperty ("manufacturer").toString(),
                         o->getProperty ("type4").toString(),
                         static_cast<bool> (o->getProperty ("isInstrument")),
-                        o->getProperty ("presetName").toString()
+                        o->getProperty ("presetName").toString(),
+                        o->getProperty ("channelStripTag").toString()
                     });
                 }
             }

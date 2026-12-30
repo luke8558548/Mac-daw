@@ -68,6 +68,7 @@ private:
     void stopAsyncScan();
     void clearBlacklist();
     void saveKnownPluginList();
+    void rebuildRoleAndVibePills();
     void refreshFilteredList();
     void loadSelectedPlugin();
     void toggleTransport();
@@ -79,6 +80,9 @@ private:
     te::Edit& edit;
     int selectedTrackIdx = 0;
     CategoryFilter categoryFilter = CategoryFilter::All;
+    juce::String selectedRoleFilter = "All";
+    juce::String selectedVibeFilter = "All";
+    bool dedupeFormats = true;
 
     juce::File deadMansPedalFile;
     juce::File pluginListFile;
@@ -93,9 +97,12 @@ private:
     juce::TextButton filterAllBtn         { "All" };
     juce::TextButton filterInstBtn        { "Instruments" };
     juce::TextButton filterFxBtn          { "Audio FX" };
+    juce::TextButton dedupeBtn            { "Best (No Dupes)" };
     juce::TextButton audioSetButton       { "Audio Device..." };
     juce::TextButton playButton           { "Play / Stop" };
     juce::TextEditor searchBox;
+    juce::OwnedArray<juce::TextButton> roleFilterBtns;
+    juce::OwnedArray<juce::TextButton> vibeFilterBtns;
     juce::ListBox pluginListBox           { "Plugins", this };
 
     juce::TextButton loadButton           { "Load on Track 1" };

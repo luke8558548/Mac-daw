@@ -131,12 +131,24 @@ TimelineView::TimelineView (te::Edit& editToUse)
 
     hZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     hZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    hZoomSlider.setRange (4.0, 32.0, 0.5);
+    hZoomSlider.setRange (0.0, 1.0, 0.002);
     configureSmoothZoom (hZoomSlider);
-    hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification);
-    hZoomSlider.setTooltip ("Tracks Horizontal Zoom (Cmd + Scroll)");
-    hZoomSlider.onValueChange = [this] { setVisibleBars (36.0 - hZoomSlider.getValue()); };
+    hZoomSlider.setTooltip ("Tracks Horizontal Zoom (Cmd + Scroll) - zooms from 2 bars out to full song");
+    hZoomSlider.onValueChange = [this]
+    {
+        const double maxZoom = juce::jmax (64.0, getSongLengthBars());
+        const double t = juce::jlimit (0.0, 1.0, hZoomSlider.getValue());
+        // t=0 -> full song overview (maxZoom), t=1 -> tight 2-bar view (logarithmic!)
+        const double bars = maxZoom * std::pow (2.0 / maxZoom, t);
+        setVisibleBars (bars);
+    };
     addAndMakeVisible (hZoomSlider);
+
+    hScrollBar.setAutoHide (false);
+    hScrollBar.addListener (this);
+    hScrollBar.setColour (juce::ScrollBar::thumbColourId, TabLogicTheme::kAmberTape.withAlpha (0.55f));
+    hScrollBar.setColour (juce::ScrollBar::trackColourId, TabLogicTheme::kPanelDark.withAlpha (0.85f));
+    addAndMakeVisible (hScrollBar);
 
     vZoomSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     vZoomSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -153,12 +165,14 @@ TimelineView::TimelineView (te::Edit& editToUse)
     zoomLabel.setText (juce::String (static_cast<int> (visibleBars)) + " Bars", juce::dontSendNotification);
     addAndMakeVisible (zoomLabel);
 
+    setVisibleBars (visibleBars);
     startTimerHz (30);
 }
 
 TimelineView::~TimelineView()
 {
     stopTimer();
+    hScrollBar.removeListener (this);
     for (auto& kv : headerMeters)
         if (kv.first != nullptr && kv.second.client != nullptr)
             kv.first->removeClient (*kv.second.client);
@@ -183,10 +197,62 @@ void TimelineView::setSelectedTrackIndex (int idx)
     repaint();
 }
 
+double TimelineView::getSecPerBar() const
+{
+    double num = 4.0, den = 4.0;
+    if (edit.tempoSequence.getNumTimeSigs() > 0)
+    {
+        num = juce::jlimit (1.0, 16.0, static_cast<double> (edit.tempoSequence.getTimeSig (0)->numerator.get()));
+        den = juce::jlimit (2.0, 16.0, static_cast<double> (edit.tempoSequence.getTimeSig (0)->denominator.get()));
+    }
+    const double beatsPerBar = num * (4.0 / den);
+    return beatsPerBar * (60.0 / getBpm());
+}
+
+double TimelineView::getSongLengthBars() const
+{
+    const double spb = juce::jmax (0.1, getSecPerBar());
+    double maxSec = edit.getLength().inSeconds();
+    for (auto* tr : TrackSendsState::getMusicalTracks (edit))
+        if (tr != nullptr)
+            for (auto* c : tr->getClips())
+                if (c != nullptr)
+                    maxSec = juce::jmax (maxSec, c->getPosition().getEnd().inSeconds());
+    const double clipBars = maxSec / spb;
+    double markerMaxBar = 0.0;
+    for (const auto& mk : ArrangementMarkers::loadFromEdit (edit))
+        markerMaxBar = juce::jmax (markerMaxBar, mk.getStartBar() + mk.getLengthBars());
+    const double needed = juce::jmax (clipBars, markerMaxBar) + 32.0;
+    return juce::jlimit (128.0, 1024.0, std::ceil (needed / 8.0) * 8.0);
+}
+
+double TimelineView::getSongLengthSeconds() const
+{
+    return getSongLengthBars() * getSecPerBar();
+}
+
+void TimelineView::syncHorizontalScrollBar()
+{
+    const double totalSec = juce::jmax (getViewLengthSec(), getSongLengthSeconds());
+    const double viewSec  = juce::jmin (totalSec, getViewLengthSec());
+    suppressHScrollCallback = true;
+    hScrollBar.setRangeLimits (0.0, totalSec, juce::dontSendNotification);
+    hScrollBar.setCurrentRange (scrollSec, viewSec, juce::dontSendNotification);
+    suppressHScrollCallback = false;
+}
+
+void TimelineView::scrollBarMoved (juce::ScrollBar* sb, double newRangeStart)
+{
+    if (sb == &hScrollBar && ! suppressHScrollCallback)
+        setScrollSeconds (newRangeStart);
+}
+
 void TimelineView::setVisibleBars (double bars)
 {
-    visibleBars = juce::jlimit (4.0, 32.0, bars);
-    hZoomSlider.setValue (36.0 - visibleBars, juce::dontSendNotification);
+    const double maxZoom = juce::jmax (64.0, getSongLengthBars());
+    visibleBars = juce::jlimit (2.0, maxZoom, bars);
+    const double sliderT = juce::jlimit (0.0, 1.0, std::log (visibleBars / maxZoom) / std::log (2.0 / maxZoom));
+    hZoomSlider.setValue (sliderT, juce::dontSendNotification);
     zoomLabel.setText (juce::String (static_cast<int> (std::round (visibleBars))) + " Bars", juce::dontSendNotification);
     setScrollSeconds (scrollSec);
     repaint();
@@ -201,9 +267,10 @@ void TimelineView::setTrackHeight (float h)
 
 void TimelineView::setScrollSeconds (double sec)
 {
-    const double maxSongSec = 32.0 * 4.0 * (60.0 / getBpm());
+    const double maxSongSec = getSongLengthSeconds();
     const double maxScroll  = juce::jmax (0.0, maxSongSec - getViewLengthSec());
     scrollSec = juce::jlimit (0.0, maxScroll, sec);
+    syncHorizontalScrollBar();
     repaint();
 }
 
@@ -743,6 +810,8 @@ bool TimelineView::importLogicProjectOrFolder (const juce::File& dir,
     {
         waveformPeaksCache.clear();
         edit.getTransport().setPosition (te::TimePosition::fromSeconds (0.0));
+        const double totalBars = getSongLengthBars();
+        setVisibleBars (juce::jlimit (16.0, 48.0, totalBars * 0.25));
         setScrollSeconds (0.0);
         if (onMixChanged) onMixChanged();
         repaint();
@@ -2132,6 +2201,17 @@ void TimelineView::timerCallback()
             hm.normR = juce::jmax (nR, hm.normR - 0.055f);
         }
     }
+    // Smooth page-follow when playhead plays or records past the right edge of the visible window!
+    if ((edit.getTransport().isPlaying() || recNow) && dragMode == DragMode::None)
+    {
+        const double viewLen = getViewLengthSec();
+        if (curSec > scrollSec + viewLen * 0.94)
+            setScrollSeconds (curSec - viewLen * 0.12);
+        else if (curSec < scrollSec)
+            setScrollSeconds (juce::jmax (0.0, curSec - viewLen * 0.08));
+    }
+    syncHorizontalScrollBar();
+
     autoIconBtn.setToggleState (showAutomation, juce::dontSendNotification);
     flexIconBtn.setToggleState (showFlexView, juce::dontSendNotification);
     globalIconBtn.setToggleState (showTempoTrack, juce::dontSendNotification);
@@ -2146,7 +2226,7 @@ double TimelineView::getBpm() const
 
 double TimelineView::getViewLengthSec() const
 {
-    return visibleBars * 4.0 * (60.0 / getBpm());
+    return visibleBars * getSecPerBar();
 }
 
 float TimelineView::timeToX (double seconds, float areaX, float areaW) const
@@ -3050,6 +3130,13 @@ void TimelineView::resized()
     dragModeBtn.setBounds (bar.removeFromRight (84));
     bar.removeFromRight (4);
     snapIconBtn.setBounds (bar.removeFromRight (28));
+
+    // Bottom horizontal scrollbar spanning the full Tracks grid width (navigates 128..1024+ bars smoothly!)
+    hScrollBar.setBounds (static_cast<int> (kHeaderW),
+                          juce::jmax (0, getHeight() - 13),
+                          juce::jmax (40, getWidth() - static_cast<int> (kHeaderW) - 4),
+                          12);
+    syncHorizontalScrollBar();
 }
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)

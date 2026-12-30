@@ -26,13 +26,14 @@ struct TrackSendsState
         juce::String busName;
         double gainDb = -60.0; // -60 dB = off
         bool enabled = false;
+        bool preFader = false; // true = Pre-Fader (Cue / Parallel), false = Post-Fader (Default)
     };
 
     std::array<SendSlot, kMaxSendSlots> slots {{
-        { -1, "Bus 1", -60.0, false },
-        { -1, "Bus 2", -60.0, false },
-        { -1, "Bus 3", -60.0, false },
-        { -1, "Bus 4", -60.0, false }
+        { -1, "Bus 1", -60.0, false, false },
+        { -1, "Bus 2", -60.0, false, false },
+        { -1, "Bus 3", -60.0, false, false },
+        { -1, "Bus 4", -60.0, false, false }
     }};
 
     static juce::String defaultBusName (int busIndex)
@@ -240,14 +241,14 @@ struct TrackSendsState
         return busTrack;
     }
 
-    /** Synchronizes real post-fader te::AuxSendPlugin instances on a track. */
+    /** Synchronizes real Pre-Fader or Post-Fader te::AuxSendPlugin instances on a track. */
     static void syncTrackAuxSends (te::Edit& edit, te::AudioTrack& track, const TrackSendsState& s)
     {
         if (isAuxBusTrack (track))
             return;
 
-        // Determine desired active gain per busIndex (0..3)
         std::array<bool, kNumBuses> busActive {};
+        std::array<bool, kNumBuses> busPreFader {};
         std::array<double, kNumBuses> busGainDb {};
         busGainDb.fill (-60.0);
 
@@ -260,12 +261,13 @@ struct TrackSendsState
 
             if (targetBus >= 0 && targetBus < kNumBuses && slot.enabled && slot.gainDb > -59.5)
             {
-                busActive[static_cast<size_t> (targetBus)] = true;
-                busGainDb[static_cast<size_t> (targetBus)] = slot.gainDb;
+                busActive[static_cast<size_t> (targetBus)]   = true;
+                busPreFader[static_cast<size_t> (targetBus)] = slot.preFader;
+                busGainDb[static_cast<size_t> (targetBus)]   = slot.gainDb;
             }
         }
 
-        bool addedNewNode = false;
+        bool topologyChanged = false;
         for (int busIdx = 0; busIdx < kNumBuses; ++busIdx)
         {
             te::AuxSendPlugin* existingSend = nullptr;
@@ -280,6 +282,7 @@ struct TrackSendsState
             if (busActive[static_cast<size_t> (busIdx)])
             {
                 ensureAuxBusTrack (edit, busIdx);
+                const bool wantPre = busPreFader[static_cast<size_t> (busIdx)];
 
                 if (existingSend == nullptr)
                 {
@@ -289,10 +292,30 @@ struct TrackSendsState
                         {
                             send->busNumber = busIdx;
                             const int volIdx = track.pluginList.indexOf (track.getVolumePlugin());
-                            const int insertAt = (volIdx >= 0) ? (volIdx + 1) : track.pluginList.size();
+                            const int insertAt = (volIdx >= 0) ? (wantPre ? volIdx : (volIdx + 1)) : track.pluginList.size();
                             track.pluginList.insertPlugin (*created, insertAt, nullptr);
                             existingSend = send;
-                            addedNewNode = true;
+                            topologyChanged = true;
+                        }
+                    }
+                }
+                else if (auto* vp = track.getVolumePlugin())
+                {
+                    const int sendIdx = track.pluginList.indexOf (existingSend);
+                    const int volIdx  = track.pluginList.indexOf (vp);
+                    if (sendIdx >= 0 && volIdx >= 0)
+                    {
+                        const bool isCurrentlyPre = (sendIdx < volIdx);
+                        if (isCurrentlyPre != wantPre)
+                        {
+                            auto parent = existingSend->state.getParent();
+                            const int curTree = parent.indexOf (existingSend->state);
+                            const int volTree = parent.indexOf (vp->state);
+                            if (parent.isValid() && curTree >= 0 && volTree >= 0)
+                            {
+                                parent.moveChild (curTree, volTree, nullptr);
+                                topologyChanged = true;
+                            }
                         }
                     }
                 }
@@ -310,7 +333,7 @@ struct TrackSendsState
             }
         }
 
-        if (addedNewNode)
+        if (topologyChanged)
             edit.restartPlayback();
     }
 
@@ -330,6 +353,7 @@ struct TrackSendsState
             slot.busName  = child.getProperty ("bus", slot.busName).toString();
             slot.gainDb   = static_cast<double> (child.getProperty ("gainDb", slot.gainDb));
             slot.enabled  = static_cast<bool> (child.getProperty ("enabled", slot.gainDb > -59.5));
+            slot.preFader = static_cast<bool> (child.getProperty ("preFader", false));
             const int defaultIdx = (slot.enabled && slot.gainDb > -59.5) ? i : -1;
             slot.busIndex = static_cast<int> (child.getProperty ("busIndex", defaultIdx));
         }
@@ -361,6 +385,7 @@ struct TrackSendsState
             child.setProperty ("bus",      slot.busName, um);
             child.setProperty ("gainDb",   slot.gainDb, um);
             child.setProperty ("enabled",  slot.enabled, um);
+            child.setProperty ("preFader", slot.preFader, um);
         }
 
         syncTrackAuxSends (track.edit, track, s);
@@ -377,6 +402,7 @@ struct TrackSendsState
             obj->setProperty ("busIndex", slot.busIndex);
             obj->setProperty ("gainDb", slot.gainDb);
             obj->setProperty ("enabled", slot.enabled);
+            obj->setProperty ("preFader", slot.preFader);
             arr.add (juce::var (obj));
         }
         return juce::var (arr);
@@ -1302,6 +1328,17 @@ private:
             g.setColour (sl.enabled ? busCol : TabLogicTheme::kMutedCream.withAlpha (0.4f));
             g.fillEllipse (cx - 1.5f, cy - 1.5f, 3.0f, 3.0f);
 
+            // Crisp Pre-Fader 'P' micro-badge in top-right corner when Pre-Fader send is active!
+            if (sl.preFader && sl.enabled)
+            {
+                auto pBadge = juce::Rectangle<float> (kb.getRight() - 11.0f, kb.getY(), 11.0f, 10.0f);
+                g.setColour (juce::Colour (0xff2ea86f));
+                g.fillRoundedRectangle (pBadge, 2.5f);
+                g.setColour (juce::Colours::white);
+                g.setFont (TabLogicTheme::lcdFont (7.2f));
+                g.drawText ("P", pBadge.toNearestInt(), juce::Justification::centred);
+            }
+
             // 1-Click Mute / Power LED button in top-left corner of each assigned Bus knob!
             auto md = getMuteDotBounds (idx).toFloat();
             const bool muteHov = (isHov && hoveredOverMute);
@@ -1441,6 +1478,10 @@ private:
         if (curBus >= 0)
         {
             m.addSeparator();
+            m.addSectionHeader ("SEND TAP POINT");
+            m.addItem (112, "Post-Fader (Default)", true, ! cur.preFader);
+            m.addItem (113, "Pre-Fader (Cue / Parallel)", true, cur.preFader);
+            m.addSeparator();
             m.addItem (110, cur.enabled ? "Mute Send" : "Enable Send");
             m.addItem (111, "No Send (Remove)");
         }
@@ -1478,6 +1519,14 @@ private:
                 sl.busName  = pr.shortNm;
                 if (sl.gainDb <= -55.0) sl.gainDb = -10.0;
                 sl.enabled = true;
+            }
+            else if (id == 112)
+            {
+                sl.preFader = false;
+            }
+            else if (id == 113)
+            {
+                sl.preFader = true;
             }
             else if (id == 110)
             {

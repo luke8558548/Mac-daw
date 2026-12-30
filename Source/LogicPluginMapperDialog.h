@@ -75,17 +75,19 @@ namespace LogicPluginMapperDialog
 
                     const bool isMidiTr = (tr->state.getProperty ("trackKind", "").toString() == "software");
                     int preselectedIdx = -1;
+                    int bestScore = 0;
                     for (size_t pi = 0; pi < extracted.size(); ++pi)
                     {
                         if (usedAuto[pi]) continue;
-                        if (isMidiTr != extracted[pi].isInstrument) continue;
-                        if (LogicProjectImporter::trackMatchesPluginTokens (tr->getName(), extracted[pi].pluginName))
+                        const int sc = LogicProjectImporter::scoreTrackToExtractedPlugin (tr->getName(), isMidiTr, extracted[pi]);
+                        if (sc > bestScore)
                         {
+                            bestScore = sc;
                             preselectedIdx = static_cast<int> (pi);
-                            usedAuto[pi] = true;
-                            break;
                         }
                     }
+                    if (preselectedIdx >= 0)
+                        usedAuto[static_cast<size_t> (preselectedIdx)] = true;
 
                     for (int s = 0; s < 3; ++s)
                     {
@@ -94,7 +96,9 @@ namespace LogicPluginMapperDialog
                         for (int pi = 0; pi < static_cast<int> (extracted.size()); ++pi)
                         {
                             const auto& ep = extracted[static_cast<size_t> (pi)];
-                            const juce::String tag = ep.isInstrument ? "[INST] " : "[FX] ";
+                            const juce::String tag = ep.channelStripTag.isNotEmpty()
+                                                         ? ("[" + ep.channelStripTag + "] ")
+                                                         : (ep.isInstrument ? "[INST] " : "[FX] ");
                             const juce::String pfx = (ep.presetName.isNotEmpty() && ! ep.presetName.equalsIgnoreCase ("Untitled"))
                                                          ? (" - " + ep.presetName) : "";
                             cbBox.addItem (juce::String (pi + 1) + ". " + tag + ep.pluginName + pfx, 100 + pi);
