@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "LogicProjectImporter.h"
+#include "LogicPluginMapperDialog.h"
 #include "ArrangementMarkers.h"
 #include "AudioHardwareProfiles.h"
 #include "ProsodyPluginRacks.h"
@@ -32,6 +33,7 @@ namespace
         kFileRevertSaved,
         kFileImportMedia,
         kFileImportLogic,
+        kFileMapLogicPlugins,
         kFilePullMix,
         kFileBounceWav,
         kFileExportStemsWet,
@@ -461,6 +463,7 @@ MainComponent::~MainComponent()
 
 void MainComponent::destroyWorkspaceViews()
 {
+    detachDirtyListener();
     for (auto& kv : remoteTrackMeters)
         if (kv.first != nullptr && kv.second != nullptr)
             kv.first->removeClient (*kv.second);
@@ -497,6 +500,8 @@ void MainComponent::buildWorkspaceViews()
         boundMasterMeasurer = &lm->measurer;
         boundMasterMeasurer->addClient (masterMeterClient);
     }
+    attachDirtyListener();
+    markSessionClean();
 
     inspectorView      = std::make_unique<InspectorView> (*edit);
     timelineView       = std::make_unique<TimelineView> (*edit);
@@ -682,7 +687,73 @@ void MainComponent::updateWindowTitle()
 {
     if (auto* top = getTopLevelComponent())
         if (top != this)
-            top->setName ("Prosody Studio - " + currentSongName);
+            top->setName ("Prosody Studio - " + currentSongName + (hasUnsavedChanges ? " *" : ""));
+}
+
+void MainComponent::attachDirtyListener()
+{
+    detachDirtyListener();
+    if (edit != nullptr)
+    {
+        observedEditState = edit->state;
+        observedEditState.addListener (this);
+    }
+}
+
+void MainComponent::detachDirtyListener()
+{
+    if (observedEditState.isValid())
+    {
+        observedEditState.removeListener (this);
+        observedEditState = {};
+    }
+}
+
+void MainComponent::markSessionClean()
+{
+    hasUnsavedChanges = false;
+    updateWindowTitle();
+}
+
+void MainComponent::valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier& prop)
+{
+    if (suppressDirtyTracking || hasUnsavedChanges) return;
+    const auto nm = prop.toString();
+    if (nm == "position" || nm == "loopPoint1" || nm == "loopPoint2" || nm == "scroll"
+        || nm == "selection" || nm == "viewLeft" || nm == "viewRight")
+        return;
+    hasUnsavedChanges = true;
+    updateWindowTitle();
+}
+
+void MainComponent::valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&)
+{
+    if (suppressDirtyTracking || hasUnsavedChanges) return;
+    hasUnsavedChanges = true;
+    updateWindowTitle();
+}
+
+void MainComponent::valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int)
+{
+    if (suppressDirtyTracking || hasUnsavedChanges) return;
+    hasUnsavedChanges = true;
+    updateWindowTitle();
+}
+
+void MainComponent::onOpenLogicPluginMapper()
+{
+    if (edit == nullptr) return;
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    LogicPluginMapperDialog::showMapper (*edit, [safeThis] (const juce::String& msg)
+    {
+        if (safeThis == nullptr) return;
+        safeThis->inspectorView->refreshFromEdit();
+        safeThis->smartControlsView->refreshTargets();
+        if (safeThis->activeBottomPane == BottomPane::Mixer && safeThis->mixerView != nullptr)
+            safeThis->mixerView->rebuildStrips();
+        safeThis->timelineView->repaint();
+        safeThis->syncStatusLabel.setText (msg, juce::dontSendNotification);
+    });
 }
 
 std::vector<juce::File> MainComponent::getRecentSessions() const
@@ -1019,7 +1090,7 @@ void MainComponent::showWelcomeHubIfEnabled()
 void MainComponent::requestCloseWithSavePrompt (std::function<void()> onConfirmQuit)
 {
     const auto cmdLine = juce::JUCEApplicationBase::getCommandLineParameters();
-    if (cmdLine.contains ("--self-test") || cmdLine.contains ("--render-audit") || edit == nullptr)
+    if (cmdLine.contains ("--self-test") || cmdLine.contains ("--render-audit") || edit == nullptr || ! hasUnsavedChanges)
     {
         if (onConfirmQuit) onConfirmQuit();
         return;
@@ -1188,8 +1259,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSeparator();
         m.addSectionHeader ("IMPORT, BOUNCE & STAGE");
         juce::PopupMenu importMenu;
-        importMenu.addItem (kFileImportLogic, "Logic Pro Project (.logicx / Stems Folder)...");
-        importMenu.addItem (kFileImportMedia, "Audio / MIDI File...");
+        importMenu.addItem (kFileImportLogic,     "Logic Pro Project (.logicx / Stems Folder)...");
+        importMenu.addItem (kFileMapLogicPlugins, "Map Extracted Logic Plugins to Tracks...",
+                            edit != nullptr && ! LogicChannelStripImporter::listExtractedProjectPresets (*edit).empty());
+        importMenu.addItem (kFileImportMedia,     "Audio / MIDI File...");
         importMenu.addItem (kFilePullMix,     "Prosody Touch Mix (.lukedaw)");
         m.addSubMenu ("Import", importMenu);
 
@@ -1491,8 +1564,9 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileSaveAs:         onSaveProjectAs(); break;
         case kFileCollectAllSave: onCollectAllAndSave(); break;
         case kFileRevertSaved:    onRevertToSaved(); break;
-        case kFileImportMedia:    onImportMediaFile(); break;
-        case kFileImportLogic:    onImportLogicProject(); break;
+        case kFileImportMedia:     onImportMediaFile(); break;
+        case kFileImportLogic:     onImportLogicProject(); break;
+        case kFileMapLogicPlugins: onOpenLogicPluginMapper(); break;
         case kFileBounceWav:       onBounceMixToWav(); break;
         case kFileExportStemsWet:  onExportAllStems (true); break;
         case kFileExportStemsDry:  onExportAllStems (false); break;
@@ -3151,9 +3225,12 @@ void MainComponent::onSaveAndSync()
     auto res = SessionSync::saveAndAutoBounce (engine, *edit, syncRootDir, currentSongName, currentMusicalKey, 48000.0);
     if (res.ok && res.packageDir.isDirectory())
     {
+        suppressDirtyTracking = true;
         te::EditFileOperations (*edit).saveAs (res.packageDir.getChildFile ("mac_project.tracktionedit"));
         ProsodyAutoBackup::saveRollingBackup (*edit, currentSongName, 10);
         recordRecentSession (res.packageDir);
+        suppressDirtyTracking = false;
+        markSessionClean();
         menuItemsChanged();
     }
     syncStatusLabel.setText (res.message + "  ->  " + res.packageDir.getFullPathName(),
@@ -3233,6 +3310,11 @@ void MainComponent::onImportLogicProject()
             if (safeThis->activeBottomPane == BottomPane::Mixer)
                 safeThis->mixerView->rebuildStrips();
             safeThis->repaint (safeThis->lcdBounds);
+            if (autoAttachFx && safeThis->edit != nullptr
+                && ! LogicChannelStripImporter::listExtractedProjectPresets (*safeThis->edit).empty())
+            {
+                safeThis->onOpenLogicPluginMapper();
+            }
         }
         safeThis->syncStatusLabel.setText (summary, juce::dontSendNotification);
     };

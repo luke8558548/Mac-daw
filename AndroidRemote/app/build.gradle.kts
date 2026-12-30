@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -11,13 +20,27 @@ android {
         applicationId = "nz.activatemusic.tablogicremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            val sf = keystoreProps.getProperty("storeFile")
+            if (!sf.isNullOrBlank() && rootProject.file(sf).exists()) {
+                storeFile = rootProject.file(sf)
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            val relCfg = signingConfigs.findByName("release")
+            signingConfig = if (relCfg?.storeFile?.exists() == true) relCfg else signingConfigs.getByName("debug")
         }
     }
 

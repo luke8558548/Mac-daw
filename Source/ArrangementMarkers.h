@@ -118,9 +118,12 @@ struct ArrangementMarkers
         auto sorted = markers;
         std::sort (sorted.begin(), sorted.end(), [] (const Marker& a, const Marker& b) { return a.getStartBar() < b.getStartBar(); });
 
-        auto tree = edit.state.getOrCreateChildWithName ("ARRANGEMENT_MARKERS", nullptr);
-        tree.setProperty ("initialized", true, nullptr);
-        tree.removeAllChildren (nullptr);
+        auto* um = &edit.getUndoManager();
+        um->beginNewTransaction ("Edit Arrangement Markers");
+
+        auto tree = edit.state.getOrCreateChildWithName ("ARRANGEMENT_MARKERS", um);
+        tree.setProperty ("initialized", true, um);
+        tree.removeAllChildren (um);
         for (const auto& m : sorted)
         {
             juce::ValueTree c ("MARKER");
@@ -130,7 +133,7 @@ struct ArrangementMarkers
             c.setProperty ("exactBar",        m.getStartBar(), nullptr);
             c.setProperty ("exactLengthBars", m.getLengthBars(), nullptr);
             c.setProperty ("colour",          m.colourHex, nullptr);
-            tree.addChild (c, -1, nullptr);
+            tree.addChild (c, -1, um);
         }
     }
 

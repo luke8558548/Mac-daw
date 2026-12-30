@@ -276,6 +276,7 @@ namespace TabLogicChannelStripPresets
                     const int vIdx = track.pluginList.indexOf (vp);
                     if (vIdx >= 0) insertAt = vIdx;
                 }
+                edit.getUndoManager().beginNewTransaction ("Load Channel Strip Preset");
                 track.pluginList.insertPlugin (*created, insertAt, nullptr);
 
                 if (auto* stateWrap = plugEl->getChildByName ("PluginState"))
@@ -772,6 +773,7 @@ namespace LogicChannelStripImporter
                 const int vIdx = track.pluginList.indexOf (vp);
                 if (vIdx >= 0) insertAt = vIdx;
             }
+            edit.getUndoManager().beginNewTransaction ("Import Logic Channel Strip");
             track.pluginList.insertPlugin (*created, insertAt, nullptr);
 
             if (auto* inst = ext->getAudioPluginInstance())
@@ -781,7 +783,7 @@ namespace LogicChannelStripImporter
             }
 
             if (blk.type4.equalsIgnoreCase ("aumu"))
-                track.state.setProperty ("trackKind", "software", nullptr);
+                track.state.setProperty ("trackKind", "software", &edit.getUndoManager());
 
             loadedNames.add (desc.name);
             ++loaded;
@@ -1022,6 +1024,7 @@ namespace LogicChannelStripImporter
                 if (vIdx >= 0) insertAt = vIdx;
             }
         }
+        edit.getUndoManager().beginNewTransaction ("Load Logic AU Preset");
         track.pluginList.insertPlugin (*created, insertAt, nullptr);
 
         if (auto* inst = ext->getAudioPluginInstance())
@@ -1031,7 +1034,7 @@ namespace LogicChannelStripImporter
         }
 
         if (isInst)
-            track.state.setProperty ("trackKind", "software", nullptr);
+            track.state.setProperty ("trackKind", "software", &edit.getUndoManager());
 
         edit.getTransport().ensureContextAllocated();
         edit.restartPlayback();

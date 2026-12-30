@@ -32,6 +32,7 @@ class MainComponent : public juce::Component,
                       public juce::MenuBarModel,
                       private juce::AudioIODeviceCallback,
                       private juce::MidiInputCallback,
+                      private juce::ValueTree::Listener,
                       private juce::Timer
 {
 public:
@@ -83,6 +84,8 @@ public:
     void openWelcomeHub();
     void showWelcomeHubIfEnabled();
     void requestCloseWithSavePrompt (std::function<void()> onConfirmQuit);
+    bool isSessionDirty() const noexcept { return hasUnsavedChanges; }
+    void markSessionClean();
     bool openSessionPackage (const juce::File& packageDir);
     std::vector<juce::File> getRecentSessions() const;
     juce::String getCurrentSongName() const noexcept { return currentSongName; }
@@ -494,9 +497,19 @@ private:
     std::unique_ptr<juce::TextEditor> bpmInlineEditor;
     juce::String currentMusicalKey = "G major";
 
+    void valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& prop) override;
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override;
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override;
+    void attachDirtyListener();
+    void detachDirtyListener();
+    void onOpenLogicPluginMapper();
+
     int selectedTrackIdx = 0;
     bool showInspector = true;
     bool quitPromptOpen = false;
+    bool hasUnsavedChanges = false;
+    bool suppressDirtyTracking = false;
+    juce::ValueTree observedEditState;
     bool lowLatencyMode = false;
     bool returnToLocateAfterRec = true;
     double lastRecordStartSec = 0.0;

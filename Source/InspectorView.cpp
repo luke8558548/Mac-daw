@@ -3,6 +3,7 @@
 #include "ProQ4CurveReader.h"
 #include "AudioTakesAndFades.h"
 #include "ProsodyPluginRacks.h"
+#include "LogicPluginMapperDialog.h"
 
 #include <cmath>
 
@@ -683,6 +684,8 @@ void InspectorView::openSettingPresetMenu()
     {
         const auto projLabel = edit.state.getProperty ("logicImportedProjectName", "Logic Project").toString();
         juce::PopupMenu projSub;
+        projSub.addItem (107, "Open Multi-Plugin Track Mapper Table (Slot 1 / 2 / 3)...");
+        projSub.addSeparator();
         projSub.addSectionHeader ("1-CLICK RESTORE EXACT LOGIC SETTINGS (FX APPENDS)");
         for (int i = 0; i < static_cast<int> (extractedLogic.size()); ++i)
         {
@@ -843,6 +846,16 @@ void InspectorView::openSettingPresetMenu()
         else if (id == 106)
         {
             LogicChannelStripImporter::showImportLogicStripChooser (safeThis->edit, *tr, [safeThis] (const juce::String& msg)
+            {
+                if (safeThis == nullptr) return;
+                safeThis->refreshFromEdit();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
+            });
+        }
+        else if (id == 107)
+        {
+            LogicPluginMapperDialog::showMapper (safeThis->edit, [safeThis] (const juce::String& msg)
             {
                 if (safeThis == nullptr) return;
                 safeThis->refreshFromEdit();

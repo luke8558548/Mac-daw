@@ -46,6 +46,7 @@ target_sources(TabLogicDAW PRIVATE
     Source/PluginHostView.cpp
     Source/TimelineView.h
     Source/TimelineView.cpp
+    Source/TimelineViewPaint.cpp
     Source/InspectorView.h
     Source/InspectorView.cpp
     Source/LevelMeterBar.h
@@ -62,6 +63,7 @@ target_sources(TabLogicDAW PRIVATE
     Source/FlexWarpEngine.h
     Source/TrackFreezeEngine.h
     Source/LogicProjectImporter.h
+    Source/LogicPluginMapperDialog.h
     Source/MidiControllerView.h
     Source/ChannelStripPresets.h
     Source/AiAssistantView.h
@@ -154,6 +156,7 @@ target_sources(TabLogicLive PRIVATE
     Source/LiveBluetoothRemote.h
     Source/LiveBluetoothRemote.mm
     Source/LiveKeysEngine.h
+    Source/StageUiWidgets.h
     Source/LivePerformanceComponent.h
     Source/MixerView.h
     Source/MixerView.cpp

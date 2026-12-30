@@ -65,8 +65,11 @@ RevampEqState RevampEqState::loadFromTrack (te::AudioTrack& track)
 
 void RevampEqState::saveToTrack (te::AudioTrack& track, const RevampEqState& eqState)
 {
-    auto eqTree = track.state.getOrCreateChildWithName (kRevampEqTreeType, nullptr);
-    eqTree.setProperty ("enabled", eqState.enabled, nullptr);
+    auto* um = &track.edit.getUndoManager();
+    um->beginNewTransaction ("Edit 7-Band EQ");
+
+    auto eqTree = track.state.getOrCreateChildWithName (kRevampEqTreeType, um);
+    eqTree.setProperty ("enabled", eqState.enabled, um);
 
     for (int i = 0; i < 7; ++i)
     {
@@ -76,15 +79,15 @@ void RevampEqState::saveToTrack (te::AudioTrack& track, const RevampEqState& eqS
         {
             bTree = juce::ValueTree (kBandTreeType);
             bTree.setProperty ("key", key, nullptr);
-            eqTree.addChild (bTree, -1, nullptr);
+            eqTree.addChild (bTree, -1, um);
         }
 
         const auto& b = eqState.bands[static_cast<size_t> (i)];
-        bTree.setProperty ("enabled",     b.enabled, nullptr);
-        bTree.setProperty ("frequencyHz", b.frequencyHz, nullptr);
-        bTree.setProperty ("gainDb",      b.gainDb, nullptr);
-        bTree.setProperty ("q",           b.q, nullptr);
-        bTree.setProperty ("order",       b.order, nullptr);
+        bTree.setProperty ("enabled",     b.enabled, um);
+        bTree.setProperty ("frequencyHz", b.frequencyHz, um);
+        bTree.setProperty ("gainDb",      b.gainDb, um);
+        bTree.setProperty ("q",           b.q, um);
+        bTree.setProperty ("order",       b.order, um);
     }
 }
 

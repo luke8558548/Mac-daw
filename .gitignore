@@ -4,6 +4,9 @@ cmake-build-*/
 AndroidRemote/.gradle/
 AndroidRemote/app/build/
 AndroidRemote/local.properties
+AndroidRemote/*.jks
+AndroidRemote/*.keystore
+AndroidRemote/keystore.properties
 
 # Cloned dependencies (fetched by build.sh and CI)
 tracktion_engine/

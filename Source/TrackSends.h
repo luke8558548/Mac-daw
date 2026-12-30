@@ -170,9 +170,12 @@ struct TrackSendsState
         if (isAuxBusTrack (track))
             return;
 
+        auto* um = &edit.getUndoManager();
+        um->beginNewTransaction ("Change Track Output Bus");
+
         if (busIndex < 0)
         {
-            track.state.setProperty ("outputBusIndex", -1, nullptr);
+            track.state.setProperty ("outputBusIndex", -1, um);
             track.getOutput().setOutputToDefaultDevice (false);
         }
         else
@@ -180,7 +183,7 @@ struct TrackSendsState
             const int clamped = juce::jlimit (0, kNumBuses - 1, busIndex);
             if (auto* aux = ensureAuxBusTrack (edit, clamped))
             {
-                track.state.setProperty ("outputBusIndex", clamped, nullptr);
+                track.state.setProperty ("outputBusIndex", clamped, um);
                 track.getOutput().setOutputToTrack (aux);
             }
         }
@@ -335,7 +338,10 @@ struct TrackSendsState
 
     static void saveToTrack (te::AudioTrack& track, const TrackSendsState& s)
     {
-        auto tree = track.state.getOrCreateChildWithName ("TRACK_SENDS", nullptr);
+        auto* um = &track.edit.getUndoManager();
+        um->beginNewTransaction ("Edit Aux Bus Sends");
+
+        auto tree = track.state.getOrCreateChildWithName ("TRACK_SENDS", um);
         for (int i = 0; i < kMaxSendSlots; ++i)
         {
             auto child = tree.getChildWithProperty ("index", i);
@@ -343,7 +349,7 @@ struct TrackSendsState
             {
                 child = juce::ValueTree ("SEND");
                 child.setProperty ("index", i, nullptr);
-                tree.addChild (child, -1, nullptr);
+                tree.addChild (child, -1, um);
             }
             auto slot = s.slots[static_cast<size_t> (i)];
             if (slot.busIndex < 0 && slot.enabled && slot.gainDb > -59.5)
@@ -351,10 +357,10 @@ struct TrackSendsState
             if (slot.busIndex >= 0 && slot.busName.isEmpty())
                 slot.busName = defaultBusName (slot.busIndex);
 
-            child.setProperty ("busIndex", slot.busIndex, nullptr);
-            child.setProperty ("bus",      slot.busName, nullptr);
-            child.setProperty ("gainDb",   slot.gainDb, nullptr);
-            child.setProperty ("enabled",  slot.enabled, nullptr);
+            child.setProperty ("busIndex", slot.busIndex, um);
+            child.setProperty ("bus",      slot.busName, um);
+            child.setProperty ("gainDb",   slot.gainDb, um);
+            child.setProperty ("enabled",  slot.enabled, um);
         }
 
         syncTrackAuxSends (track.edit, track, s);

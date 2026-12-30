@@ -2674,6 +2674,61 @@ namespace TabLogicSelfTest
                                                          + ", midTracks=" + juce::String (importedTr)
                                                          + ", ampMatch=" + juce::String (ampMatchOk ? 1 : 0)
                                                          + ", meta=" + meta.songKey + " " + juce::String (meta.sigNum) + "/" + juce::String (meta.sigDen));
+
+                                                // 5E. Wave G Commercial Hardening: Full Cmd+Z UndoManager on Arrangement Markers, 7-Band EQ & Bus Sends!
+                                                {
+                                                    auto uEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("wave_g_undo.tracktionedit"));
+                                                    SampleProject::populate (*uEdit);
+                                                    uEdit->getUndoManager().clearUndoHistory();
+
+                                                    // 1. Marker Undo/Redo
+                                                    ArrangementMarkers::addMarkerAtBar (*uEdit, 1, "Intro", "#4d8966");
+                                                    const int mk1 = static_cast<int> (ArrangementMarkers::loadFromEdit (*uEdit).size());
+                                                    ArrangementMarkers::addMarkerAtBar (*uEdit, 9, "Bridge", "#9b6ad6");
+                                                    const int mk2 = static_cast<int> (ArrangementMarkers::loadFromEdit (*uEdit).size());
+                                                    uEdit->getUndoManager().undo();
+                                                    const int mkUndo = static_cast<int> (ArrangementMarkers::loadFromEdit (*uEdit).size());
+                                                    uEdit->getUndoManager().redo();
+                                                    const int mkRedo = static_cast<int> (ArrangementMarkers::loadFromEdit (*uEdit).size());
+                                                    const bool mkUndoOk = (mk2 == mk1 + 1 && mkUndo == mk1 && mkRedo == mk2);
+
+                                                    // 2. 7-Band EQ Undo
+                                                    bool eqUndoOk = false;
+                                                    bool sendUndoOk = false;
+                                                    auto uTrs = TrackSendsState::getMusicalTracks (*uEdit);
+                                                    if (! uTrs.isEmpty())
+                                                    {
+                                                        auto& tr0 = *uTrs[0];
+                                                        auto eq0 = RevampEqState::loadFromTrack (tr0);
+                                                        RevampEqState::saveToTrack (tr0, eq0);
+                                                        auto eq1 = eq0;
+                                                        eq1.bands[2].gainDb = 5.5;
+                                                        RevampEqState::saveToTrack (tr0, eq1);
+                                                        const double afterSet = RevampEqState::loadFromTrack (tr0).bands[2].gainDb;
+                                                        uEdit->getUndoManager().undo();
+                                                        const double afterUndo = RevampEqState::loadFromTrack (tr0).bands[2].gainDb;
+                                                        eqUndoOk = (std::abs (afterSet - 5.5) < 0.05 && std::abs (afterUndo - eq0.bands[2].gainDb) < 0.05);
+
+                                                        // 3. Bus Send Undo
+                                                        auto s0 = TrackSendsState::loadFromTrack (tr0);
+                                                        TrackSendsState::saveToTrack (tr0, s0);
+                                                        auto s1 = s0;
+                                                        s1.slots[0].busIndex = 0;
+                                                        s1.slots[0].enabled = true;
+                                                        s1.slots[0].gainDb = -6.0;
+                                                        TrackSendsState::saveToTrack (tr0, s1);
+                                                        const bool sendOn = TrackSendsState::loadFromTrack (tr0).slots[0].enabled;
+                                                        uEdit->getUndoManager().undo();
+                                                        const bool sendUndone = ! TrackSendsState::loadFromTrack (tr0).slots[0].enabled;
+                                                        sendUndoOk = (sendOn && sendUndone);
+                                                    }
+
+                                                    r.check (mkUndoOk && eqUndoOk && sendUndoOk,
+                                                             "Wave G Hardening: Full Cmd+Z Undo/Redo on Arrangement Markers, 7-Band EQ & Aux Sends",
+                                                             "markerUndo=" + juce::String (mkUndoOk ? 1 : 0)
+                                                             + ", eqUndo=" + juce::String (eqUndoOk ? 1 : 0)
+                                                             + ", sendUndo=" + juce::String (sendUndoOk ? 1 : 0));
+                                                }
                                             }
                                         }
                                     }
