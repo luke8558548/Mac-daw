@@ -57,7 +57,19 @@ TimelineView::TimelineView (te::Edit& editToUse)
 
     autoIconBtn.onClick   = [this] { toggleAutomation(); };
     flexIconBtn.onClick   = [this] { toggleFlexView(); };
-    globalIconBtn.onClick = [this] { showGlobalTracksMenu (globalIconBtn.getScreenBounds()); };
+    // Logic Pro Global Tracks Disclosure: 1-click drops down BOTH Marker Editing (+ / Bar) AND Global Tempo Track together!
+    globalIconBtn.onClick = [this]
+    {
+        const bool nextOpen = ! (showTempoTrack || markerEditUnlocked);
+        showTempoTrack = nextOpen;
+        markerEditUnlocked = nextOpen;
+        tempoBtn.setColour (juce::TextButton::buttonColourId,
+                            showTempoTrack ? juce::Colour (0xff4e89c9).darker (0.18f) : TabLogicTheme::kPanelBg);
+        if (onStatusMessage)
+            onStatusMessage (nextOpen ? "Global Tracks Open: Markers (Edit/+) & Tempo Track shown"
+                                      : "Global Tracks Folded: Markers visible (view-only)");
+        repaint();
+    };
     snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
     snapIconBtn.onClick   = [this] { setSnapToGrid (! snapToGrid); };
     addAndMakeVisible (autoIconBtn);
@@ -2356,7 +2368,7 @@ void TimelineView::timerCallback()
 
     autoIconBtn.setToggleState (showAutomation, juce::dontSendNotification);
     flexIconBtn.setToggleState (showFlexView, juce::dontSendNotification);
-    globalIconBtn.setToggleState (showMarkerTrack || showTempoTrack || showSigTrack || showChordTrack, juce::dontSendNotification);
+    globalIconBtn.setToggleState (showTempoTrack || markerEditUnlocked || showSigTrack || showChordTrack, juce::dontSendNotification);
     snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
     repaint();
 }
@@ -3493,7 +3505,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (showMarkerTrack && getMarkerSnapBtnBounds().contains (e.position))
+    if (markerEditUnlocked && getMarkerSnapBtnBounds().contains (e.position))
     {
         markerSnapToBar = ! markerSnapToBar;
         if (onStatusMessage)
@@ -3502,16 +3514,26 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         repaint();
         return;
     }
-    if (showMarkerTrack && getAddMarkerBtnBounds().contains (e.position))
+    if (markerEditUnlocked && getAddMarkerBtnBounds().contains (e.position))
     {
         addMarkerAtPlayhead();
         return;
     }
-    // Clicking the 'MARKERS' header opens the Logic-style Global Tracks dropdown (Markers + Tempo + Sig + Chords)!
-    if (showMarkerTrack && e.position.x < kHeaderW && e.position.y >= markerY && e.position.y < getTempoLaneY())
+    // Clicking the 'MARKERS v' header drops down / folds Global Tracks (Markers Edit + Tempo) or opens Global Tracks menu on right-click!
+    if (e.position.x < kHeaderW && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
-        juce::Rectangle<int> hdrR (0, static_cast<int> (markerY), static_cast<int> (kHeaderW), static_cast<int> (kMarkerH));
-        showGlobalTracksMenu (localAreaToGlobal (hdrR));
+        if (e.mods.isPopupMenu())
+        {
+            juce::Rectangle<int> hdrR (0, static_cast<int> (markerY), static_cast<int> (kHeaderW), static_cast<int> (kMarkerH));
+            showGlobalTracksMenu (localAreaToGlobal (hdrR));
+        }
+        else
+        {
+            const bool nextOpen = ! (showTempoTrack || markerEditUnlocked);
+            showTempoTrack = nextOpen;
+            markerEditUnlocked = nextOpen;
+            repaint();
+        }
         return;
     }
     if (showTempoTrack && getAddTempoBtnBounds().contains (e.position))
@@ -5151,9 +5173,11 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
     const float gridX   = getEffectiveHeaderW();
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
-    // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar (when Marker lane is open)!
-    if (showMarkerTrack && e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
+    // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker (only when Global Tracks / Marker Edit is open)!
+    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
+        if (! markerEditUnlocked)
+            return;
         const int hitMk = findMarkerAt (e.position, gridX, gridW);
         if (hitMk >= 0)
         {

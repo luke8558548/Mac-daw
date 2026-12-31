@@ -4675,6 +4675,39 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         }
     }
 
+    // Push-to-Talk J.A.R.V.I.S. Voice Copilot: HOLD Backtick (`) to speak, release to execute!
+    if ((key.getTextCharacter() == '`' || key.getTextCharacter() == '~')
+        && ! key.getModifiers().isCommandDown() && ! key.getModifiers().isCtrlDown())
+    {
+        if (! jarvisPushToTalkActive && quickCopilotBar != nullptr)
+        {
+            jarvisPushToTalkActive = true;
+            quickCopilotBar->startPushToTalk();
+            jarvisOrb.setActive (true, "Listening (Hold `)... speak your command!");
+        }
+        return true;
+    }
+
+    // Cmd+Shift+J -> Toggle Floating J.A.R.V.I.S. Copilot Bar cleanly (replaces Cmd+/)
+    if (key == juce::KeyPress ('j', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
+    {
+        if (quickCopilotBar != nullptr)
+        {
+            if (quickCopilotBar->isVisible())
+            {
+                quickCopilotBar->setVisible (false);
+                jarvisOrb.setActive (false);
+            }
+            else
+            {
+                quickCopilotBar->toFront (true);
+                quickCopilotBar->openAndFocus();
+                jarvisOrb.setActive (true, "Copilot Ready — speak or type a command");
+            }
+        }
+        return true;
+    }
+
     if (key == juce::KeyPress ('j', juce::ModifierKeys::commandModifier, 0))
     {
         openQuickTrackJump();
@@ -4775,6 +4808,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
 bool MainComponent::keyStateChanged (bool /*isKeyDown*/)
 {
+    if (jarvisPushToTalkActive && ! juce::KeyPress::isKeyCurrentlyDown ('`') && ! juce::KeyPress::isKeyCurrentlyDown ('~'))
+    {
+        jarvisPushToTalkActive = false;
+        if (quickCopilotBar != nullptr)
+            quickCopilotBar->stopPushToTalk();
+        jarvisOrb.setActive (jarvisStatusBtn.isVisible(), "Processing spoken command...");
+        return true;
+    }
+
     if (! musicalTypingEnabled || heldTypingNotes.empty())
         return false;
 

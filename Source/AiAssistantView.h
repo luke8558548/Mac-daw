@@ -1481,6 +1481,31 @@ public:
         input.grabKeyboardFocus();
     }
 
+    void startPushToTalk()
+    {
+        setVisible (true);
+        toFront (true);
+        input.clear();
+        statusLabel.setText ("Listening... (Hold ` key and speak, release to run!)", juce::dontSendNotification);
+        if (! voiceInput.isListening())
+            voiceInput.startListening();
+        repaint();
+    }
+
+    void stopPushToTalk()
+    {
+        const auto spoken = input.getText().trim();
+        if (voiceInput.isListening())
+            voiceInput.stopListening();
+        if (spoken.isNotEmpty())
+            submit();
+        else
+            statusLabel.setText ("Release heard no speech — hold ` again or type a command.", juce::dontSendNotification);
+        repaint();
+    }
+
+    bool isVoiceListening() const { return voiceInput.isListening(); }
+
     void setReply (const juce::String& txt) { statusLabel.setText (txt, juce::dontSendNotification); repaint(); }
 
     std::function<juce::String (const juce::String&)> onExecutePrompt;

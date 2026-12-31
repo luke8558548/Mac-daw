@@ -469,10 +469,11 @@ void MixerView::Strip::paint (juce::Graphics& g)
 
 void MixerView::Strip::resized()
 {
-    auto a = getLocalBounds().reduced (6, 3);
-    a.removeFromTop (3);
-    auto hdrRow = a.removeFromTop (18);
-    iconBounds = hdrRow.removeFromLeft (18);
+    const bool tight = (getHeight() < 370);
+    auto a = getLocalBounds().reduced (5, 3);
+    a.removeFromTop (isAuxBus ? 4 : 3);
+    auto hdrRow = a.removeFromTop (16);
+    iconBounds = hdrRow.removeFromLeft (16);
     hdrRow.removeFromLeft (3);
     nameLabel.setBounds (hdrRow);
     a.removeFromTop (2);
@@ -480,42 +481,41 @@ void MixerView::Strip::resized()
     if (isAuxBus)
     {
         auxInputBadge.setVisible (true);
-        auxInputBadge.setBounds (a.removeFromTop (15));
-        a.removeFromTop (3);
+        auxInputBadge.setBounds (a.removeFromTop (14));
+        a.removeFromTop (2);
     }
     else
     {
         auxInputBadge.setVisible (false);
     }
 
-    if (getHeight() >= 355)
+    if (getHeight() >= 385)
     {
-        eqThumbBounds = a.removeFromTop (19);
-        a.removeFromTop (3);
+        eqThumbBounds = a.removeFromTop (17);
+        a.removeFromTop (2);
     }
     else
     {
         eqThumbBounds = {};
     }
 
-    // Only show MIDI FX slot if explicitly enabled from MIDI menu (keeps Mixer strips clean & faders tall!)
     const bool hasMidiFx = (! isAuxBus && track != nullptr && TabLogicMidiFx::getTrackMidiFx (*track) != nullptr);
     midiFxSlot.setVisible (hasMidiFx);
     if (hasMidiFx)
     {
-        midiFxSlot.setBounds (a.removeFromTop (16));
-        a.removeFromTop (2);
+        midiFxSlot.setBounds (a.removeFromTop (15));
+        a.removeFromTop (1);
     }
 
-    const bool compactStrip = (getHeight() < 360);
     instSlot.setVisible (! isAuxBus);
     if (! isAuxBus)
     {
-        instSlot.setBounds (a.removeFromTop (compactStrip ? 17 : 20));
-        a.removeFromTop (compactStrip ? 2 : 3);
+        instSlot.setBounds (a.removeFromTop (tight ? 16 : 18));
+        a.removeFromTop (2);
     }
 
-    // Dynamic Audio FX expansion: chunkier 500-series rack-stack slots!
+    // Dynamic Audio FX expansion: compact 500-series rack-stack slots so full strip fits cleanly without scrolling!
+    const int fxH = tight ? 15 : 17;
     for (int s = 0; s < 5; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
@@ -523,30 +523,32 @@ void MixerView::Strip::resized()
         slot.setVisible (show);
         if (show)
         {
-            slot.setBounds (a.removeFromTop (19).reduced (4, 0));
-            a.removeFromTop (2);
+            slot.setBounds (a.removeFromTop (fxH).reduced (3, 0));
+            a.removeFromTop (1);
         }
     }
 
-    // Output Routing pill -> Colour-Coded Bus Send Knobs (2 or 4) -> Consistent Circular Pan Knob above Tall Fader!
+    // Output Routing pill -> Colour-Coded Bus Send Knobs -> Consistent Circular Pan Knob above Tall Fader!
     const bool showSends = ! isAuxBus;
     outputRow.setVisible (showSends);
     busKnobBank.setVisible (showSends);
     if (showSends)
     {
         a.removeFromTop (1);
-        outputRow.setBounds (a.removeFromTop (16));
-        a.removeFromTop (3);
-        busKnobBank.setBounds (a.removeFromTop (busKnobBank.getPreferredHeight()));
-        a.removeFromTop (3);
+        outputRow.setBounds (a.removeFromTop (14));
+        a.removeFromTop (2);
+        const int sendH = tight ? (busKnobBank.getVisibleSlotCount() > 2 ? 58 : 34)
+                                : (busKnobBank.getVisibleSlotCount() > 2 ? 68 : 38);
+        busKnobBank.setBounds (a.removeFromTop (sendH));
+        a.removeFromTop (2);
     }
 
     // Consistent Circular Studio Pan Knob right above the tall Volume Fader!
-    panWheel.setBounds (a.removeFromTop (36));
-    a.removeFromTop (3);
+    panWheel.setBounds (a.removeFromTop (tight ? 26 : 30));
+    a.removeFromTop (2);
 
-    // Bottom M / S / R / I + dB Readout (ALWAYS visible in both docked & popped-out Mixer!)
-    auto btnRow = a.removeFromBottom (compactStrip ? 17 : 20);
+    // Bottom M / S / R / I + dB Readout (ALWAYS visible without vertical scrolling!)
+    auto btnRow = a.removeFromBottom (tight ? 16 : 18);
     if (isAuxBus)
     {
         const int bw = (btnRow.getWidth() - 4) / 2;
@@ -1206,22 +1208,22 @@ void MixerView::resized()
     a.removeFromRight (8);
     viewport.setBounds (a);
 
-    const int gap = 8;
+    const int gap = 7;
+    const int auxStripW = juce::jmax (92, stripWidthPx - 24); // Sleeker, narrower Aux Bus strips so they stand out!
     bool hasAux = false;
-    int maxExtraSlots = 0;
+    int totalStripsW = 0;
     for (auto* s : strips)
     {
         if (s->isAuxBus) hasAux = true;
-        const int extra = juce::jmax (0, s->visibleFxSlots - 1);
-        maxExtraSlots = juce::jmax (maxExtraSlots, extra);
+        totalStripsW += (s->isAuxBus ? auxStripW : stripWidthPx) + gap;
     }
 
     const int dividerW = hasAux ? 22 : 0;
-    const int totalW = juce::jmax (a.getWidth(), strips.size() * (stripWidthPx + gap) + dividerW);
+    const int totalW = juce::jmax (a.getWidth(), totalStripsW + dividerW + 4);
 
-    // Always guarantee tall, pro-grade console fader travel (>= 165px) even in compact docked view!
-    const int minStripH = 448 + maxExtraSlots * 21;
-    const int stripH = juce::jmax (minStripH, a.getHeight() - (totalW > a.getWidth() ? 10 : 0));
+    // Logic Pro fit-to-height: whole channel strip fits cleanly WITHOUT vertical scrolling!
+    const int horizScrollH = (totalW > a.getWidth()) ? 10 : 0;
+    const int stripH = juce::jmax (280, a.getHeight() - horizScrollH);
     viewport.setScrollBarsShown (stripH > a.getHeight(), totalW > a.getWidth());
     stripContainer.setSize (totalW, stripH);
 
@@ -1236,8 +1238,11 @@ void MixerView::resized()
             x += dividerW + 4;
             placedDivider = true;
         }
-        s->setBounds (x, 0, stripWidthPx, stripH);
-        x += stripWidthPx + gap;
+        const int w = s->isAuxBus ? auxStripW : stripWidthPx;
+        // Slightly recessed top offset on Aux Bus strips so Bus strips visually stand apart!
+        const int topOff = s->isAuxBus ? 8 : 0;
+        s->setBounds (x, topOff, w, stripH - topOff);
+        x += w + gap;
     }
     if (! placedDivider)
         auxDivider->setVisible (false);

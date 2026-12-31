@@ -466,7 +466,7 @@ private:
     // Status bar
     juce::Label syncStatusLabel;
     juce::TextButton cmdPaletteBtn   { "Cmd+Shift+P  Quick Actions" };
-    juce::TextButton quickAiBtn      { "AI Voice  Cmd+/" };
+    juce::TextButton quickAiBtn      { "Jarvis  Hold `" };
     juce::TextButton mixWatchdogBtn  { "MIX OK" };
     juce::TextButton jarvisStatusBtn { "Jarvis Ready" };
     ProsodyJarvisOrb jarvisOrb;
@@ -495,6 +495,7 @@ private:
     std::unique_ptr<AiAssistantView>    aiAssistantView;
     std::unique_ptr<SampleBrowserView>  sampleBrowserView;
     bool sampleBrowserVisible = false;
+    bool jarvisPushToTalkActive = false;
     std::unique_ptr<StudioWelcomeOverlay> welcomeOverlay;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;

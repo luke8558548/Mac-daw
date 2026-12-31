@@ -161,7 +161,7 @@ private:
     void  showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx);
 
     float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
-    float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + (showMarkerTrack ? kMarkerH : 0.0f); }
+    float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
     float getSigLaneY()    const noexcept { return getTempoLaneY() + (showTempoTrack ? kTempoLaneH : 0.0f); }
     float getChordLaneY()  const noexcept { return getSigLaneY() + (showSigTrack ? kSigLaneH : 0.0f); }
     float getTracksY()     const noexcept { return getChordLaneY() + (showChordTrack ? kChordLaneH : 0.0f); }
@@ -246,8 +246,8 @@ private:
     bool showAutomation = false;
     bool showFlexView = false;
     bool showTempoTrack = false;
-    bool showMarkerTrack = false;
-    bool markerEditUnlocked = true;
+    bool showMarkerTrack = true;
+    bool markerEditUnlocked = false;
     bool showSigTrack = false;
     bool showChordTrack = false;
     bool showInlineIoColumns = false;

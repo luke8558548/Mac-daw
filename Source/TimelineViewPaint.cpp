@@ -78,30 +78,33 @@ void TimelineView::paint (juce::Graphics& g)
         g.drawText ("I / O",   static_cast<int> (kHeaderW + 162.0f), static_cast<int> (rulerY), 50, static_cast<int> (kRulerH), juce::Justification::centred);
     }
 
-    if (showMarkerTrack)
+    // Logic Pro–style Arrangement Markers Strip: ALWAYS visible on Grid; '+' & 'Bar/Free' edit controls drop down with Global Tracks!
     {
         g.setColour (TabLogicTheme::kPanelDark.brighter (0.04f));
         g.fillRect (0.0f, markerY + 1.0f, kHeaderW - 1.0f, kMarkerH - 2.0f);
-        g.setColour (TabLogicTheme::kAmberTape);
+        g.setColour (markerEditUnlocked ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberTape.withAlpha (0.82f));
         g.setFont (TabLogicTheme::uiFont (9.2f, true));
-        g.drawText ("MARKERS", 10, static_cast<int> (markerY),
-                    static_cast<int> (kHeaderW) - 74,
+        g.drawText (markerEditUnlocked ? "MARKERS" : "MARKERS  v", 10, static_cast<int> (markerY),
+                    static_cast<int> (kHeaderW) - (markerEditUnlocked ? 74 : 18),
                     static_cast<int> (kMarkerH), juce::Justification::centredLeft);
 
-        const auto snapR = getMarkerSnapBtnBounds();
-        g.setColour (markerSnapToBar ? TabLogicTheme::kMenuActive : juce::Colour (0xff275d73));
-        g.fillRoundedRectangle (snapR, 3.5f);
-        g.setColour (TabLogicTheme::kCreamText);
-        g.setFont (TabLogicTheme::lcdFont (8.2f));
-        g.drawText (markerSnapToBar ? "Bar" : "Free", snapR.toNearestInt(), juce::Justification::centred);
+        if (markerEditUnlocked)
+        {
+            const auto snapR = getMarkerSnapBtnBounds();
+            g.setColour (markerSnapToBar ? TabLogicTheme::kMenuActive : juce::Colour (0xff275d73));
+            g.fillRoundedRectangle (snapR, 3.5f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::lcdFont (8.2f));
+            g.drawText (markerSnapToBar ? "Bar" : "Free", snapR.toNearestInt(), juce::Justification::centred);
 
-        const auto plusR = getAddMarkerBtnBounds();
-        g.setColour (addMarkerBtnHovered ? TabLogicTheme::kForestAccent.brighter (0.15f)
-                                         : TabLogicTheme::kForestAccent.darker (0.15f));
-        g.fillRoundedRectangle (plusR, 3.5f);
-        g.setColour (TabLogicTheme::kCreamText);
-        g.setFont (TabLogicTheme::uiFont (11.5f, true));
-        g.drawText ("+", plusR.toNearestInt(), juce::Justification::centred);
+            const auto plusR = getAddMarkerBtnBounds();
+            g.setColour (addMarkerBtnHovered ? TabLogicTheme::kForestAccent.brighter (0.15f)
+                                             : TabLogicTheme::kForestAccent.darker (0.15f));
+            g.fillRoundedRectangle (plusR, 3.5f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (11.5f, true));
+            g.drawText ("+", plusR.toNearestInt(), juce::Justification::centred);
+        }
     }
 
     // Logic Pro Cycle / Loop Bar (18px tall, left/right trim caps + bar-range label!)
