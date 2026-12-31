@@ -1740,9 +1740,10 @@ void PianoRollView::paint (juce::Graphics& g)
     g.drawText ("PITCH", static_cast<int> (getLeftOriginX()) + 4, static_cast<int> (kTopBarH),
                 static_cast<int> (kKeyColW) - 8, static_cast<int> (kRulerH), juce::Justification::centred);
 
-    // Cycle highlight inside Piano Roll Ruler
+    // Cycle highlight inside Piano Roll Ruler (DarkStudio / Logic Pro glowing bracket + corner flags!)
     auto& transport = edit.getTransport();
     const auto loopRange = transport.getLoopRange();
+    float loopCurtainX1 = -1.0f, loopCurtainX2 = -1.0f;
     if (loopRange.getLength().inSeconds() > 0.05)
     {
         const double loopStartBeat = loopRange.getStart().inSeconds() * (bpm / 60.0);
@@ -1751,9 +1752,20 @@ void PianoRollView::paint (juce::Graphics& g)
         const float lx2 = juce::jmin (ruler.getRight(), beatToX (loopEndBeat));
         if (lx2 > lx1)
         {
-            g.setColour (transport.looping ? TabLogicTheme::kAmberTape.withAlpha (0.55f)
-                                           : TabLogicTheme::kAmberTape.withAlpha (0.18f));
-            g.fillRect (lx1, ruler.getY(), lx2 - lx1, 5.0f);
+            loopCurtainX1 = lx1;
+            loopCurtainX2 = lx2;
+            g.setColour (transport.looping ? TabLogicTheme::kAmberTape.withAlpha (0.88f)
+                                           : TabLogicTheme::kAmberTape.withAlpha (0.24f));
+            g.fillRoundedRectangle (lx1, ruler.getY() + 1.0f, lx2 - lx1, 5.5f, 2.0f);
+            if (transport.looping)
+            {
+                juce::Path fl, fr;
+                fl.addTriangle (lx1, ruler.getY() + 1.0f, lx1 + 6.0f, ruler.getY() + 1.0f, lx1, ruler.getY() + 9.0f);
+                fr.addTriangle (lx2, ruler.getY() + 1.0f, lx2 - 6.0f, ruler.getY() + 1.0f, lx2, ruler.getY() + 9.0f);
+                g.setColour (TabLogicTheme::kLcdText);
+                g.fillPath (fl);
+                g.fillPath (fr);
+            }
         }
     }
 
@@ -1997,7 +2009,7 @@ void PianoRollView::paint (juce::Graphics& g)
                         grid.toNearestInt(), juce::Justification::centred);
         }
 
-        // Pro Logic-style Marquee multi-note lasso rectangle + live note/chord count pill!
+        // Marquee multi-note lasso rectangle + live note/chord count pill!
         if (dragMode == DragMode::MarqueeSelect && ! marqueeRect.isEmpty())
         {
             g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.16f));
@@ -2023,6 +2035,32 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.setFont (TabLogicTheme::uiFont (9.2f, true));
                 g.drawText (badge, pill.toNearestInt(), juce::Justification::centred, false);
             }
+        }
+
+        // Full-Height Glowing Loop Curtain Highlight inside Piano Roll grid!
+        if (transport.looping && loopCurtainX2 > loopCurtainX1)
+        {
+            const float curBot = showControllerLane ? lane.getBottom() : grid.getBottom();
+            // Subtle dim outside loop so looped bars pop immediately!
+            if (loopCurtainX1 > grid.getX())
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.18f));
+                g.fillRect (grid.getX(), grid.getY(), loopCurtainX1 - grid.getX(), curBot - grid.getY());
+            }
+            if (loopCurtainX2 < grid.getRight())
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.18f));
+                g.fillRect (loopCurtainX2, grid.getY(), grid.getRight() - loopCurtainX2, curBot - grid.getY());
+            }
+            // Translucent warm amber curtain wash inside active loop
+            juce::ColourGradient lWash (TabLogicTheme::kAmberTape.withAlpha (0.11f), loopCurtainX1, grid.getY(),
+                                        TabLogicTheme::kAmberTape.withAlpha (0.03f), loopCurtainX1, curBot, false);
+            g.setGradientFill (lWash);
+            g.fillRect (loopCurtainX1, grid.getY(), loopCurtainX2 - loopCurtainX1, curBot - grid.getY());
+            // Crisp vertical boundary lines
+            g.setColour (TabLogicTheme::kAmberTape.brighter (0.15f).withAlpha (0.72f));
+            g.drawVerticalLine (static_cast<int> (loopCurtainX1), grid.getY(), curBot);
+            g.drawVerticalLine (static_cast<int> (loopCurtainX2), grid.getY(), curBot);
         }
     }
 

@@ -61,6 +61,14 @@ TimelineView::TimelineView (te::Edit& editToUse)
     addAndMakeVisible (autoIconBtn);
     addAndMakeVisible (flexIconBtn);
     addAndMakeVisible (globalIconBtn);
+
+    ioColsBtn.setClickingTogglesState (true);
+    ioColsBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    ioColsBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
+    ioColsBtn.setTooltip ("Show / Hide Inline Track Inserts, Sends & I/O Columns (DarkStudio / Pro Tools view)");
+    ioColsBtn.onClick = [this] { toggleInlineIoColumns(); };
+    addAndMakeVisible (ioColsBtn);
+
     addAndMakeVisible (snapIconBtn);
 
     dragModeBtn.setTooltip ("Logic Pro Drag Mode: No Overlap (auto-trim overlapped regions) or Overlap");
@@ -453,8 +461,8 @@ void TimelineView::beginEditTempoNodeBpm (int tempoIdx)
 
     editingTempoIdx = tempoIdx;
     selectedTempoIdx = tempoIdx;
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
     const float nx = juce::jlimit (gridX + 2.0f, gridX + gridW - 64.0f, timeToX (ts->getStartTime().inSeconds(), gridX, gridW));
     const float ny = juce::jlimit (getTempoLaneY() + 2.0f, getTempoLaneY() + kTempoLaneH - 22.0f, bpmToTempoLaneY (ts->getBpm()) - 10.0f);
 
@@ -615,6 +623,14 @@ void TimelineView::toggleSignatureTrack()
 void TimelineView::toggleChordTrack()
 {
     showChordTrack = ! showChordTrack;
+    repaint();
+}
+
+void TimelineView::toggleInlineIoColumns()
+{
+    showInlineIoColumns = ! showInlineIoColumns;
+    ioColsBtn.setToggleState (showInlineIoColumns, juce::dontSendNotification);
+    resized();
     repaint();
 }
 
@@ -1054,8 +1070,8 @@ void TimelineView::beginRenameMarker (int markerIdx)
 
     renamingMarkerIdx = markerIdx;
     selectedMarkerIdx = markerIdx;
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
     const double secPerBar = 4.0 * (60.0 / getBpm());
     const int endBar = ArrangementMarkers::getSectionEndBar (markers, markerIdx, 4);
     const float mx1 = juce::jmax (gridX, timeToX (static_cast<double> (markers[static_cast<size_t> (markerIdx)].bar - 1) * secPerBar, gridX, gridW));
@@ -1956,8 +1972,8 @@ bool TimelineView::isInterestedInFileDrag (const juce::StringArray& files)
 
 void TimelineView::fileDragMove (const juce::StringArray&, int x, int y)
 {
-    const float gridX   = kHeaderW;
-    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX   = getEffectiveHeaderW();
+    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
     auto tracks = TrackSendsState::getMusicalTracks (edit);
 
     isFileDragActive = true;
@@ -2316,8 +2332,8 @@ te::Clip* TimelineView::findClipAt (juce::Point<float> pos, int& outTrackIdx, Cl
     outZone = ClipHitZone::None;
 
     const float topY  = getTracksY();
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
     if (pos.x < gridX || pos.y < topY)
         return nullptr;
@@ -3079,6 +3095,7 @@ void TimelineView::showViewLocalMenu()
     m.addItem (5, "Show Global Tempo Track   G", true, showTempoTrack);
     m.addItem (10, "Show Global Time Signature Track", true, showSigTrack);
     m.addItem (11, "Show Global Chord Track", true, showChordTrack);
+    m.addItem (12, "Show Inline Inserts / Sends / I/O Columns", true, showInlineIoColumns);
     m.addItem (6, "Snap to Grid   Cmd+Shift+G", true, snapToGrid);
     m.addSeparator();
     m.addItem (7, "Zoom to 8 Bars");
@@ -3096,6 +3113,7 @@ void TimelineView::showViewLocalMenu()
         else if (id == 5) safeThis->toggleTempoTrack();
         else if (id == 10) safeThis->toggleSignatureTrack();
         else if (id == 11) safeThis->toggleChordTrack();
+        else if (id == 12) safeThis->toggleInlineIoColumns();
         else if (id == 6) safeThis->setSnapToGrid (! safeThis->snapToGrid);
         else if (id == 7) safeThis->setVisibleBars (8.0);
         else if (id == 8) safeThis->setVisibleBars (16.0);
@@ -3184,6 +3202,8 @@ void TimelineView::resized()
     flexIconBtn.setBounds (bar.removeFromLeft (26));
     bar.removeFromLeft (4);
     globalIconBtn.setBounds (bar.removeFromLeft (26));
+    bar.removeFromLeft (4);
+    ioColsBtn.setBounds (bar.removeFromLeft (30));
 
     // Centered Logic Pro Joined Dual-Slot Tool Capsule (84 x 22 px)
     const int toolW = 84;
@@ -3204,17 +3224,18 @@ void TimelineView::resized()
     snapIconBtn.setBounds (bar.removeFromRight (28));
 
     // Bottom horizontal scrollbar spanning the full Tracks grid width (navigates 128..1024+ bars smoothly!)
-    hScrollBar.setBounds (static_cast<int> (kHeaderW),
+    const int effHdrW = static_cast<int> (getEffectiveHeaderW());
+    hScrollBar.setBounds (effHdrW,
                           juce::jmax (0, getHeight() - 13),
-                          juce::jmax (40, getWidth() - static_cast<int> (kHeaderW) - 4),
+                          juce::jmax (40, getWidth() - effHdrW - 4),
                           12);
     syncHorizontalScrollBar();
 }
 
 void TimelineView::mouseMove (const juce::MouseEvent& e)
 {
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
     const auto cycZone = hitTestCycleBar (e.position, gridX, gridW);
     if (cycZone == CycleHitZone::LeftEdge || cycZone == CycleHitZone::RightEdge)
@@ -3363,8 +3384,8 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
     const float rulerY  = kToolBarH + kCycleH;
     const float markerY = getMarkerLaneY();
     const float tracksY = getTracksY();
-    const float gridX   = kHeaderW;
-    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX   = getEffectiveHeaderW();
+    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
     // 0. 'Bar'/'Free' Marker Snap toggle + '+' Add Marker button + '+' Add Tempo button + Global Time Signature lane
     if (showSigTrack && e.position.y >= getSigLaneY() && e.position.y < getSigLaneY() + kSigLaneH)
@@ -3600,6 +3621,39 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             auto* track = tracks[ti];
             const float rowY = getTrackRowY (ti, tracks);
             float localY = e.position.y - rowY;
+
+            // Inline DarkStudio-style INSERTS column click -> open plugin GUI (or Alt+Click to bypass!)
+            if (showInlineIoColumns && e.position.x >= kHeaderW && e.position.x < gridX)
+            {
+                if (e.position.x < kHeaderW + 88.0f && localY >= 5.0f && localY < trackHeight)
+                {
+                    const int slotIdx = static_cast<int> ((localY - 5.0f) / 19.0f);
+                    int cur = 0;
+                    for (auto* p : track->pluginList)
+                    {
+                        if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                        {
+                            if (ext->desc.isInstrument) continue;
+                            if (cur == slotIdx)
+                            {
+                                if (e.mods.isAltDown())
+                                {
+                                    ext->setEnabled (! ext->isEnabled());
+                                    if (onMixChanged) onMixChanged();
+                                    repaint();
+                                }
+                                else
+                                {
+                                    TabLogicPluginSlots::showPluginGuiWhenReady (te::ExternalPlugin::Ptr (ext));
+                                }
+                                return;
+                            }
+                            ++cur;
+                        }
+                    }
+                }
+                return;
+            }
 
             // Click on an expanded Take Lane header selects that take immediately!
             if (localY >= trackHeight)
@@ -4166,8 +4220,8 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
 
 void TimelineView::mouseDrag (const juce::MouseEvent& e)
 {
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
     const double secPerBeat = 60.0 / getBpm();
 
     if (dragMode == DragMode::ScrubPlayhead)
@@ -4767,8 +4821,8 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const float markerY = getMarkerLaneY();
     const float tracksY = getTracksY();
-    const float gridX   = kHeaderW;
-    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX   = getEffectiveHeaderW();
+    const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
     // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar!
     if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
@@ -4884,8 +4938,8 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
 
 void TimelineView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
     if (e.mods.isAltDown() || e.mods.isCommandDown())
     {
@@ -4920,8 +4974,8 @@ void TimelineView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
 void TimelineView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
 {
     if (scaleFactor <= 0.01f) return;
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
     const double anchorTime = xToTime (e.position.x, gridX, gridW);
     const double ratio = juce::jlimit (0.0, 1.0, static_cast<double> ((e.position.x - gridX) / gridW));
     setVisibleBars (visibleBars / static_cast<double> (scaleFactor));

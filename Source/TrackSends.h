@@ -792,6 +792,15 @@ public:
         setTooltip ("Pan / Balance: drag up/down, scroll, or double-click to center");
     }
 
+    void setHorizontalBarMode (bool useBar)
+    {
+        horizontalBarMode = useBar;
+        setMouseCursor (useBar ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor);
+        setTooltip (useBar ? "Pan Bar: drag left/right, scroll, or double-click to center"
+                           : "Pan / Balance: drag up/down, scroll, or double-click to center");
+        repaint();
+    }
+
     void setPan (float newPan, bool notify = false)
     {
         pan = juce::jlimit (-1.0f, 1.0f, newPan);
@@ -805,6 +814,50 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        if (horizontalBarMode)
+        {
+            auto b = getLocalBounds();
+            auto topLbl = b.removeFromTop (10);
+            juce::String txt = "C";
+            if (std::abs (pan) >= 0.03f)
+            {
+                const int pct = juce::jlimit (1, 100, juce::roundToInt (std::abs (pan) * 100.0f));
+                txt = pan < 0.0f ? ("L" + juce::String (pct)) : ("R" + juce::String (pct));
+            }
+            g.setColour (dragging ? TabLogicTheme::kAmberTape : TabLogicTheme::kCreamText.withAlpha (0.85f));
+            g.setFont (TabLogicTheme::lcdFont (8.2f));
+            g.drawText (txt, topLbl, juce::Justification::centred, false);
+
+            auto tr = b.reduced (4, 2).toFloat();
+            const float trackH = 5.0f;
+            const float cy = tr.getCentreY();
+            juce::Rectangle<float> bar (tr.getX(), cy - trackH * 0.5f, tr.getWidth(), trackH);
+            g.setColour (juce::Colour (0xff0a0e0c));
+            g.fillRoundedRectangle (bar, 2.5f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
+            g.drawRoundedRectangle (bar, 2.5f, 0.7f);
+
+            const float midX = bar.getCentreX();
+            const float curX = midX + juce::jlimit (-1.0f, 1.0f, pan) * (bar.getWidth() * 0.5f);
+            // Center tick
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.35f));
+            g.drawVerticalLine (static_cast<int> (midX), bar.getY() - 1.5f, bar.getBottom() + 1.5f);
+
+            // Glowing fill from center to pan position
+            if (std::abs (curX - midX) > 1.0f)
+            {
+                const float fx1 = juce::jmin (midX, curX);
+                const float fx2 = juce::jmax (midX, curX);
+                g.setColour (dragging ? TabLogicTheme::kAmberTape : TabLogicTheme::kForestAccent.brighter (0.28f));
+                g.fillRoundedRectangle (fx1, bar.getY() + 0.6f, fx2 - fx1, bar.getHeight() - 1.2f, 1.8f);
+            }
+
+            // Crisp metallic thumb pip
+            g.setColour (hovered || dragging ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
+            g.fillRoundedRectangle (curX - 2.2f, bar.getY() - 2.0f, 4.4f, bar.getHeight() + 4.0f, 1.8f);
+            return;
+        }
+
         auto b = getLocalBounds();
         const int labelH = 12;
         auto labelArea = b.removeFromBottom (labelH);
@@ -883,6 +936,7 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragging = true;
+        dragStartX = e.x;
         dragStartY = e.y;
         dragStartPan = pan;
         repaint();
@@ -891,9 +945,10 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (! dragging) return;
-        const float dy = static_cast<float> (dragStartY - e.y);
-        const float sens = e.mods.isShiftDown() ? 0.0018f : 0.0055f;
-        float next = juce::jlimit (-1.0f, 1.0f, dragStartPan + dy * sens);
+        const float delta = horizontalBarMode ? static_cast<float> (e.x - dragStartX)
+                                              : static_cast<float> (dragStartY - e.y);
+        const float sens = e.mods.isShiftDown() ? 0.0025f : (horizontalBarMode ? 0.014f : 0.0055f);
+        float next = juce::jlimit (-1.0f, 1.0f, dragStartPan + delta * sens);
         if (std::abs (next) < 0.04f) next = 0.0f; // tactile center detent
         setPan (next, true);
     }
@@ -912,8 +967,10 @@ public:
 
 private:
     float pan = 0.0f;
+    bool horizontalBarMode = false;
     bool hovered = false;
     bool dragging = false;
+    int dragStartX = 0;
     int dragStartY = 0;
     float dragStartPan = 0.0f;
 

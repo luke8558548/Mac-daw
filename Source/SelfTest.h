@@ -3281,6 +3281,26 @@ namespace TabLogicSelfTest
                                                                          + ", refMatch=" + juce::String (refMatchOk ? 1 : 0)
                                                                          + ", stageExp=" + juce::String (stageExpOk ? 1 : 0)
                                                                          + ", watchdog=" + juce::String (watchdogOk ? 1 : 0));
+
+                                                                // 5M. DarkStudio-Inspired Upgrades: Inline I/O Columns Toggle + Horizontal Pan Bar
+                                                                {
+                                                                    TimelineView ioTl (*jEdit);
+                                                                    const float wOff = ioTl.getEffectiveHeaderW();
+                                                                    ioTl.toggleInlineIoColumns();
+                                                                    const float wOn  = ioTl.getEffectiveHeaderW();
+                                                                    ioTl.toggleInlineIoColumns();
+                                                                    const bool ioColsOk = (wOff < 270.0f && wOn > wOff + 180.0f && std::abs (ioTl.getEffectiveHeaderW() - wOff) < 0.5f);
+
+                                                                    TabLogicPanWheel hPan;
+                                                                    hPan.setHorizontalBarMode (true);
+                                                                    hPan.setPan (-0.45f, false);
+                                                                    const bool panOk = (std::abs (hPan.getPan() + 0.45f) < 0.01f);
+
+                                                                    r.check (ioColsOk && panOk,
+                                                                             "DarkStudio Upgrades: Collapsible Inline I/O Columns & Compact Horizontal Pan Bar",
+                                                                             "wOff=" + juce::String (wOff, 0) + ", wOn=" + juce::String (wOn, 0)
+                                                                             + ", pan=" + juce::String (hPan.getPan(), 2));
+                                                                }
                                                             }
                                                         }
                                                     }

@@ -207,6 +207,7 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     addAndMakeVisible (outputRow);
 
     // Compact 20px Logic Pro inline Pan Wheel!
+    panWheel.setHorizontalBarMode (true);
     if (auto* vp = t.getVolumePlugin())
         panWheel.setPan (vp->getPan(), false);
     panWheel.onPanChanged = [this] (float p)
@@ -445,9 +446,9 @@ void MixerView::Strip::resized()
         a.removeFromTop (compactStrip ? 2 : 3);
     }
 
-    // Centered Logic Pro Pan Knob sitting right ABOVE the Volume Fader!
-    panWheel.setBounds (a.removeFromTop (compactStrip ? 26 : 40));
-    a.removeFromTop (1);
+    // Sleek DarkStudio-style Horizontal Pan Bar right above Volume Fader (frees +16px taller fader travel!)
+    panWheel.setBounds (a.removeFromTop (22));
+    a.removeFromTop (2);
 
     // Bottom M / S / R / I + dB Readout (ALWAYS visible in both docked & popped-out Mixer!)
     auto btnRow = a.removeFromBottom (compactStrip ? 17 : 20);

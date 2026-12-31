@@ -4501,16 +4501,30 @@ void MainComponent::paint (juce::Graphics& g)
         g.drawVerticalLine (bpmZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
         g.drawVerticalLine (keyZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
 
-        // Zone 1: BAR • BEAT + Time
+        // Zone 1: BAR • BEAT + Time (plus crisp active Loop In/Out Range like DarkStudio II!)
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
         g.drawText ("BAR / BEAT", posZone.withHeight (10).reduced (4, 0), juce::Justification::centredLeft);
         g.setColour (TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (13.5f));
         g.drawText (barStr, posZone.withTrimmedTop (8).withHeight (17).reduced (4, 0), juce::Justification::centredLeft);
-        g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.85f));
-        g.setFont (TabLogicTheme::lcdFont (8.8f));
-        g.drawText (timeStr, posZone.withTrimmedTop (24).reduced (4, 0), juce::Justification::centredLeft);
+
+        juce::String loopBadge;
+        if (edit != nullptr && edit->getTransport().looping.get())
+        {
+            const auto lr = edit->getTransport().getLoopRange();
+            if (lr.getLength().inSeconds() > 0.05)
+            {
+                const double spb = 4.0 * (60.0 / juce::jmax (20.0, bpm));
+                const int lb1 = static_cast<int> (std::round (lr.getStart().inSeconds() / spb)) + 1;
+                const int lb2 = static_cast<int> (std::round (lr.getEnd().inSeconds() / spb)) + 1;
+                loopBadge = "[" + juce::String (lb1) + "-" + juce::String (lb2) + "]";
+            }
+        }
+        g.setColour (loopBadge.isNotEmpty() ? TabLogicTheme::kAmberTape : TabLogicTheme::kMutedCream.withAlpha (0.85f));
+        g.setFont (TabLogicTheme::lcdFont (8.6f));
+        g.drawText (loopBadge.isNotEmpty() ? (timeStr + "  " + loopBadge) : timeStr,
+                    posZone.withTrimmedTop (24).reduced (4, 0), juce::Justification::centredLeft, true);
 
         // Zone 2: TEMPO (drag / scroll / double-click!)
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
@@ -4523,16 +4537,21 @@ void MainComponent::paint (juce::Graphics& g)
         g.setFont (TabLogicTheme::uiFont (7.8f, true));
         g.drawText ("BPM", bpmZone.withTrimmedTop (25), juce::Justification::centred);
 
-        // Zone 3: KEY / LIVE TIME SIG (updates dynamically from Global Time Signature Track!)
+        // Zone 3: KEY / LIVE TIME SIG + Live Hardware Sample Rate (48k / 96k)
         juce::String liveSigStr = "4/4";
         if (edit != nullptr)
         {
             const auto& sigRef = edit->tempoSequence.getTimeSigAt (edit->getTransport().getPosition());
             liveSigStr = juce::String (sigRef.numerator.get()) + "/" + juce::String (sigRef.denominator.get());
         }
+        double activeSr = 48000.0;
+        if (auto* dev = engine.getDeviceManager().deviceManager.getCurrentAudioDevice())
+            if (dev->getCurrentSampleRate() > 8000.0) activeSr = dev->getCurrentSampleRate();
+        const juce::String srTag = juce::String (activeSr / 1000.0, activeSr == 44100.0 ? 1 : 0) + "k";
+
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
         g.setFont (TabLogicTheme::uiFont (7.2f, true));
-        g.drawText (musicalTypingEnabled ? "TYPING" : "KEY / SIG", keyZone.withHeight (10), juce::Justification::centred);
+        g.drawText (musicalTypingEnabled ? "TYPING" : ("KEY / " + srTag), keyZone.withHeight (10), juce::Justification::centred);
         g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
         g.setFont (TabLogicTheme::lcdFont (11.5f));
         g.drawText (musicalTypingEnabled ? ("C" + juce::String (musicalTypingOctave)) : liveSigStr,

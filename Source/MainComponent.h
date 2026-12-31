@@ -81,6 +81,18 @@ public:
     bool captureRecentMidiNotes();
     void newProject (const juce::String& name = {});
     void loadVisualAuditSession();
+    void enableVisualAuditLoopAndIo()
+    {
+        if (edit != nullptr)
+        {
+            const double spb = 4.0 * (60.0 / juce::jmax (20.0, getBpm()));
+            edit->getTransport().setLoopRange ({ te::TimePosition::fromSeconds (1.0 * spb),
+                                                 te::TimePosition::fromSeconds (5.0 * spb) });
+            edit->getTransport().looping = true;
+        }
+        if (timelineView != nullptr && ! timelineView->isInlineIoColumnsVisible())
+            timelineView->toggleInlineIoColumns();
+    }
     void createProjectFromTemplate (StudioWelcomeOverlay::TemplateId tpl);
     void openWelcomeHub();
     void showWelcomeHubIfEnabled();

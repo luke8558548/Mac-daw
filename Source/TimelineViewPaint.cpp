@@ -30,8 +30,8 @@ void TimelineView::paint (juce::Graphics& g)
     const float rulerY  = kToolBarH + kCycleH;
     const float markerY = getMarkerLaneY();
     const float tracksY = getTracksY();
-    const float gridX = kHeaderW;
-    const float gridW = juce::jmax (10.0f, bounds.getWidth() - kHeaderW - 4.0f);
+    const float gridX = getEffectiveHeaderW();
+    const float gridW = juce::jmax (10.0f, bounds.getWidth() - gridX - 4.0f);
 
     // Option 3 Luminous Studio deep slate-forest grid canvas so glowing waveforms pop!
     g.setColour (juce::Colour (0xff0f1412));
@@ -57,6 +57,25 @@ void TimelineView::paint (juce::Graphics& g)
     g.setFont (TabLogicTheme::uiFont (10.2f, true));
     g.drawText ("TRACKS (" + juce::String (tracks.size()) + ")", 10, static_cast<int> (rulerY),
                 static_cast<int> (kHeaderW) - 16, static_cast<int> (kRulerH), juce::Justification::centredLeft);
+
+    // Optional DarkStudio-style Inline Column Headers (INSERTS | SENDS | I/O) when 'I/O' is toggled ON!
+    if (showInlineIoColumns)
+    {
+        const float colY = cycleY;
+        const float colH = kCycleH + kRulerH + kMarkerH;
+        g.setColour (TabLogicTheme::kPanelDark.brighter (0.03f));
+        g.fillRect (kHeaderW, colY, kInlineIoW - 1.0f, colH);
+        g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.55f));
+        g.drawVerticalLine (static_cast<int> (kHeaderW), colY, bounds.getHeight());
+        g.drawVerticalLine (static_cast<int> (kHeaderW + 88.0f), colY, bounds.getHeight());
+        g.drawVerticalLine (static_cast<int> (kHeaderW + 160.0f), colY, bounds.getHeight());
+
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+        g.setFont (TabLogicTheme::uiFont (8.4f, true));
+        g.drawText ("INSERTS", static_cast<int> (kHeaderW + 4.0f),   static_cast<int> (rulerY), 80, static_cast<int> (kRulerH), juce::Justification::centred);
+        g.drawText ("SENDS",   static_cast<int> (kHeaderW + 92.0f),  static_cast<int> (rulerY), 64, static_cast<int> (kRulerH), juce::Justification::centred);
+        g.drawText ("I / O",   static_cast<int> (kHeaderW + 162.0f), static_cast<int> (rulerY), 50, static_cast<int> (kRulerH), juce::Justification::centred);
+    }
 
     g.setColour (TabLogicTheme::kPanelDark.brighter (0.04f));
     g.fillRect (0.0f, markerY + 1.0f, kHeaderW - 1.0f, kMarkerH - 2.0f);
@@ -98,12 +117,23 @@ void TimelineView::paint (juce::Graphics& g)
 
         if (transport.looping)
         {
-            juce::ColourGradient cg (TabLogicTheme::kAmberTape.brighter (0.12f), loopRect.getX(), loopRect.getY(),
-                                     TabLogicTheme::kAmberEdge.darker (0.10f),   loopRect.getX(), loopRect.getBottom(), false);
+            juce::ColourGradient cg (TabLogicTheme::kAmberTape.brighter (0.14f), loopRect.getX(), loopRect.getY(),
+                                     TabLogicTheme::kAmberEdge.darker (0.08f),   loopRect.getX(), loopRect.getBottom(), false);
             g.setGradientFill (cg);
             g.fillRoundedRectangle (loopRect, 3.5f);
 
-            // Crisp left/right trim edge grabbers
+            // Crisp DarkStudio-style In/Out corner flag triangles + trim grabbers
+            juce::Path flagL, flagR;
+            flagL.addTriangle (loopRect.getX(), loopRect.getBottom() - 1.0f,
+                               loopRect.getX() + 7.0f, loopRect.getBottom() - 1.0f,
+                               loopRect.getX(), loopRect.getBottom() + 5.5f);
+            flagR.addTriangle (loopRect.getRight(), loopRect.getBottom() - 1.0f,
+                               loopRect.getRight() - 7.0f, loopRect.getBottom() - 1.0f,
+                               loopRect.getRight(), loopRect.getBottom() + 5.5f);
+            g.setColour (TabLogicTheme::kAmberTape.brighter (0.22f));
+            g.fillPath (flagL);
+            g.fillPath (flagR);
+
             g.setColour (TabLogicTheme::kForestBg.withAlpha (0.45f));
             g.fillRect (loopRect.getX() + 3.0f, loopRect.getY() + 3.0f, 1.5f, loopRect.getHeight() - 6.0f);
             g.fillRect (loopRect.getRight() - 4.5f, loopRect.getY() + 3.0f, 1.5f, loopRect.getHeight() - 6.0f);
@@ -837,6 +867,88 @@ void TimelineView::paint (juce::Graphics& g)
             g.setColour (panActive ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberCenter);
             g.setFont (TabLogicTheme::lcdFont (9.4f));
             g.drawText (panValTxt, txtX, static_cast<int> (pb.getY()) + 12, txtW, 14, juce::Justification::centredRight);
+        }
+
+        // Optional DarkStudio-style Inline Track Columns: INSERTS | SENDS | I/O
+        if (showInlineIoColumns)
+        {
+            g.setColour (isSel ? TabLogicTheme::kHeaderBg.darker (0.12f) : TabLogicTheme::kPanelDark.darker (0.04f));
+            g.fillRect (kHeaderW, y, kInlineIoW - 1.0f, trackHeight - 1.0f);
+
+            // 1. INSERTS column (up to 3 compact active plugin pills!)
+            const float insX = kHeaderW + 4.0f;
+            const float insW = 80.0f;
+            int pillIdx = 0;
+            for (auto* p : track->pluginList)
+            {
+                if (pillIdx >= 3) break;
+                if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+                {
+                    if (ext->desc.isInstrument) continue;
+                    const float py = y + 5.0f + static_cast<float> (pillIdx) * 19.0f;
+                    if (py + 16.0f > y + trackHeight - 2.0f) break;
+                    juce::Rectangle<float> pr (insX, py, insW, 16.0f);
+                    const bool enabled = ext->isEnabled();
+                    g.setColour (enabled ? juce::Colour (0xff235870) : TabLogicTheme::kPanelBg);
+                    g.fillRoundedRectangle (pr, 3.0f);
+                    g.setColour (enabled ? juce::Colour (0xff5cd4f2).withAlpha (0.75f) : TabLogicTheme::kWalnutEdge.withAlpha (0.5f));
+                    g.drawRoundedRectangle (pr, 3.0f, 0.7f);
+                    g.setColour (enabled ? juce::Colour (0xff78e8ff) : TabLogicTheme::kMutedCream.withAlpha (0.4f));
+                    g.fillEllipse (pr.getX() + 4.0f, pr.getCentreY() - 2.0f, 4.0f, 4.0f);
+                    g.setColour (enabled ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.5f));
+                    g.setFont (TabLogicTheme::uiFont (8.2f, true));
+                    g.drawText (ext->getName(), pr.withTrimmedLeft (10.0f).reduced (2.0f, 0.0f).toNearestInt(),
+                                juce::Justification::centredLeft, true);
+                    ++pillIdx;
+                }
+            }
+
+            // 2. SENDS column (up to 2 active bus send pills!)
+            const float sndX = kHeaderW + 92.0f;
+            const float sndW = 64.0f;
+            const auto sends = TrackSendsState::loadFromTrack (*track);
+            int sIdx = 0;
+            for (const auto& sl : sends.slots)
+            {
+                if (sIdx >= 2) break;
+                if (! sl.enabled || sl.busIndex < 0 || sl.gainDb <= -58.0) continue;
+                const float py = y + 5.0f + static_cast<float> (sIdx) * 19.0f;
+                if (py + 16.0f > y + trackHeight - 2.0f) break;
+                juce::Rectangle<float> sr (sndX, py, sndW, 16.0f);
+                const auto bc = TrackSendsState::busColour (sl.busIndex);
+                g.setColour (bc.darker (0.62f));
+                g.fillRoundedRectangle (sr, 3.0f);
+                g.setColour (bc.withAlpha (0.72f));
+                g.drawRoundedRectangle (sr, 3.0f, 0.7f);
+                g.setColour (TabLogicTheme::kCreamText);
+                g.setFont (TabLogicTheme::lcdFont (7.6f));
+                const juce::String sLbl = (sl.busName.isNotEmpty() ? sl.busName.substring (0, 4) : ("B" + juce::String (sl.busIndex + 1)))
+                                        + " " + juce::String (juce::roundToInt (sl.gainDb));
+                g.drawText (sLbl, sr.reduced (3.0f, 0.0f).toNearestInt(), juce::Justification::centred, true);
+                ++sIdx;
+            }
+
+            // 3. I/O column (2-line Input / Output readout)
+            const float ioX = kHeaderW + 162.0f;
+            const float ioW = 50.0f;
+            juce::String inLbl = isAudioTrack ? "In 1" : "MIDI";
+            for (auto* p : track->pluginList)
+                if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p); ext != nullptr && ext->desc.isInstrument)
+                    { inLbl = ext->getName().substring (0, 8); break; }
+            const int outBus = TrackSendsState::getTrackOutputBusIndex (*track);
+            const juce::String outLbl = (outBus >= 0) ? ("Bus " + juce::String (outBus + 1)) : "St Out";
+            g.setColour (TabLogicTheme::kCreamText.withAlpha (0.82f));
+            g.setFont (TabLogicTheme::uiFont (8.0f, true));
+            g.drawText (inLbl, static_cast<int> (ioX), static_cast<int> (y + 8.0f), static_cast<int> (ioW), 14, juce::Justification::centred, true);
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
+            g.setFont (TabLogicTheme::uiFont (7.8f, false));
+            g.drawText (outLbl, static_cast<int> (ioX), static_cast<int> (y + 24.0f), static_cast<int> (ioW), 14, juce::Justification::centred, true);
+
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.45f));
+            g.drawVerticalLine (static_cast<int> (kHeaderW), y, y + trackHeight);
+            g.drawVerticalLine (static_cast<int> (kHeaderW + 88.0f), y, y + trackHeight);
+            g.drawVerticalLine (static_cast<int> (kHeaderW + 160.0f), y, y + trackHeight);
+            g.drawHorizontalLine (static_cast<int> (y + trackHeight - 1.0f), kHeaderW, gridX);
         }
 
         // Per-Track Flex Rhythm pill directly on Audio Track headers when Flex mode is enabled!
@@ -1589,18 +1701,22 @@ void TimelineView::paint (juce::Graphics& g)
                 g.fillPath (triR);
             }
 
-            // Loop repeat seam notches (Logic Pro style!)
+            // Loop repeat seam notches + crisp top repeat triangles (DarkStudio / Logic Pro style!)
             if (clip->isLooping())
             {
                 const double loopLen = clip->getLoopLength().inSeconds();
                 if (loopLen > 0.1)
                 {
-                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.45f));
                     for (double t = startS + loopLen; t < endS - 0.05; t += loopLen)
                     {
                         const float lx = timeToX (t, gridX, gridW);
+                        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.45f));
                         g.drawDashedLine ({ lx, r.getY() + 16.0f, lx, r.getBottom() },
                                           std::array<float, 2> { 3.0f, 3.0f }.data(), 2, 1.0f);
+                        juce::Path notch;
+                        notch.addTriangle (lx - 3.5f, r.getY(), lx + 3.5f, r.getY(), lx, r.getY() + 5.0f);
+                        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.88f));
+                        g.fillPath (notch);
                     }
                 }
             }
@@ -2109,15 +2225,49 @@ void TimelineView::paint (juce::Graphics& g)
                     hud.toNearestInt(), juce::Justification::centred);
     }
 
+    // Full-Height Glowing Loop Curtain Highlight across the ENTIRE Timeline Grid (DarkStudio II style!)
+    if (transport.looping && loopRange.getLength().inSeconds() > 0.05)
+    {
+        const float lx1 = juce::jlimit (gridX, bounds.getRight(), timeToX (loopRange.getStart().inSeconds(), gridX, gridW));
+        const float lx2 = juce::jlimit (gridX, bounds.getRight(), timeToX (loopRange.getEnd().inSeconds(),   gridX, gridW));
+        const float curTop = tracksY;
+        const float curH   = juce::jmax (1.0f, bounds.getBottom() - curTop);
+
+        // Subtle dim outside the active loop range so the looped 4/8 bars POP immediately!
+        if (lx1 > gridX + 1.0f)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.20f));
+            g.fillRect (gridX, curTop, lx1 - gridX, curH);
+        }
+        if (lx2 < bounds.getRight() - 1.0f)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.20f));
+            g.fillRect (lx2, curTop, bounds.getRight() - lx2, curH);
+        }
+
+        if (lx2 > lx1 + 1.0f)
+        {
+            juce::ColourGradient lWash (TabLogicTheme::kAmberTape.withAlpha (0.11f), lx1, curTop,
+                                        TabLogicTheme::kAmberTape.withAlpha (0.03f), lx1, bounds.getBottom(), false);
+            g.setGradientFill (lWash);
+            g.fillRect (lx1, curTop, lx2 - lx1, curH);
+
+            // Crisp glowing vertical In/Out boundary rails extending cleanly down from the Cycle bar!
+            g.setColour (TabLogicTheme::kAmberTape.brighter (0.18f).withAlpha (0.78f));
+            g.fillRect (lx1 - 0.75f, rulerY, 1.5f, bounds.getBottom() - rulerY);
+            g.fillRect (lx2 - 0.75f, rulerY, 1.5f, bounds.getBottom() - rulerY);
+        }
+    }
+
     // Header / grid vertical divider + soft pro studio drop shadow onto Arrangement grid
     {
-        juce::ColourGradient shadow (juce::Colours::black.withAlpha (0.32f), kHeaderW, 0.0f,
-                                     juce::Colours::transparentBlack, kHeaderW + 8.0f, 0.0f, false);
+        juce::ColourGradient shadow (juce::Colours::black.withAlpha (0.32f), gridX, 0.0f,
+                                     juce::Colours::transparentBlack, gridX + 8.0f, 0.0f, false);
         g.setGradientFill (shadow);
-        g.fillRect (kHeaderW, kToolBarH, 8.0f, bounds.getHeight() - kToolBarH);
+        g.fillRect (gridX, kToolBarH, 8.0f, bounds.getHeight() - kToolBarH);
     }
     g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.88f));
-    g.drawVerticalLine (static_cast<int> (kHeaderW - 1.0f), kToolBarH, bounds.getHeight());
+    g.drawVerticalLine (static_cast<int> (gridX - 1.0f), kToolBarH, bounds.getHeight());
 
     // Amber tape thread playhead
     const double playSec = transport.getPosition().inSeconds();

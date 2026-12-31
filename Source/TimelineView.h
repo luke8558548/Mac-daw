@@ -112,6 +112,9 @@ public:
     void addTimeSigAtPlayhead (int numerator = 6, int denominator = 8);
     void toggleChordTrack();
     bool isChordTrackVisible() const noexcept { return showChordTrack; }
+    void toggleInlineIoColumns();
+    bool isInlineIoColumnsVisible() const noexcept { return showInlineIoColumns; }
+    float getEffectiveHeaderW() const noexcept { return showInlineIoColumns ? (kHeaderW + kInlineIoW) : kHeaderW; }
     void setSongKeyForChords (const juce::String& k) { chordTrackKey = k.isNotEmpty() ? k : "G major"; }
     int  autoDetectGlobalChords();
 
@@ -236,6 +239,7 @@ private:
     bool showTempoTrack = false;
     bool showSigTrack = false;
     bool showChordTrack = false;
+    bool showInlineIoColumns = false;
     juce::String chordTrackKey = "G major";
     bool snapToGrid = true;
     bool noOverlapDrag = true;
@@ -249,6 +253,7 @@ private:
     static constexpr float kSigLaneH    = 22.0f;
     static constexpr float kChordLaneH  = 22.0f;
     static constexpr float kHeaderW     = 258.0f;
+    static constexpr float kInlineIoW   = 216.0f;
 
     GridTool leftTool  = GridTool::Pointer;
     GridTool rightTool = GridTool::Scissors;
@@ -348,6 +353,7 @@ private:
     MiniIconToggle      autoIconBtn      { "Track Automation (A)", MiniIconToggle::Kind::Automation, TabLogicTheme::kAmberTape.darker (0.22f) };
     MiniIconToggle      flexIconBtn      { "Flex Time & Rhythm (Cmd+F)", MiniIconToggle::Kind::Flex, juce::Colour (0xff277d75) };
     MiniIconToggle      globalIconBtn    { "Global Tempo Track (G)", MiniIconToggle::Kind::GlobalTracks, juce::Colour (0xff3c6ea8) };
+    juce::TextButton    ioColsBtn        { "I/O" };
     MiniIconToggle      snapIconBtn      { "Snap to Grid (Cmd+Shift+G)", MiniIconToggle::Kind::Snap, juce::Colour (0xff275d73) };
     LogicDropdownButton dragModeBtn      { "No Overlap" };
     juce::TextButton  autoBtn      { "Auto" };

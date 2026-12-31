@@ -113,6 +113,13 @@ public:
             mc->setBottomPane (MainComponent::BottomPane::None);
             mc->resized();
             savePng ("06_studio_tracks.png");
+            mc->enableVisualAuditLoopAndIo();
+            mc->setBottomPane (MainComponent::BottomPane::Mixer);
+            mc->resized();
+            savePng ("18_studio_loop_io_mixer.png");
+            mc->setBottomPane (MainComponent::BottomPane::PianoRoll);
+            mc->resized();
+            savePng ("19_studio_loop_pianoroll.png");
             mc->openWelcomeHub();
             mc->resized();
             savePng ("12_studio_welcome.png");
