@@ -66,6 +66,14 @@ public:
     void   applyReverseNotes();
     void   applyInvertPitch();
     void   selectAllNotes();
+    void   copySelectedNotes();
+    void   cutSelectedNotes();
+    void   pasteNotesAtPlayhead();
+    void   duplicateSelectedNotes();
+    void   deleteSelectedNotes();
+    void   nudgeSelectionBeats (double deltaBeats);
+    void   selectNotesInBeatPitchBox (double minBeat, double maxBeat, int lowPitch, int highPitch, bool addToSelection = false);
+    juce::String detectSelectedChordName() const;
     void   transposeSelection (int semitones);
     void   splitAtPlayhead();
     void   glueTrackClips();
@@ -77,6 +85,7 @@ public:
     void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
@@ -140,10 +149,33 @@ private:
     double scrollTopNote = 69.0; // A4 at top -> C3..A4 centered cleanly around middle C4!
 
     // Active drag / selection state
+    struct NoteDragOrigin
+    {
+        te::MidiNote* note = nullptr;
+        double startBeat = 0.0;
+        double lengthBeats = 1.0;
+        int pitch = 60;
+        int velocity = 96;
+    };
+    struct ClipboardNote
+    {
+        double relBeat = 0.0;
+        double lengthBeats = 1.0;
+        int pitch = 60;
+        int velocity = 96;
+        int colour = 0;
+    };
+
     DragMode dragMode = DragMode::None;
     te::MidiNote* draggedNote = nullptr;
     te::MidiNote* selectedNote = nullptr;
     std::set<te::MidiNote*> selectedNotes;
+    std::set<te::MidiNote*> marqueeBaseSelection;
+    bool marqueeAdditive = false;
+    bool altDuplicatePending = false;
+    std::vector<NoteDragOrigin> multiDragOrigins;
+    std::vector<ClipboardNote> clipboardNotes;
+    double lastInsertedNoteLen = 1.0;
     juce::Rectangle<float> marqueeRect;
     double dragOriginBeat = 0.0;
     double dragOriginLength = 1.0;

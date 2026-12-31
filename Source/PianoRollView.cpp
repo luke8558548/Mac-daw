@@ -660,6 +660,70 @@ void PianoRollView::setRightTool (EditorTool t)
     toolSelector.setTools (editorToolToId (leftTool), editorToolToId (rightTool));
 }
 
+juce::String PianoRollView::detectSelectedChordName() const
+{
+    if (selectedNotes.size() < 3) return {};
+    std::set<int> pitchClasses;
+    int lowestPitch = 128;
+    for (auto* n : selectedNotes)
+    {
+        pitchClasses.insert (((n->getNoteNumber() % 12) + 12) % 12);
+        lowestPitch = juce::jmin (lowestPitch, n->getNoteNumber());
+    }
+    if (pitchClasses.size() < 3) return {};
+
+    static const char* kPcNames[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    struct ChordDef { const char* suffix; std::initializer_list<int> ivs; };
+    static const ChordDef kDefs[] = {
+        { "maj9",  { 0, 2, 4, 7, 11 } },
+        { "m9",    { 0, 2, 3, 7, 10 } },
+        { "9",     { 0, 2, 4, 7, 10 } },
+        { "add9",  { 0, 2, 4, 7 } },
+        { "maj7",  { 0, 4, 7, 11 } },
+        { "m7",    { 0, 3, 7, 10 } },
+        { "7",     { 0, 4, 7, 10 } },
+        { "m7b5",  { 0, 3, 6, 10 } },
+        { "dim7",  { 0, 3, 6, 9 } },
+        { "sus4",  { 0, 5, 7 } },
+        { "sus2",  { 0, 2, 7 } },
+        { "dim",   { 0, 3, 6 } },
+        { "aug",   { 0, 4, 8 } },
+        { "m",     { 0, 3, 7 } },
+        { "",      { 0, 4, 7 } }
+    };
+
+    const int bassPc = lowestPitch % 12;
+    auto tryRoot = [&] (int rootPc) -> juce::String
+    {
+        std::set<int> rel;
+        for (int pc : pitchClasses)
+            rel.insert ((pc - rootPc + 12) % 12);
+        for (const auto& def : kDefs)
+        {
+            if (rel.size() != def.ivs.size()) continue;
+            bool match = true;
+            for (int iv : def.ivs)
+                if (rel.count (iv) == 0) { match = false; break; }
+            if (match)
+            {
+                juce::String name = juce::String (kPcNames[rootPc]) + def.suffix;
+                if (rootPc != bassPc)
+                    name += "/" + juce::String (kPcNames[bassPc]);
+                return name;
+            }
+        }
+        return {};
+    };
+
+    if (auto bassMatch = tryRoot (bassPc); bassMatch.isNotEmpty())
+        return bassMatch;
+    for (int pc : pitchClasses)
+        if (pc != bassPc)
+            if (auto invMatch = tryRoot (pc); invMatch.isNotEmpty())
+                return invMatch;
+    return {};
+}
+
 void PianoRollView::updateSelectedNoteReadout()
 {
     isSyncingVelSlider = true;
@@ -671,8 +735,12 @@ void PianoRollView::updateSelectedNoteReadout()
         velSlider.setValue (avgV, juce::dontSendNotification);
         velValLabel.setText (juce::String (avgV) + " avg", juce::dontSendNotification);
         velValLabel.setColour (juce::Label::textColourId, logicVelocityColour (avgV));
-        noteInfoLabel.setText (juce::String (selectedNotes.size()) + " notes selected\nCtrl+Cmd+Drag: Vel",
-                               juce::dontSendNotification);
+        const auto chord = detectSelectedChordName();
+        const juce::String selHdr = chord.isNotEmpty()
+            ? (chord + "  (" + juce::String (selectedNotes.size()) + " notes)")
+            : (juce::String (selectedNotes.size()) + " notes selected");
+        noteInfoLabel.setText (selHdr + "\nOpt+Drag: Copy | Del: Cut", juce::dontSendNotification);
+        toolbarNoteLcd.setText (selHdr, juce::dontSendNotification);
     }
     else if (selectedNote != nullptr)
     {
@@ -686,14 +754,178 @@ void PianoRollView::updateSelectedNoteReadout()
           << "Beat " << juce::String (selectedNote->getStartBeat().inBeats() + 1.0, 2)
           << " | Len " << juce::String (selectedNote->getLengthBeats().inBeats(), 2);
         noteInfoLabel.setText (s, juce::dontSendNotification);
+        toolbarNoteLcd.setText (midiNoteToName (selectedNote->getNoteNumber()) + "  Vel " + juce::String (v),
+                                juce::dontSendNotification);
     }
     else
     {
         velValLabel.setText ("--", juce::dontSendNotification);
         velValLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
-        noteInfoLabel.setText ("Ctrl+Cmd+Drag: Vel\nShift+Drag: Lasso", juce::dontSendNotification);
+        noteInfoLabel.setText ("Drag: Box Select\nDbl-Click / Cmd: Draw", juce::dontSendNotification);
     }
     isSyncingVelSlider = false;
+}
+
+void PianoRollView::selectNotesInBeatPitchBox (double minBeat, double maxBeat, int lowPitch, int highPitch, bool addToSelection)
+{
+    if (! addToSelection)
+    {
+        selectedNotes.clear();
+        selectedNote = nullptr;
+    }
+    if (auto* mc = getExistingMidiClip())
+    {
+        const double b0 = juce::jmin (minBeat, maxBeat);
+        const double b1 = juce::jmax (minBeat, maxBeat);
+        const int p0 = juce::jmin (lowPitch, highPitch);
+        const int p1 = juce::jmax (lowPitch, highPitch);
+        for (auto* n : mc->getSequence().getNotes())
+        {
+            const double ns = n->getStartBeat().inBeats();
+            const double ne = n->getEndBeat().inBeats();
+            const int np = n->getNoteNumber();
+            if (ne >= b0 && ns <= b1 && np >= p0 && np <= p1)
+            {
+                selectedNotes.insert (n);
+                selectedNote = n;
+            }
+        }
+    }
+    updateSelectedNoteReadout();
+    repaint();
+}
+
+void PianoRollView::copySelectedNotes()
+{
+    clipboardNotes.clear();
+    std::vector<te::MidiNote*> src (selectedNotes.begin(), selectedNotes.end());
+    if (src.empty() && selectedNote != nullptr) src.push_back (selectedNote);
+    if (src.empty()) return;
+
+    double minStart = src.front()->getStartBeat().inBeats();
+    for (auto* n : src) minStart = juce::jmin (minStart, n->getStartBeat().inBeats());
+
+    for (auto* n : src)
+        clipboardNotes.push_back ({ n->getStartBeat().inBeats() - minStart,
+                                    n->getLengthBeats().inBeats(),
+                                    n->getNoteNumber(),
+                                    n->getVelocity(),
+                                    n->getColour() });
+    if (onStatusMessage)
+        onStatusMessage ("Copied " + juce::String (static_cast<int> (clipboardNotes.size())) + " MIDI note(s)");
+}
+
+void PianoRollView::deleteSelectedNotes()
+{
+    auto* mc = getExistingMidiClip();
+    if (mc == nullptr) return;
+    std::vector<te::MidiNote*> toDel (selectedNotes.begin(), selectedNotes.end());
+    if (toDel.empty() && selectedNote != nullptr) toDel.push_back (selectedNote);
+    if (toDel.empty()) return;
+
+    auto* um = &edit.getUndoManager();
+    um->beginNewTransaction ("Delete MIDI Notes");
+    selectedNotes.clear();
+    selectedNote = nullptr;
+    for (auto* n : toDel)
+        mc->getSequence().removeNote (*n, um);
+    updateSelectedNoteReadout();
+    repaint();
+}
+
+void PianoRollView::cutSelectedNotes()
+{
+    copySelectedNotes();
+    deleteSelectedNotes();
+}
+
+void PianoRollView::pasteNotesAtPlayhead()
+{
+    if (clipboardNotes.empty()) return;
+    auto* mc = getOrCreateMidiClip();
+    if (mc == nullptr) return;
+
+    const double bpm = juce::jmax (20.0, edit.tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).getBpm());
+    const double pasteBeat = juce::jmax (0.0, edit.getTransport().getPosition().inSeconds() * (bpm / 60.0));
+    auto* um = &edit.getUndoManager();
+    um->beginNewTransaction ("Paste MIDI Notes");
+
+    selectedNotes.clear();
+    selectedNote = nullptr;
+    for (const auto& cn : clipboardNotes)
+    {
+        if (auto* added = mc->getSequence().addNote (cn.pitch,
+                                                     te::BeatPosition::fromBeats (pasteBeat + cn.relBeat),
+                                                     te::BeatDuration::fromBeats (cn.lengthBeats),
+                                                     cn.velocity, cn.colour, um))
+        {
+            selectedNotes.insert (added);
+            selectedNote = added;
+        }
+    }
+    updateSelectedNoteReadout();
+    repaint();
+    if (onStatusMessage)
+        onStatusMessage ("Pasted " + juce::String (static_cast<int> (clipboardNotes.size())) + " note(s) at playhead");
+}
+
+void PianoRollView::duplicateSelectedNotes()
+{
+    auto* mc = getExistingMidiClip();
+    if (mc == nullptr) return;
+    std::vector<te::MidiNote*> src (selectedNotes.begin(), selectedNotes.end());
+    if (src.empty() && selectedNote != nullptr) src.push_back (selectedNote);
+    if (src.empty()) return;
+
+    double minStart = src.front()->getStartBeat().inBeats();
+    double maxEnd   = src.front()->getEndBeat().inBeats();
+    for (auto* n : src)
+    {
+        minStart = juce::jmin (minStart, n->getStartBeat().inBeats());
+        maxEnd   = juce::jmax (maxEnd,   n->getEndBeat().inBeats());
+    }
+    const double span = juce::jmax (getQuantizeGridBeats(), std::ceil ((maxEnd - minStart) / getQuantizeGridBeats()) * getQuantizeGridBeats());
+
+    auto* um = &edit.getUndoManager();
+    um->beginNewTransaction ("Duplicate MIDI Notes");
+    selectedNotes.clear();
+    selectedNote = nullptr;
+    for (auto* n : src)
+    {
+        if (auto* added = mc->getSequence().addNote (n->getNoteNumber(),
+                                                     te::BeatPosition::fromBeats (n->getStartBeat().inBeats() + span),
+                                                     n->getLengthBeats(),
+                                                     n->getVelocity(), n->getColour(), um))
+        {
+            selectedNotes.insert (added);
+            selectedNote = added;
+        }
+    }
+    updateSelectedNoteReadout();
+    repaint();
+    if (onStatusMessage)
+        onStatusMessage ("Duplicated " + juce::String (static_cast<int> (selectedNotes.size())) + " note(s)");
+}
+
+void PianoRollView::nudgeSelectionBeats (double deltaBeats)
+{
+    auto* mc = getExistingMidiClip();
+    if (mc == nullptr || std::abs (deltaBeats) < 1e-6) return;
+    std::vector<te::MidiNote*> targets (selectedNotes.begin(), selectedNotes.end());
+    if (targets.empty() && selectedNote != nullptr) targets.push_back (selectedNote);
+    if (targets.empty()) return;
+
+    auto* um = &edit.getUndoManager();
+    um->beginNewTransaction ("Nudge MIDI Notes");
+    const double maxB = getMaxBeats();
+    for (auto* n : targets)
+    {
+        const double len = n->getLengthBeats().inBeats();
+        const double nextStart = juce::jlimit (0.0, juce::jmax (0.0, maxB - len), n->getStartBeat().inBeats() + deltaBeats);
+        n->setStartAndLength (te::BeatPosition::fromBeats (nextStart), te::BeatDuration::fromBeats (len), um);
+    }
+    updateSelectedNoteReadout();
+    repaint();
 }
 
 void PianoRollView::selectAllNotes()
@@ -1697,17 +1929,36 @@ void PianoRollView::paint (juce::Graphics& g)
         {
             g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.45f));
             g.setFont (TabLogicTheme::uiFont (11.5f, false));
-            g.drawText ("Empty track  -  Click to draw notes, press R to record, or Shift+R to capture MIDI",
+            g.drawText ("Empty track  -  Double-click or Cmd+Click to draw notes, Drag to box-select, R to record",
                         grid.toNearestInt(), juce::Justification::centred);
         }
 
-        // Marquee multi-note lasso rectangle
+        // Pro Logic-style Marquee multi-note lasso rectangle + live note/chord count pill!
         if (dragMode == DragMode::MarqueeSelect && ! marqueeRect.isEmpty())
         {
-            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.18f));
-            g.fillRect (marqueeRect);
-            g.setColour (TabLogicTheme::kAmberTape);
-            g.drawRect (marqueeRect, 1.2f);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.16f));
+            g.fillRoundedRectangle (marqueeRect, 3.0f);
+            g.setColour (TabLogicTheme::kAmberTape.brighter (0.15f));
+            g.drawRoundedRectangle (marqueeRect, 3.0f, 1.35f);
+
+            if (! selectedNotes.empty())
+            {
+                const auto chord = detectSelectedChordName();
+                const juce::String badge = chord.isNotEmpty()
+                    ? (chord + "  |  " + juce::String (selectedNotes.size()) + " notes")
+                    : (juce::String (selectedNotes.size()) + (selectedNotes.size() == 1 ? " note" : " notes"));
+                auto pill = juce::Rectangle<float> (marqueeRect.getX() + 4.0f,
+                                                    juce::jmax (grid.getY() + 2.0f, marqueeRect.getY() - 20.0f),
+                                                    juce::jmax (64.0f, static_cast<float> (badge.length()) * 6.8f + 12.0f),
+                                                    17.0f);
+                g.setColour (juce::Colour (0xee151d1a));
+                g.fillRoundedRectangle (pill, 4.0f);
+                g.setColour (TabLogicTheme::kAmberTape);
+                g.drawRoundedRectangle (pill, 4.0f, 0.9f);
+                g.setColour (TabLogicTheme::kCreamText);
+                g.setFont (TabLogicTheme::uiFont (9.2f, true));
+                g.drawText (badge, pill.toNearestInt(), juce::Justification::centred, false);
+            }
         }
     }
 
@@ -1917,28 +2168,44 @@ void PianoRollView::showEditLocalMenu()
     m.addItem (1, "Undo   Cmd+Z");
     m.addItem (2, "Redo   Cmd+Shift+Z");
     m.addSeparator();
+    m.addItem (10, "Cut Selected Notes   Cmd+X");
+    m.addItem (11, "Copy Selected Notes   Cmd+C");
+    m.addItem (12, "Paste at Playhead   Cmd+V");
+    m.addItem (13, "Duplicate Selection   Cmd+D");
+    m.addItem (14, "Delete Selected Notes   Backspace");
+    m.addSeparator();
     m.addItem (3, "Select All Notes   Cmd+A");
     m.addItem (4, "Split Region at Playhead");
     m.addItem (5, "Glue Track Clips");
     m.addSeparator();
-    m.addItem (6, "Transpose +1 Semitone");
-    m.addItem (7, "Transpose -1 Semitone");
-    m.addItem (8, "Transpose +1 Octave");
-    m.addItem (9, "Transpose -1 Octave");
+    m.addItem (6, "Transpose +1 Semitone   Up");
+    m.addItem (7, "Transpose -1 Semitone   Down");
+    m.addItem (8, "Transpose +1 Octave   Shift+Up");
+    m.addItem (9, "Transpose -1 Octave   Shift+Down");
+    m.addSeparator();
+    m.addItem (15, "Nudge Left by Grid   Left");
+    m.addItem (16, "Nudge Right by Grid   Right");
 
     juce::Component::SafePointer<PianoRollView> safeThis (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editMenuBtn), [safeThis] (int id)
     {
         if (safeThis == nullptr || id == 0) return;
-        if      (id == 1) { safeThis->edit.getUndoManager().undo(); safeThis->repaint(); }
-        else if (id == 2) { safeThis->edit.getUndoManager().redo(); safeThis->repaint(); }
-        else if (id == 3) safeThis->selectAllNotes();
-        else if (id == 4) safeThis->splitAtPlayhead();
-        else if (id == 5) safeThis->glueTrackClips();
-        else if (id == 6) safeThis->transposeSelection (1);
-        else if (id == 7) safeThis->transposeSelection (-1);
-        else if (id == 8) safeThis->transposeSelection (12);
-        else if (id == 9) safeThis->transposeSelection (-12);
+        if      (id == 1)  { safeThis->edit.getUndoManager().undo(); safeThis->repaint(); }
+        else if (id == 2)  { safeThis->edit.getUndoManager().redo(); safeThis->repaint(); }
+        else if (id == 3)  safeThis->selectAllNotes();
+        else if (id == 4)  safeThis->splitAtPlayhead();
+        else if (id == 5)  safeThis->glueTrackClips();
+        else if (id == 6)  safeThis->transposeSelection (1);
+        else if (id == 7)  safeThis->transposeSelection (-1);
+        else if (id == 8)  safeThis->transposeSelection (12);
+        else if (id == 9)  safeThis->transposeSelection (-12);
+        else if (id == 10) safeThis->cutSelectedNotes();
+        else if (id == 11) safeThis->copySelectedNotes();
+        else if (id == 12) safeThis->pasteNotesAtPlayhead();
+        else if (id == 13) safeThis->duplicateSelectedNotes();
+        else if (id == 14) safeThis->deleteSelectedNotes();
+        else if (id == 15) safeThis->nudgeSelectionBeats (-safeThis->getQuantizeGridBeats());
+        else if (id == 16) safeThis->nudgeSelectionBeats ( safeThis->getQuantizeGridBeats());
     });
 }
 
@@ -2328,18 +2595,9 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 3. Existing note click -> Alt delete, Edge resize, or Body move
+    // 3. Existing note click -> Edge resize, Body move (multi-note!), or Option+Drag duplicate!
     if (hit != nullptr)
     {
-        if (e.mods.isAltDown())
-        {
-            if (selectedNote == hit) selectedNote = nullptr;
-            selectedNotes.erase (hit);
-            mc->getSequence().removeNote (*hit, nullptr);
-            updateSelectedNoteReadout();
-            repaint();
-            return;
-        }
         // Right-clicking a note opens the Logic Pro Note Context Menu (including Transpose!)
         // unless the user explicitly assigned an action tool (Eraser/Scissors/Velocity/Brush) to secondary.
         if (e.mods.isPopupMenu()
@@ -2373,6 +2631,16 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
             dragOriginLength = hit->getLengthBeats().inBeats();
             dragOriginNote = hit->getNoteNumber();
             dragClickOffsetBeats = xToBeat (e.position.x) - dragOriginBeat;
+            altDuplicatePending = e.mods.isAltDown() && ! onRightEdge;
+
+            // Capture ALL selected notes so dragging or resizing moves/resizes the entire selection together!
+            multiDragOrigins.clear();
+            for (auto* sn : selectedNotes)
+                multiDragOrigins.push_back ({ sn, sn->getStartBeat().inBeats(), sn->getLengthBeats().inBeats(),
+                                              sn->getNoteNumber(), sn->getVelocity() });
+            if (multiDragOrigins.empty())
+                multiDragOrigins.push_back ({ hit, dragOriginBeat, dragOriginLength, dragOriginNote, hit->getVelocity() });
+
             dragMode = onRightEdge ? DragMode::ResizeNote : DragMode::MoveNote;
             auditionNoteOn (hit->getNoteNumber(), hit->getVelocity());
             updateSelectedNoteReadout();
@@ -2476,11 +2744,19 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 4.5. Shift+Drag on empty grid -> Marquee multi-note lasso selection!
-    if (e.mods.isShiftDown())
+    // 4.5. Direct Click-and-Drag Marquee Lasso Selection in Pointer Mode (Logic Pro standard!)
+    //      Hold Shift to ADD to existing selection. Use Double-Click, Cmd+Click, or Pencil Tool (P) to draw notes!
+    if (activeTool == EditorTool::Pointer)
     {
-        selectedNotes.clear();
-        selectedNote = nullptr;
+        marqueeAdditive = e.mods.isShiftDown();
+        if (marqueeAdditive)
+            marqueeBaseSelection = selectedNotes;
+        else
+        {
+            marqueeBaseSelection.clear();
+            selectedNotes.clear();
+            selectedNote = nullptr;
+        }
         dragMode = DragMode::MarqueeSelect;
         marqueeRect = { e.position.x, e.position.y, 1.0f, 1.0f };
         updateSelectedNoteReadout();
@@ -2488,35 +2764,75 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 5. Empty cell -> draw new note & allow immediate length drag (with real Cmd+Z Undo!)
+    // 5. Pencil Tool / Cmd+Click on empty cell -> draw new note & allow immediate length drag (with real Cmd+Z Undo!)
     if (mc == nullptr) mc = getOrCreateMidiClip();
     if (mc == nullptr) return;
     selectedNotes.clear();
     const int clickedNote = yToNoteNumber (e.position.y);
-    const double snap = (pixelsPerBeat >= 72.0) ? 0.25 : 0.5;
+    const double snap = getQuantizeGridBeats();
     const double rawBeat = juce::jmax (0.0, xToBeat (e.position.x));
-    const double clickedBeat = (snapToGrid && ! e.mods.isCommandDown())
-                                   ? (std::floor (rawBeat / snap) * snap)
-                                   : rawBeat;
+    const double clickedBeat = snapToGrid ? (std::floor (rawBeat / snap) * snap) : rawBeat;
+    const double initLen = juce::jlimit (0.125, 8.0, lastInsertedNoteLen);
     auto* um = &edit.getUndoManager();
     um->beginNewTransaction ("Add MIDI Note");
     if (auto* added = mc->getSequence().addNote (clickedNote,
                                                  te::BeatPosition::fromBeats (clickedBeat),
-                                                 te::BeatDuration::fromBeats (1.0),
+                                                 te::BeatDuration::fromBeats (initLen),
                                                  96, 0, um))
     {
         selectedNote = added;
         selectedNotes.insert (added);
         draggedNote = added;
         dragOriginBeat = clickedBeat;
-        dragOriginLength = 1.0;
+        dragOriginLength = initLen;
         dragOriginNote = clickedNote;
+        multiDragOrigins.clear();
+        multiDragOrigins.push_back ({ added, clickedBeat, initLen, clickedNote, 96 });
         createdNoteOnDown = true;
         dragMode = DragMode::ResizeNote;
         auditionNoteOn (clickedNote, 96);
         updateSelectedNoteReadout();
     }
     repaint();
+}
+
+void PianoRollView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! getGridRect().contains (e.position) || e.mods.isPopupMenu())
+        return;
+
+    auto* mc = getExistingMidiClip();
+    bool onRightEdge = false;
+    auto* hit = (mc != nullptr) ? findNoteAt (*mc, e.position, onRightEdge) : nullptr;
+    if (hit != nullptr)
+        return;
+
+    // Logic Pro muscle memory: Double-click empty grid in Pointer mode inserts a note cleanly!
+    if (mc == nullptr) mc = getOrCreateMidiClip();
+    if (mc == nullptr) return;
+
+    const int clickedNote = yToNoteNumber (e.position.y);
+    const double snap = getQuantizeGridBeats();
+    const double rawBeat = juce::jmax (0.0, xToBeat (e.position.x));
+    const double clickedBeat = snapToGrid ? (std::floor (rawBeat / snap) * snap) : rawBeat;
+    const double initLen = juce::jlimit (0.125, 8.0, lastInsertedNoteLen);
+
+    auto* um = &edit.getUndoManager();
+    um->beginNewTransaction ("Add MIDI Note");
+    if (auto* added = mc->getSequence().addNote (clickedNote,
+                                                 te::BeatPosition::fromBeats (clickedBeat),
+                                                 te::BeatDuration::fromBeats (initLen),
+                                                 96, 0, um))
+    {
+        selectedNotes.clear();
+        selectedNotes.insert (added);
+        selectedNote = added;
+        auditionNoteOn (clickedNote, 96);
+        juce::Component::SafePointer<PianoRollView> safeThis (this);
+        juce::Timer::callAfterDelay (160, [safeThis, clickedNote] { if (safeThis) safeThis->auditionNoteOff (clickedNote); });
+        updateSelectedNoteReadout();
+        repaint();
+    }
 }
 
 void PianoRollView::mouseDrag (const juce::MouseEvent& e)
@@ -2614,8 +2930,8 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
             juce::jmin (dragStartPos.y, e.position.y),
             juce::jmax (dragStartPos.x, e.position.x),
             juce::jmax (dragStartPos.y, e.position.y));
-        selectedNotes.clear();
-        selectedNote = nullptr;
+        selectedNotes = marqueeAdditive ? marqueeBaseSelection : std::set<te::MidiNote*>();
+        selectedNote = selectedNotes.empty() ? nullptr : *selectedNotes.rbegin();
         if (auto* mc = getExistingMidiClip())
         {
             for (auto* n : mc->getSequence().getNotes())
@@ -2639,35 +2955,114 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
     if (draggedNote == nullptr)
         return;
 
-    if (e.position.getDistanceFrom (dragStartPos) > 4.0f)
+    if (! dragHasMoved && e.position.getDistanceFrom (dragStartPos) > 4.0f)
+    {
         dragHasMoved = true;
+
+        // Option+Drag on selected note(s) -> Logic Pro instant group duplicate!
+        if (altDuplicatePending && dragMode == DragMode::MoveNote)
+        {
+            altDuplicatePending = false;
+            if (auto* mc = getExistingMidiClip())
+            {
+                auto* um = &edit.getUndoManager();
+                um->beginNewTransaction ("Option-Drag Duplicate MIDI Notes");
+                std::vector<NoteDragOrigin> dupOrigins;
+                selectedNotes.clear();
+                te::MidiNote* newLeader = nullptr;
+                for (const auto& orig : multiDragOrigins)
+                {
+                    if (auto* dup = mc->getSequence().addNote (orig.pitch,
+                                                               te::BeatPosition::fromBeats (orig.startBeat),
+                                                               te::BeatDuration::fromBeats (orig.lengthBeats),
+                                                               orig.velocity,
+                                                               orig.note != nullptr ? orig.note->getColour() : 0,
+                                                               um))
+                    {
+                        selectedNotes.insert (dup);
+                        dupOrigins.push_back ({ dup, orig.startBeat, orig.lengthBeats, orig.pitch, orig.velocity });
+                        if (orig.note == draggedNote) newLeader = dup;
+                    }
+                }
+                if (! dupOrigins.empty())
+                {
+                    multiDragOrigins = std::move (dupOrigins);
+                    draggedNote = (newLeader != nullptr) ? newLeader : multiDragOrigins.front().note;
+                    selectedNote = draggedNote;
+                }
+            }
+        }
+    }
 
     if (dragMode == DragMode::ResizeNote)
     {
         const double cursorBeat = xToBeat (e.position.x);
         const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
-        const double targetEnd = doSnap ? (std::round (cursorBeat * 4.0) * 0.25) : cursorBeat;
-        const double minLen = doSnap ? 0.25 : 0.04;
-        const double newLen = juce::jlimit (minLen, getMaxBeats() - dragOriginBeat, targetEnd - dragOriginBeat);
-        draggedNote->setStartAndLength (te::BeatPosition::fromBeats (dragOriginBeat),
-                                        te::BeatDuration::fromBeats (newLen),
-                                        nullptr);
+        const double snap = getQuantizeGridBeats();
+        const double targetEnd = doSnap ? (std::round (cursorBeat / snap) * snap) : cursorBeat;
+        const double minLen = doSnap ? juce::jmin (0.25, snap) : 0.04;
+        const double newLeaderLen = juce::jlimit (minLen, getMaxBeats() - dragOriginBeat, targetEnd - dragOriginBeat);
+        const double deltaLen = newLeaderLen - dragOriginLength;
+        lastInsertedNoteLen = newLeaderLen;
+
+        if (multiDragOrigins.size() > 1 && ! createdNoteOnDown)
+        {
+            for (const auto& orig : multiDragOrigins)
+            {
+                if (orig.note == nullptr) continue;
+                const double nl = juce::jlimit (minLen, juce::jmax (minLen, getMaxBeats() - orig.startBeat), orig.lengthBeats + deltaLen);
+                orig.note->setStartAndLength (te::BeatPosition::fromBeats (orig.startBeat),
+                                              te::BeatDuration::fromBeats (nl),
+                                              nullptr);
+            }
+        }
+        else
+        {
+            draggedNote->setStartAndLength (te::BeatPosition::fromBeats (dragOriginBeat),
+                                            te::BeatDuration::fromBeats (newLeaderLen),
+                                            nullptr);
+        }
         updateSelectedNoteReadout();
         repaint();
     }
     else if (dragMode == DragMode::MoveNote && dragHasMoved)
     {
-        const int newNote = yToNoteNumber (e.position.y);
-        if (newNote != draggedNote->getNoteNumber())
-            auditionNoteOn (newNote, draggedNote->getVelocity());
+        const int newLeaderNote = yToNoteNumber (e.position.y);
+        if (newLeaderNote != draggedNote->getNoteNumber())
+            auditionNoteOn (newLeaderNote, draggedNote->getVelocity());
+
         const double rawStart = xToBeat (e.position.x) - dragClickOffsetBeats;
         const bool doSnap = snapToGrid && ! e.mods.isCommandDown();
-        const double targetStart = juce::jlimit (0.0, getMaxBeats() - dragOriginLength,
-                                                 doSnap ? (std::round (rawStart * 4.0) * 0.25) : rawStart);
-        draggedNote->setNoteNumber (newNote, nullptr);
-        draggedNote->setStartAndLength (te::BeatPosition::fromBeats (targetStart),
-                                        te::BeatDuration::fromBeats (dragOriginLength),
-                                        nullptr);
+        const double snap = getQuantizeGridBeats();
+        const double targetLeaderStart = doSnap ? (std::round (rawStart / snap) * snap) : rawStart;
+
+        int deltaPitch = newLeaderNote - dragOriginNote;
+        double deltaBeats = targetLeaderStart - dragOriginBeat;
+
+        // Clamp group deltas cleanly so multi-note chords preserve exact internal spacing!
+        if (! multiDragOrigins.empty())
+        {
+            int minP = 127, maxP = 0;
+            double minB = 1e9, maxEnd = 0.0;
+            for (const auto& o : multiDragOrigins)
+            {
+                minP = juce::jmin (minP, o.pitch);
+                maxP = juce::jmax (maxP, o.pitch);
+                minB = juce::jmin (minB, o.startBeat);
+                maxEnd = juce::jmax (maxEnd, o.startBeat + o.lengthBeats);
+            }
+            deltaPitch = juce::jlimit (kMinNote - minP, kMaxNote - maxP, deltaPitch);
+            deltaBeats = juce::jlimit (-minB, juce::jmax (0.0, getMaxBeats() - maxEnd), deltaBeats);
+
+            for (const auto& o : multiDragOrigins)
+            {
+                if (o.note == nullptr) continue;
+                o.note->setNoteNumber (juce::jlimit (kMinNote, kMaxNote, o.pitch + deltaPitch), nullptr);
+                o.note->setStartAndLength (te::BeatPosition::fromBeats (juce::jmax (0.0, o.startBeat + deltaBeats)),
+                                           te::BeatDuration::fromBeats (o.lengthBeats),
+                                           nullptr);
+            }
+        }
         updateSelectedNoteReadout();
         repaint();
     }
@@ -2688,6 +3083,10 @@ void PianoRollView::mouseUp (const juce::MouseEvent&)
     }
 
     velDragOrigins.clear();
+    multiDragOrigins.clear();
+    marqueeBaseSelection.clear();
+    marqueeAdditive = false;
+    altDuplicatePending = false;
     dragMode = DragMode::None;
     marqueeRect = {};
     draggedNote = nullptr;
@@ -2764,9 +3163,20 @@ bool PianoRollView::keyPressed (const juce::KeyPress& key)
 
     if (mods.isCommandDown())
     {
-        if (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()) == 'a')
+        const auto ch = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+        if (ch == 'a') { selectAllNotes(); return true; }
+        if (ch == 'c') { copySelectedNotes(); return true; }
+        if (ch == 'x') { cutSelectedNotes(); return true; }
+        if (ch == 'v') { pasteNotesAtPlayhead(); return true; }
+        if (ch == 'd') { duplicateSelectedNotes(); return true; }
+        if (ch == 'z')
         {
-            selectAllNotes();
+            if (mods.isShiftDown()) edit.getUndoManager().redo();
+            else                    edit.getUndoManager().undo();
+            selectedNotes.clear();
+            selectedNote = nullptr;
+            updateSelectedNoteReadout();
+            repaint();
             return true;
         }
         if (kc == juce::KeyPress::rightKey) { setHorizontalZoom (pixelsPerBeat * 1.25); return true; }
@@ -2775,34 +3185,46 @@ bool PianoRollView::keyPressed (const juce::KeyPress& key)
         if (kc == juce::KeyPress::downKey)  { setVerticalZoom (rowHeightPx - 2.0f);     return true; }
     }
 
-    const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
-    if (c == 't' && ! key.getModifiers().isCommandDown())
+    // Arrow keys on selected notes -> Transpose Up/Down & Nudge Left/Right!
+    if (hasSelectedNotes() && ! mods.isCommandDown())
     {
-        toolSelector.showToolMenu (false, true);
-        return true;
+        if (kc == juce::KeyPress::upKey)   { transposeSelection (mods.isShiftDown() ? 12 : 1);   return true; }
+        if (kc == juce::KeyPress::downKey) { transposeSelection (mods.isShiftDown() ? -12 : -1); return true; }
+        if (kc == juce::KeyPress::leftKey)
+        {
+            nudgeSelectionBeats (mods.isAltDown() ? -0.125 : -getQuantizeGridBeats());
+            return true;
+        }
+        if (kc == juce::KeyPress::rightKey)
+        {
+            nudgeSelectionBeats (mods.isAltDown() ? 0.125 : getQuantizeGridBeats());
+            return true;
+        }
     }
-    if (c == 'q')
+
+    if (key == juce::KeyPress::escapeKey)
     {
-        applyTimeQuantize();
-        return true;
+        if (leftTool != EditorTool::Pointer) { setLeftTool (EditorTool::Pointer); return true; }
+        if (hasSelectedNotes()) { selectedNotes.clear(); selectedNote = nullptr; updateSelectedNoteReadout(); repaint(); return true; }
+    }
+
+    const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (! mods.isCommandDown() && ! mods.isAltDown())
+    {
+        if (c == 't') { toolSelector.showToolMenu (false, true); return true; }
+        if (c == 'p') { setLeftTool (EditorTool::Pencil);   return true; }
+        if (c == 'b') { setLeftTool (EditorTool::Brush);    return true; }
+        if (c == 'i') { setLeftTool (EditorTool::Scissors); return true; }
+        if (c == 'v') { setLeftTool (EditorTool::Velocity); return true; }
+        if (c == 'e') { setLeftTool (EditorTool::Eraser);   return true; }
+        if (c == 'q') { applyTimeQuantize();                return true; }
     }
 
     if ((key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
-        && (! selectedNotes.empty() || selectedNote != nullptr))
+        && hasSelectedNotes())
     {
-        if (auto* mc = getExistingMidiClip())
-        {
-            std::vector<te::MidiNote*> toDel (selectedNotes.begin(), selectedNotes.end());
-            if (toDel.empty() && selectedNote != nullptr)
-                toDel.push_back (selectedNote);
-            selectedNotes.clear();
-            selectedNote = nullptr;
-            for (auto* n : toDel)
-                mc->getSequence().removeNote (*n, nullptr);
-            updateSelectedNoteReadout();
-            repaint();
-            return true;
-        }
+        deleteSelectedNotes();
+        return true;
     }
 
     return false;

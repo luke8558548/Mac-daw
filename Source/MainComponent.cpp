@@ -383,6 +383,16 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible (quickAiBtn);
 
+    jarvisStatusBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a3e4d));
+    jarvisStatusBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8ae2ff));
+    jarvisStatusBtn.setTooltip ("Jarvis Hands-Free Agent status - click to open Jarvis panel, monitor steps, or Undo");
+    jarvisStatusBtn.onClick = [this]
+    {
+        setBottomPane (BottomPane::AiStudio);
+        if (aiAssistantView) aiAssistantView->setActiveTab (AiAssistantView::AiTab::Jarvis);
+    };
+    addChildComponent (jarvisStatusBtn);
+
     quickCopilotBar = std::make_unique<StudioQuickCopilotBar>();
     quickCopilotBar->onExecutePrompt = [this] (const juce::String& p) -> juce::String
     {
@@ -657,6 +667,7 @@ void MainComponent::buildWorkspaceViews()
         inspectorView->refreshFromEdit();
         smartControlsView->refreshTargets();
         if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+        if (activeBottomPane == BottomPane::AudioEditor && audioEditorView) audioEditorView->refreshFromTrack();
         timelineView->repaint();
         pianoRollView->repaint();
     };
@@ -664,6 +675,34 @@ void MainComponent::buildWorkspaceViews()
     {
         syncStatusLabel.setText (msg, juce::dontSendNotification);
     };
+    aiAssistantView->onJarvisProgress = [this] (const juce::String& label, bool isRunning, bool isBackground)
+    {
+        if (label.isEmpty())
+        {
+            jarvisStatusBtn.setVisible (false);
+        }
+        else
+        {
+            jarvisStatusBtn.setButtonText (label);
+            jarvisStatusBtn.setColour (juce::TextButton::buttonColourId,
+                                       isRunning ? (isBackground ? juce::Colour (0xff1f4f63) : TabLogicTheme::kAmberTape.darker (0.28f))
+                                                 : TabLogicTheme::kPlayBtnTop.darker (0.26f));
+            jarvisStatusBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
+            jarvisStatusBtn.setVisible (true);
+        }
+        resized();
+    };
+    aiAssistantView->onWatchFocusTrack = [this] (int trackIdx, const juce::String& paneHint)
+    {
+        selectTrack (trackIdx);
+        if (paneHint == "AudioEditor" && activeBottomPane != BottomPane::AiStudio)
+            setBottomPane (BottomPane::AudioEditor);
+        else if (paneHint == "Mixer" && activeBottomPane != BottomPane::AiStudio)
+            setBottomPane (BottomPane::Mixer);
+        inspectorView->refreshFromEdit();
+        timelineView->repaint();
+    };
+    aiAssistantView->onOpenMasteringMeters = [this] { setBottomPane (BottomPane::Mastering); };
 
     audioEditorView->setSongKey (currentMusicalKey);
     audioEditorView->onReverseClip     = [this] (te::Clip& c) { timelineView->reverseClip (c); inspectorView->refreshFromEdit(); };
@@ -2861,7 +2900,7 @@ void MainComponent::setBottomPane (BottomPane pane)
         case BottomPane::Play:          dockTitleLabel.setText ("MIDI CONTROLLER, PEDALS & VST LEARN  //  " + trackName, juce::dontSendNotification); break;
         case BottomPane::Plugins:       dockTitleLabel.setText ("PLUGINS (AU / VST3)  //  Target: " + trackName, juce::dontSendNotification); break;
         case BottomPane::Mastering:     dockTitleLabel.setText ("MASTERING ASSISTANT  //  Genre Presets + Distribution Targets + LUFS + 31-Band RTA", juce::dontSendNotification); break;
-        case BottomPane::AiStudio:      dockTitleLabel.setText ("AI ASSISTANT  //  Ozone 12 Master + Mix Assistant + Genre Coaching", juce::dontSendNotification); break;
+        case BottomPane::AiStudio:      dockTitleLabel.setText ("AI STUDIO  //  Auto Mix  |  Auto Master  |  Jarvis Hands-Free Agent", juce::dontSendNotification); break;
         case BottomPane::None:          break;
     }
 
@@ -4612,14 +4651,19 @@ void MainComponent::resized()
 
     lcdBounds = header.withSizeKeepingCentre (juce::jlimit (220, 340, header.getWidth()), 40);
 
-    // 4. Bottom status bar with clickable Quick Command Palette & AI Voice Copilot pills
+    // 4. Bottom status bar with clickable Quick Command Palette, AI Voice Copilot & Live Jarvis Pill
     auto footer = area.removeFromBottom (24).reduced (12, 2);
-    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (420, footer.getWidth() * 38 / 100)));
+    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (400, footer.getWidth() * 35 / 100)));
     footer.removeFromRight (6);
     cmdPaletteBtn.setBounds (footer.removeFromRight (156).reduced (0, 1));
     footer.removeFromRight (6);
     quickAiBtn.setBounds (footer.removeFromRight (114).reduced (0, 1));
-    footer.removeFromRight (8);
+    footer.removeFromRight (6);
+    if (jarvisStatusBtn.isVisible())
+    {
+        jarvisStatusBtn.setBounds (footer.removeFromRight (juce::jmin (260, footer.getWidth() / 2)).reduced (0, 1));
+        footer.removeFromRight (6);
+    }
     syncStatusLabel.setBounds (footer);
 
     // 5. Main Split Workspace

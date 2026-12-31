@@ -447,8 +447,9 @@ private:
 
     // Status bar
     juce::Label syncStatusLabel;
-    juce::TextButton cmdPaletteBtn { "Cmd+Shift+P  Quick Actions" };
-    juce::TextButton quickAiBtn    { "AI Voice  Cmd+/" };
+    juce::TextButton cmdPaletteBtn   { "Cmd+Shift+P  Quick Actions" };
+    juce::TextButton quickAiBtn      { "AI Voice  Cmd+/" };
+    juce::TextButton jarvisStatusBtn { "Jarvis Ready" };
     std::unique_ptr<StudioQuickCopilotBar> quickCopilotBar;
     juce::Label shortcutHintLabel;
     juce::Rectangle<int> focusTrayBounds;

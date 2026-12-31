@@ -3065,6 +3065,96 @@ namespace TabLogicSelfTest
                                                              "Prosody Stage: 8-Layer Expansion, Per-Layer FX Routing (Piano REV ON / Pad REV OFF) & Wet-Only Aux Bus DSP",
                                                              "layersFx=" + juce::String (stageFxRoundTripOk ? 1 : 0)
                                                              + ", wetBus=" + juce::String (wetBusOk ? 1 : 0));
+
+                                                    // 5J. Pro Piano Roll Marquee Box + Chord Detector + Copy/Paste/Dup AND Hands-Free Jarvis Multi-Step Agent (90% Vocal Tuning + 3-Track Gain Staging + Full Undo!)
+                                                    {
+                                                        auto jEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("jarvis_pr_test.tracktionedit"));
+                                                        jEdit->ensureNumberOfAudioTracks (3);
+                                                        auto jTracks = TrackSendsState::getMusicalTracks (*jEdit);
+                                                        jTracks[0]->setName ("Lead Vocal");
+                                                        jTracks[1]->setName ("Electric Guitar");
+                                                        jTracks[2]->setName ("Keys");
+
+                                                        // 1) Pro Piano Roll: Marquee box select Gmaj7 chord -> Detect chord -> Duplicate -> Copy/Paste -> Nudge
+                                                        auto mClip = jTracks[2]->insertMIDIClip ("Chord", { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (8.0) }, nullptr);
+                                                        bool prProOk = false;
+                                                        juce::String chordGot;
+                                                        int dupCount = 0;
+                                                        if (mClip != nullptr)
+                                                        {
+                                                            for (int p : { 55, 59, 62, 66 }) // G3, B3, D4, F#4 = Gmaj7!
+                                                                mClip->getSequence().addNote (p, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (2.0), 96, 0, nullptr);
+                                                            mClip->getSequence().addNote (48, te::BeatPosition::fromBeats (6.0), te::BeatDuration::fromBeats (1.0), 90, 0, nullptr);
+
+                                                            PianoRollView jPr (*jEdit);
+                                                            jPr.setTrackIndex (2);
+                                                            jPr.selectNotesInBeatPitchBox (0.0, 2.5, 54, 68, false);
+                                                            chordGot = jPr.detectSelectedChordName();
+                                                            const bool boxSelOk = (jPr.getSelectedNoteCount() == 4 && chordGot == "Gmaj7");
+                                                            jPr.duplicateSelectedNotes();
+                                                            dupCount = mClip->getSequence().getNotes().size();
+                                                            jPr.nudgeSelectionBeats (0.5);
+                                                            jPr.copySelectedNotes();
+                                                            jEdit->getTransport().setPosition (te::TimePosition::fromSeconds (4.0));
+                                                            jPr.pasteNotesAtPlayhead();
+                                                            prProOk = boxSelOk && (dupCount == 9) && (mClip->getSequence().getNotes().size() == 13);
+                                                        }
+
+                                                        // 2) Hands-Free Jarvis Multi-Step Agent: synthesize an off-key vocal WAV (452 Hz ~ A4 +46 cents!) + 3 tracks at hot gains
+                                                        const auto voxWav = tmpDir.getChildFile ("jarvis_vox_offkey.wav");
+                                                        {
+                                                            juce::AudioBuffer<float> vb (1, 44100);
+                                                            for (int s = 0; s < 44100; ++s)
+                                                                vb.setSample (0, s, 0.45f * std::sin (2.0f * juce::MathConstants<float>::pi * 452.0f * static_cast<float> (s) / 44100.0f));
+                                                            juce::WavAudioFormat wf;
+                                                            std::unique_ptr<juce::OutputStream> os (voxWav.createOutputStream());
+                                                            if (os != nullptr)
+                                                                if (auto wr = wf.createWriterFor (os, juce::AudioFormatWriterOptions()
+                                                                                                          .withSampleRate (44100.0)
+                                                                                                          .withNumChannels (1)
+                                                                                                          .withBitsPerSample (16)))
+                                                                    wr->writeFromAudioSampleBuffer (vb, 0, 44100);
+                                                        }
+                                                        auto vClip = te::insertWaveClip (*jTracks[0], "Lead Vox", voxWav,
+                                                                                         { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} },
+                                                                                         te::DeleteExistingClips::yes);
+                                                        jTracks[0]->getVolumePlugin()->setVolumeDb (4.0f);
+                                                        jTracks[1]->getVolumePlugin()->setVolumeDb (3.0f);
+                                                        jTracks[2]->getVolumePlugin()->setVolumeDb (2.0f);
+
+                                                        AiAssistantView jAi (*jEdit);
+                                                        jAi.setSelectedTrackIndex (0);
+                                                        jAi.setSongKey ("G major");
+                                                        const auto jPlan = jAi.getJarvisAgent().buildPlanFromPrompt (
+                                                            "tune these lyrics on this vocal line so 90% on key, sort the gain on these 3 tracks",
+                                                            0, "G major", "Modern Worship / Anthem");
+                                                        const bool planOk = (jPlan.steps.size() == 2
+                                                                             && jPlan.steps[0].kind == JarvisStudioAgent::StepKind::TuneVocalPitch
+                                                                             && std::abs (jPlan.steps[0].pitchCorrectPct - 90.0f) < 0.5f
+                                                                             && jPlan.steps[1].kind == JarvisStudioAgent::StepKind::GainStageTracks
+                                                                             && jPlan.steps[1].targetTrackIndices.size() == 3);
+
+                                                        jAi.executeQuickPrompt ("tune these lyrics on this vocal line so 90% on key, sort the gain on these 3 tracks", true);
+                                                        const bool voxTunedOk = (vClip != nullptr && vClip->getCurrentSourceFile() != voxWav);
+                                                        const bool gainsSortedOk = (jTracks[0]->getVolumePlugin()->getVolumeDb() < 3.5f
+                                                                                    && jTracks[1]->getVolumePlugin()->getVolumeDb() < 2.5f
+                                                                                    && jTracks[2]->getVolumePlugin()->getVolumeDb() < 1.5f);
+
+                                                        // Verify 1-click Undo restores BOTH the original untuned vocal WAV and original faders!
+                                                        jAi.triggerUndoLastAi();
+                                                        const bool undoOk = (vClip != nullptr && vClip->getCurrentSourceFile() == voxWav
+                                                                             && std::abs (jTracks[0]->getVolumePlugin()->getVolumeDb() - 4.0f) < 0.2f
+                                                                             && std::abs (jTracks[1]->getVolumePlugin()->getVolumeDb() - 3.0f) < 0.2f);
+
+                                                        r.check (prProOk && planOk && voxTunedOk && gainsSortedOk && undoOk,
+                                                                 "Pro Piano Roll Marquee/Chord/Dup & Jarvis Multi-Step Agent (90% Vocal Tune + 3-Track Gain + Full Undo)",
+                                                                 "prPro=" + juce::String (prProOk ? 1 : 0)
+                                                                 + ", chord=" + chordGot
+                                                                 + ", plan=" + juce::String (planOk ? 1 : 0)
+                                                                 + ", voxTuned=" + juce::String (voxTunedOk ? 1 : 0)
+                                                                 + ", gains=" + juce::String (gainsSortedOk ? 1 : 0)
+                                                                 + ", undo=" + juce::String (undoOk ? 1 : 0));
+                                                    }
                                                 }
                                             }
                                         }
