@@ -61,6 +61,20 @@ private enum class StudioSubTab { MIXER, EDITOR, BOOTH }
 private enum class MixerBankFilter { ALL, BANK1, BANK2, MIDI, AUDIO }
 private enum class EditorTool { DRAW, MOVE, ERASE }
 
+private fun trackIconGlyph(iconKey: String): String = when (iconKey.lowercase()) {
+    "drums", "kick", "snare", "hihat", "percussion", "drummachine" -> "🥁"
+    "bass", "upright_bass", "synth_bass" -> "🎸"
+    "acoustic_guitar", "electric_guitar", "guitar_amp", "ukulele" -> "🎸"
+    "piano", "electric_piano", "organ", "midi" -> "🎹"
+    "synth", "pad" -> "🎛"
+    "vocal_mic", "stage_mic", "choir", "podcast" -> "🎙"
+    "strings", "cello" -> "🎻"
+    "brass", "sax", "woodwind" -> "🎺"
+    "reverb", "delay", "fx" -> "✨"
+    "bus", "stack" -> "🔀"
+    else -> "〰"
+}
+
 private fun parseTrackColor(hex: String): Color {
     return try {
         val clean = hex.removePrefix("#")
@@ -364,6 +378,29 @@ private fun StudioMixerScreen(
             }
             StudioPillBtn("MIDI", bankFilter == MixerBankFilter.MIDI, StPurple) { bankFilter = MixerBankFilter.MIDI }
             StudioPillBtn("AUDIO", bankFilter == MixerBankFilter.AUDIO, StEmerald) { bankFilter = MixerBankFilter.AUDIO }
+
+            Spacer(Modifier.weight(1f))
+
+            // Mix Snapshots (A / B / C) + Control Room (MONO / DIM) + Blue J.A.R.V.I.S. Orb!
+            StudioPillBtn("A", session.activeMixSnap == 0, StAmber) { studioConn.sendCommand("mixSnap", "0") }
+            StudioPillBtn("B", session.activeMixSnap == 1, StAmber) { studioConn.sendCommand("mixSnap", "1") }
+            StudioPillBtn("C", session.activeMixSnap == 2, StAmber) { studioConn.sendCommand("mixSnap", "2") }
+            StudioPillBtn("MONO", session.masterMono, StOrange) { studioConn.sendCommand("mono") }
+            StudioPillBtn("DIM",  session.masterDim,  StCyan)   { studioConn.sendCommand("dim") }
+
+            // Blue J.A.R.V.I.S. Active Orb indicator
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            if (session.jarvisActive) listOf(Color.White, Color(0xFF4CE8FF), Color(0xFF1496F5))
+                            else listOf(Color(0xFF4CE8FF).copy(alpha = 0.45f), Color(0xFF0B3A66))
+                        )
+                    )
+                    .border(1.dp, Color(0xFF4CE8FF).copy(alpha = if (session.jarvisActive) 1f else 0.45f), CircleShape)
+            )
         }
 
         Row(
@@ -614,7 +651,7 @@ private fun MixerChannelStripCard(
         ) {
             Box(modifier = Modifier.fillMaxWidth().height(5.dp).background(tCol))
             Text(
-                text = "${track.index + 1} ${track.name}",
+                text = "${trackIconGlyph(track.iconKey)} ${track.index + 1} ${track.name}",
                 color = if (selected) StLcd else StCream,
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.sp,

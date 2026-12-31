@@ -17,6 +17,7 @@
 #include "TrackIcons.h"
 #include "ProStudioDsp.h"
 #include "ProLogicBeaters.h"
+#include "DrumSequencerView.h"
 
 #include <array>
 #include <cmath>
@@ -97,6 +98,7 @@ namespace
         kTrackToggleDim,
         kViewToggleSamples,
         kViewSpectralClash,
+        kViewDrumSequencer,
         kViewQuickTrackJump,
         kTrackVersionNewEmpty,
         kTrackVersionDuplicate,
@@ -1633,6 +1635,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackToggleDim,          "Control Room: DIM (-20 dB)",           true, ProsodyProStudio::isMasterDim (*edit));
         m.addItem (kViewToggleSamples,       "Show Samples & Loops Browser",         true, sampleBrowserVisible);
         m.addItem (kViewSpectralClash,       "Spectral Clash Overlay (Track A vs Track B)...");
+        m.addItem (kViewDrumSequencer,       "Drum Step Sequencer & Pad Rack...");
         m.addItem (kViewQuickTrackJump,      "Quick Track Jump...   Cmd+J");
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
@@ -2136,6 +2139,17 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             const int trackB = (selectedTrackIdx == 0) ? 1 : 0;
             ProsodySpectralClash::showSpectralClashDialog (this, *edit, trackA, trackB, [this]
             {
+                inspectorView->refreshFromEdit();
+                if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                timelineView->repaint();
+            });
+            break;
+        }
+        case kViewDrumSequencer:
+        {
+            ProsodyDrumSequencer::showDialog (this, *edit, selectedTrackIdx, [this] (const juce::String& msg)
+            {
+                syncStatusLabel.setText (msg, juce::dontSendNotification);
                 inspectorView->refreshFromEdit();
                 if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
                 timelineView->repaint();
@@ -2704,6 +2718,7 @@ void MainComponent::openCommandPalette()
         { "Quick Track Jump [Cmd+J]",               "Navigate",  [this] { openQuickTrackJump(); } },
         { "Save Session as Studio Template...",     "Template",  [this] { saveAsStudioTemplate(); } },
         { "Spectral Clash Overlay (Track A vs B)...", "Mix",     [this] { menuItemSelected (kViewSpectralClash, 4); } },
+        { "Drum Step Sequencer & Pad Rack...",      "Drums",     [this] { menuItemSelected (kViewDrumSequencer, 4); } },
         { "Mix Snapshot A (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 0), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
         { "Mix Snapshot B (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 1), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
         { "Mix Snapshot C (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 2), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
@@ -5321,6 +5336,10 @@ void MainComponent::publishStudioRemoteSnapshot()
     }
     snap.masterPeakL = normPeak (masterMeterDbL);
     snap.masterPeakR = normPeak (masterMeterDbR);
+    snap.masterMono    = ProsodyProStudio::isMasterMono (*edit);
+    snap.masterDim     = ProsodyProStudio::isMasterDim (*edit);
+    snap.activeMixSnap = ProsodyMixSnapshots::getActiveSlot (*edit);
+    snap.jarvisActive  = jarvisOrb.isActive();
 
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     snap.selectedTrackIdx = juce::jlimit (0, juce::jmax (0, tracks.size() - 1), selectedTrackIdx);
@@ -5471,6 +5490,22 @@ void MainComponent::handleStudioRemoteCommand (const StudioRemoteServer::ParsedC
     else if (cmd == "undo")        { edit->getUndoManager().undo(); mixDirty = true; editorDirty = true; }
     else if (cmd == "redo")        { edit->getUndoManager().redo(); mixDirty = true; editorDirty = true; }
     else if (cmd == "captureMidi") { captureRecentMidiNotes(); editorDirty = true; }
+    else if (cmd == "mono")
+    {
+        ProsodyProStudio::setMasterMono (*edit, ! ProsodyProStudio::isMasterMono (*edit));
+        mixDirty = true;
+    }
+    else if (cmd == "dim")
+    {
+        ProsodyProStudio::setMasterDim (*edit, ! ProsodyProStudio::isMasterDim (*edit));
+        mixDirty = true;
+    }
+    else if (cmd == "mixSnap")
+    {
+        const int sl = juce::jlimit (0, 2, pc.a.getIntValue());
+        syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, sl), juce::dontSendNotification);
+        mixDirty = true;
+    }
     else if (cmd == "migrate_logic")
     {
         const bool autoGo = ! pc.b.equalsIgnoreCase ("manual");

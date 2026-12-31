@@ -70,6 +70,10 @@ public:
         int selectedTrackIdx = 0;
         float masterVolDb = 0.0f;
         bool masterMute = false;
+        bool masterMono = false;
+        bool masterDim = false;
+        int activeMixSnap = -1;
+        bool jarvisActive = false;
         float masterPeakL = 0.0f;
         float masterPeakR = 0.0f;
         std::vector<TrackSnap> tracks;
@@ -99,6 +103,10 @@ public:
         o->setProperty ("selTrack", s.selectedTrackIdx);
         o->setProperty ("masterVolDb", std::round (s.masterVolDb * 10.0f) * 0.1f);
         o->setProperty ("masterMute", s.masterMute);
+        o->setProperty ("mono", s.masterMono);
+        o->setProperty ("dim", s.masterDim);
+        o->setProperty ("mixSnap", s.activeMixSnap);
+        o->setProperty ("jarvisActive", s.jarvisActive);
         o->setProperty ("masterPeakL", std::round (s.masterPeakL * 1000.0f) * 0.001f);
         o->setProperty ("masterPeakR", std::round (s.masterPeakR * 1000.0f) * 0.001f);
 
