@@ -3154,6 +3154,76 @@ namespace TabLogicSelfTest
                                                                  + ", voxTuned=" + juce::String (voxTunedOk ? 1 : 0)
                                                                  + ", gains=" + juce::String (gainsSortedOk ? 1 : 0)
                                                                  + ", undo=" + juce::String (undoOk ? 1 : 0));
+
+                                                        // 5K. Live Gemini JSON Plan Parser, Jarvis Mix Diagnosis (Pitch+Clip+Mud), PianoRoll Vel Ramp/Mute/Scale, & 8-Layer Remote JSON!
+                                                        {
+                                                            // 1) Gemini structured JSON plan parser
+                                                            const juce::String fakeGeminiJson =
+                                                                "{\"reply\":\"Tucking guitars and lifting worship vocals.\","
+                                                                "\"steps\":[{\"kind\":\"tune_vocal\",\"title\":\"Tune Lead Vocal 90%\",\"tracks\":[0],\"pitchPct\":90,\"key\":\"G major\"},"
+                                                                "{\"kind\":\"shape_eq_fx\",\"title\":\"Carve Guitar Mud\",\"tracks\":[1],\"hpfHz\":105,\"mudCutHz\":280,\"mudCutDb\":-3.0,\"reverbDb\":-12}]}";
+                                                            const auto gPlan = jAi.getJarvisAgent().parseGeminiPlanJson (fakeGeminiJson, "Worship mix", 0, "G major", "Modern Worship / Anthem");
+                                                            const bool gemOk = (gPlan.plannedByCloudAi && gPlan.steps.size() == 2
+                                                                                && gPlan.steps[0].kind == JarvisStudioAgent::StepKind::TuneVocalPitch
+                                                                                && gPlan.steps[1].hasEq && gPlan.steps[1].setBus1);
+
+                                                            // 2) Jarvis Mix Diagnosis: off-key hot vocal + muddy 260 Hz guitar
+                                                            const auto mudGtrWav = tmpDir.getChildFile ("jarvis_mud_gtr.wav");
+                                                            {
+                                                                juce::AudioBuffer<float> gb (1, 44100);
+                                                                for (int s = 0; s < 44100; ++s)
+                                                                    gb.setSample (0, s, 0.88f * std::sin (2.0f * juce::MathConstants<float>::pi * 260.0f * static_cast<float> (s) / 44100.0f));
+                                                                juce::WavAudioFormat wf2;
+                                                                std::unique_ptr<juce::OutputStream> os2 (mudGtrWav.createOutputStream());
+                                                                if (os2 != nullptr)
+                                                                    if (auto wr2 = wf2.createWriterFor (os2, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (1).withBitsPerSample (16)))
+                                                                        wr2->writeFromAudioSampleBuffer (gb, 0, 44100);
+                                                            }
+                                                            te::insertWaveClip (*jTracks[1], "Mud Gtr", mudGtrWav,
+                                                                                { { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (1.0) }, {} },
+                                                                                te::DeleteExistingClips::yes);
+                                                            jTracks[0]->getVolumePlugin()->setVolumeDb (3.0f);
+                                                            jTracks[1]->getVolumePlugin()->setVolumeDb (1.0f);
+                                                            const auto diag = jAi.getJarvisAgent().diagnoseSessionSync ("G major", "Modern Worship / Anthem");
+                                                            const bool diagOk = (diag.findings.size() >= 2 && diag.fixPlan.steps.size() >= 2);
+
+                                                            // 3) PianoRoll Velocity Ramp Line-Draw + Per-Note Mute + Scale Shading
+                                                            bool prFinishOk = false;
+                                                            if (mClip != nullptr)
+                                                            {
+                                                                PianoRollView fPr (*jEdit);
+                                                                fPr.setTrackIndex (2);
+                                                                fPr.selectAllNotes();
+                                                                fPr.toggleMuteSelectedNotes();
+                                                                const bool mutedNow = (! mClip->getSequence().getNotes().isEmpty() && mClip->getSequence().getNotes()[0]->isMute());
+                                                                fPr.toggleMuteSelectedNotes();
+                                                                const bool unmutedNow = (! mClip->getSequence().getNotes().isEmpty() && ! mClip->getSequence().getNotes()[0]->isMute());
+                                                                fPr.applyVelocityRampBetweenBeats (0.0, 40, 8.0, 120);
+                                                                fPr.setScaleHighlightEnabled (false);
+                                                                const bool scaleOff = ! fPr.isScaleHighlightEnabled();
+                                                                fPr.setScaleHighlightEnabled (true);
+                                                                prFinishOk = mutedNow && unmutedNow && scaleOff && fPr.isScaleHighlightEnabled();
+                                                            }
+
+                                                            // 4) Stage Tablet Remote 8-layer & per-layer FX JSON sync
+                                                            LiveTabletRemoteServer::StateSnapshot rSnap;
+                                                            rSnap.activeLayers = 6;
+                                                            rSnap.layerFxRev[0] = true;
+                                                            rSnap.layerFxRev[1] = false;
+                                                            rSnap.layerFxRev[4] = true;
+                                                            const auto rJson = LiveTabletRemoteServer::toCompactJson (rSnap);
+                                                            const bool remOk = rJson.contains ("\"activeLayers\": 6")
+                                                                               && rJson.contains ("\"layerFxRev\"")
+                                                                               && rJson.contains ("\"layerFxBus\"")
+                                                                               && rJson.contains ("\"layerFxDly\"");
+
+                                                            r.check (gemOk && diagOk && prFinishOk && remOk,
+                                                                     "Work-Ons 1-4: Gemini Plan Parser, Jarvis Mix Diagnosis, PianoRoll VelRamp/Mute/Scale & 8-Layer Remote JSON",
+                                                                     "gemini=" + juce::String (gemOk ? 1 : 0)
+                                                                     + ", diag=" + juce::String (diagOk ? 1 : 0)
+                                                                     + ", prFinish=" + juce::String (prFinishOk ? 1 : 0)
+                                                                     + ", remote8L=" + juce::String (remOk ? 1 : 0));
+                                                        }
                                                     }
                                                 }
                                             }

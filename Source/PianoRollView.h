@@ -71,6 +71,10 @@ public:
     void   pasteNotesAtPlayhead();
     void   duplicateSelectedNotes();
     void   deleteSelectedNotes();
+    void   toggleMuteSelectedNotes();
+    void   setScaleHighlightEnabled (bool enabled);
+    bool   isScaleHighlightEnabled() const noexcept { return showScaleHighlight; }
+    void   applyVelocityRampBetweenBeats (double beatA, int velA, double beatB, int velB);
     void   nudgeSelectionBeats (double deltaBeats);
     void   selectNotesInBeatPitchBox (double minBeat, double maxBeat, int lowPitch, int highPitch, bool addToSelection = false);
     juce::String detectSelectedChordName() const;
@@ -99,7 +103,7 @@ public:
 
 private:
     enum class LaneMode { Velocity, Sustain, Mod, Pan, TrackVolume, PluginParam };
-    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, BrushDraw, VelocityDrag, EraseDrag, MarqueeSelect, EditVelocity, EditCC };
+    enum class DragMode { None, ScrubPlayhead, PlayKey, MoveNote, ResizeNote, BrushDraw, VelocityDrag, EraseDrag, MarqueeSelect, EditVelocity, VelocityRampLine, EditCC };
 
     void timerCallback() override;
     void updateToolbarColours();
@@ -130,6 +134,7 @@ private:
     te::Edit& edit;
     int selectedTrackIdx = 0;
     bool showGhostNotes = true;
+    bool showScaleHighlight = true;
     bool showLocalInspector = true;
     bool showControllerLane = true;
     bool scaleFoldEnabled = false;
@@ -177,6 +182,7 @@ private:
     std::vector<ClipboardNote> clipboardNotes;
     double lastInsertedNoteLen = 1.0;
     juce::Rectangle<float> marqueeRect;
+    juce::Point<float> velRampStart, velRampEnd;
     double dragOriginBeat = 0.0;
     double dragOriginLength = 1.0;
     double dragClickOffsetBeats = 0.0;

@@ -470,7 +470,7 @@ namespace StageAiEngine
             auto* root = new juce::DynamicObject();
             root->setProperty ("contents", contents);
 
-            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
+            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
             int statusCode = 0;
             juce::String resp;
             const auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
@@ -482,7 +482,7 @@ namespace StageAiEngine
 
             bool ok = (statusCode >= 200 && statusCode < 300 && resp.contains ("candidates"));
             juce::String msg = ok
-                ? "Gemini 3.5 Flash-Lite connected & verified! Shared with Prosody Studio."
+                ? "Gemini 3.8 Flash connected & verified! Shared with Prosody Studio Jarvis."
                 : ("Gemini key saved, but test failed (HTTP " + juce::String (statusCode) + "). Check the key in Google AI Studio.");
             juce::MessageManager::callAsync ([callback, ok, msg] { if (callback) callback (ok, msg); });
         }).detach();
@@ -526,7 +526,7 @@ namespace StageAiEngine
             root->setProperty ("contents", contents);
             root->setProperty ("generationConfig", genCfg);
 
-            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
+            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
             juce::String resp;
             const auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                   .withExtraHeaders ("Content-Type: application/json\r\nx-goog-api-key: " + apiKey + "\r\n")

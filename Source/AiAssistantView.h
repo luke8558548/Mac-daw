@@ -140,6 +140,11 @@ public:
         autoGainOnlyBtn.onClick = [this] { runJarvisPrompt ("Sort the gain on all tracks", true); };
         addChildComponent (autoGainOnlyBtn);
 
+        diagnoseMixBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2c5d70));
+        diagnoseMixBtn.setTooltip ("Scan all stems for clipping, 280 Hz mud clashes, vocal masking & vocal pitch drift, then build a 1-click fix plan");
+        diagnoseMixBtn.onClick = [this] { startMixDiagnosis(); };
+        addChildComponent (diagnoseMixBtn);
+
         quickPolishBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
         quickPolishBtn.onClick = [this] { runJarvisPrompt ("Polish selected track", true); };
         addChildComponent (quickPolishBtn);
@@ -205,16 +210,20 @@ public:
         addAndMakeVisible (stopJarvisBtn);
 
         static const char* kJarvisPresets[3] = {
+            "Diagnose my mix",
             "Tune vocal 90% on key",
-            "Sort gain on these 3 tracks",
             "Tune vocal 90% & sort 3 tracks"
         };
         for (int i = 0; i < 3; ++i)
         {
             auto& b = jarvisPresetBtns[static_cast<size_t> (i)];
             b.setButtonText (kJarvisPresets[i]);
-            b.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
-            b.onClick = [this, q = juce::String (kJarvisPresets[i])] { handleJarvisPromptInput (q); };
+            b.setColour (juce::TextButton::buttonColourId, i == 0 ? juce::Colour (0xff204c5e) : TabLogicTheme::kPanelDark);
+            b.onClick = [this, i, q = juce::String (kJarvisPresets[i])]
+            {
+                if (i == 0) startMixDiagnosis();
+                else        handleJarvisPromptInput (q);
+            };
             addAndMakeVisible (b);
         }
 
@@ -359,6 +368,7 @@ public:
 
         autoMixRunBtn.setVisible (isMix);
         autoGainOnlyBtn.setVisible (isMix);
+        diagnoseMixBtn.setVisible (isMix);
         quickPolishBtn.setVisible (isMix);
         quickTuneBtn.setVisible (isMix);
         quickAlignBtn.setVisible (isMix);
@@ -429,26 +439,87 @@ public:
     {
         const auto clean = prompt.trim();
         if (clean.isEmpty()) return;
-        addChatMessage (true, clean);
-        auto plan = jarvis.buildPlanFromPrompt (clean, selectedTrackIdx, songKeyName, styleBox.getText());
-        if (immediate)
+
+        const auto low = clean.toLowerCase();
+        if (low.contains ("diagnos") || low.contains ("listen to my mix") || low.contains ("check my mix") || low.contains ("what's wrong"))
         {
-            pendingPlan = {};
-            applyBtn.setEnabled (false);
-            const auto mode = jarvis.getExecutionMode();
-            addChatMessage (false,
-                juce::String (mode == JarvisStudioAgent::ExecutionMode::Background ? "Running in Background: " : "Running Live (watch the mix): ")
-                + plan.summary,
-                mode == JarvisStudioAgent::ExecutionMode::Background ? "JARVIS [BG]" : "JARVIS [LIVE]");
-            jarvis.runPlan (std::move (plan), mode, false);
+            startMixDiagnosis();
+            return;
+        }
+
+        addChatMessage (true, clean);
+        const auto apiKey = loadGeminiApiKey();
+
+        auto dispatchPlan = [this, immediate] (JarvisStudioAgent::Plan plan)
+        {
+            const auto badge = plan.plannedByCloudAi ? "GEMINI 3.8" : "JARVIS";
+            if (immediate && plan.isValid())
+            {
+                pendingPlan = {};
+                applyBtn.setEnabled (false);
+                const auto mode = jarvis.getExecutionMode();
+                const juce::String intro = plan.producerReply.isNotEmpty()
+                    ? (plan.producerReply + "\nRunning (" + juce::String (mode == JarvisStudioAgent::ExecutionMode::Background ? "Background" : "Watch Live") + "): " + plan.summary)
+                    : (juce::String (mode == JarvisStudioAgent::ExecutionMode::Background ? "Running in Background: " : "Running Live (watch the mix): ") + plan.summary);
+                addChatMessage (false, intro, badge);
+                jarvis.runPlan (std::move (plan), mode, false);
+            }
+            else if (plan.isValid())
+            {
+                pendingPlan = std::move (plan);
+                applyBtn.setEnabled (true);
+                const juce::String msg = pendingPlan.producerReply.isNotEmpty()
+                    ? (pendingPlan.producerReply + "\nClick 'Run Plan' to apply (" + pendingPlan.summary + ").")
+                    : ("Ready (" + pendingPlan.summary + "). Click 'Run Plan' to execute!");
+                addChatMessage (false, msg, badge);
+            }
+            repaint();
+        };
+
+        if (apiKey.isNotEmpty())
+        {
+            sendBtn.setEnabled (false);
+            notifyStatus ("Jarvis (Gemini 3.8 Flash) planning your request...");
+            juce::Component::SafePointer<AiAssistantView> safeThis (this);
+            jarvis.planWithGeminiAsync (clean, selectedTrackIdx, songKeyName, styleBox.getText(), apiKey,
+                                        [safeThis, dispatchPlan] (JarvisStudioAgent::Plan plan) mutable
+                                        {
+                                            if (safeThis == nullptr) return;
+                                            safeThis->sendBtn.setEnabled (true);
+                                            dispatchPlan (std::move (plan));
+                                        });
         }
         else
         {
-            pendingPlan = std::move (plan);
-            applyBtn.setEnabled (pendingPlan.isValid());
-            addChatMessage (false, "Ready (" + pendingPlan.summary + "). Click 'Run Plan' to execute!", "JARVIS PLAN");
+            dispatchPlan (jarvis.buildPlanFromPrompt (clean, selectedTrackIdx, songKeyName, styleBox.getText()));
         }
-        repaint();
+    }
+
+    void startMixDiagnosis()
+    {
+        if (activeTab != AiTab::Jarvis)
+            setActiveTab (AiTab::Jarvis);
+        addChatMessage (true, "Listen & diagnose my mix");
+        notifyStatus ("Jarvis scanning stems for clipping, frequency clashes & vocal pitch drift...");
+        juce::Component::SafePointer<AiAssistantView> safeThis (this);
+        jarvis.diagnoseSessionAsync (songKeyName, styleBox.getText(), [safeThis] (JarvisStudioAgent::DiagnosticReport report) mutable
+        {
+            if (safeThis == nullptr) return;
+            safeThis->addChatMessage (false, report.summaryText, "MIX DIAGNOSIS");
+            if (report.fixPlan.isValid())
+            {
+                safeThis->pendingPlan = std::move (report.fixPlan);
+                safeThis->applyBtn.setEnabled (true);
+                safeThis->notifyStatus ("Diagnosis complete: " + safeThis->pendingPlan.summary + " - click 'Run Plan' to fix!");
+            }
+            else
+            {
+                safeThis->pendingPlan = {};
+                safeThis->applyBtn.setEnabled (false);
+                safeThis->notifyStatus ("Mix diagnosis clean - no issues found!");
+            }
+            safeThis->repaint();
+        });
     }
 
     void triggerUndoLastAi() { undoLastAiChange(); }
@@ -519,7 +590,11 @@ public:
             lc.removeFromTop (52);
             autoMixRunBtn.setBounds (lc.removeFromTop (34));
             lc.removeFromTop (8);
-            autoGainOnlyBtn.setBounds (lc.removeFromTop (28));
+            auto row2L = lc.removeFromTop (28);
+            const int hwL = (row2L.getWidth() - 8) / 2;
+            autoGainOnlyBtn.setBounds (row2L.removeFromLeft (hwL));
+            row2L.removeFromLeft (8);
+            diagnoseMixBtn.setBounds (row2L);
 
             auto rc = rightCardBounds.reduced (14, 14);
             rc.removeFromTop (52);
@@ -1121,7 +1196,8 @@ private:
 
     // Auto Mix Tab Controls
     juce::TextButton autoMixRunBtn    { "Auto-Mix Whole Song" };
-    juce::TextButton autoGainOnlyBtn  { "Sort Gain on All Tracks" };
+    juce::TextButton autoGainOnlyBtn  { "Sort All Gains" };
+    juce::TextButton diagnoseMixBtn   { "Diagnose My Mix" };
     juce::TextButton quickPolishBtn   { "Polish Selected Track" };
     juce::TextButton quickTuneBtn     { "Tune Vocal (90%)" };
     juce::TextButton quickAlignBtn    { "Match Timing to T1" };

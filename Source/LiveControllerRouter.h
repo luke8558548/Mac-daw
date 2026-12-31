@@ -164,9 +164,16 @@ public:
         juce::StringArray patchNames;
         juce::StringArray sectionNames;
         int activeSection = 0;
-        std::array<bool, 4> layerOn { true, false, false, false };
-        std::array<int, 4> layerVols { 91, 85, 85, 85 }; // 0..100 (-60..+6 dB)
-        std::array<juce::String, 4> layerNames { "1. Piano", "2. Pad", "3. Lead", "4. Bass" };
+        int activeLayers = 4;
+        std::array<bool, 8> layerOn     { true, false, false, false, false, false, false, false };
+        std::array<int, 8>  layerVols   { 91, 85, 85, 85, 85, 85, 85, 85 }; // 0..100 (-60..+6 dB)
+        std::array<juce::String, 8> layerNames {
+            "1. MAIN PIANO", "2. WARM PAD", "3. SYNTH LEAD", "4. SUB / BASS",
+            "5. E-PIANO",    "6. STRINGS",  "7. ORGAN",      "8. EXTRA"
+        };
+        std::array<bool, 8> layerFxBus  { true, false, true, false, true, false, true, true };
+        std::array<bool, 8> layerFxDly  { true, false, true, false, false, false, false, true };
+        std::array<bool, 8> layerFxRev  { true, false, true, false, true, true, true, true };
         std::array<bool, 6> fxOn { false, false, true, false, true, true };
         std::array<juce::String, 6> fxActiveNames { "Chorus", "Warm Tube", "Stage EQ", "1/4 Delay", "Hall", "Optical Comp" };
         std::array<int, 14> fxVals { 35, 45, 30, 55, 50, 50, 50, 42, 24, 62, 30, 32, 65, 65 };
@@ -198,14 +205,18 @@ public:
         o->setProperty ("songIdx", s.songIndex);
         o->setProperty ("patchIdx", s.patchIndex);
         o->setProperty ("activeSec", s.activeSection);
+        o->setProperty ("activeLayers", juce::jlimit (4, 8, s.activeLayers));
 
-        juce::Array<juce::var> songs, patches, secs, lays, lvols, lnames, fxo, fxn, fxv, macs;
+        juce::Array<juce::var> songs, patches, secs, lays, lvols, lnames, lfxb, lfxd, lfxr, fxo, fxn, fxv, macs;
         for (const auto& sn : s.songTitles) songs.add (sn);
         for (const auto& pn : s.patchNames) patches.add (pn);
         for (const auto& sn : s.sectionNames) secs.add (sn);
         for (bool on : s.layerOn) lays.add (on);
         for (int lv : s.layerVols) lvols.add (lv);
         for (const auto& ln : s.layerNames) lnames.add (ln);
+        for (bool b : s.layerFxBus) lfxb.add (b);
+        for (bool b : s.layerFxDly) lfxd.add (b);
+        for (bool b : s.layerFxRev) lfxr.add (b);
         for (bool on : s.fxOn) fxo.add (on);
         for (const auto& fn : s.fxActiveNames) fxn.add (fn);
         for (int fv : s.fxVals) fxv.add (fv);
@@ -217,6 +228,9 @@ public:
         o->setProperty ("layers", lays);
         o->setProperty ("layerVols", lvols);
         o->setProperty ("layerNames", lnames);
+        o->setProperty ("layerFxBus", lfxb);
+        o->setProperty ("layerFxDly", lfxd);
+        o->setProperty ("layerFxRev", lfxr);
         o->setProperty ("fxOn", fxo);
         o->setProperty ("fxNames", fxn);
         o->setProperty ("fxVals", fxv);
@@ -412,13 +426,8 @@ input[type=range]{width:100%;accent-color:#cfac77;height:26px}
   </div>
 </div>
 <div class="card"><div class="lbl">LIVE SECTION PADS (QUANTIZED BAR 1)</div><div id="secs" class="grid g4"></div></div>
-<div class="card"><div class="lbl">KEYS STACK LAYERS</div>
-  <div class="grid g4">
-    <button id="ly0" class="btn" onclick="cmd('layer','0')">1. PIANO</button>
-    <button id="ly1" class="btn" onclick="cmd('layer','1')">2. PAD</button>
-    <button id="ly2" class="btn" onclick="cmd('layer','2')">3. LEAD</button>
-    <button id="ly3" class="btn" onclick="cmd('layer','3')">4. BASS</button>
-  </div>
+<div class="card"><div class="lbl">KEYS STACK LAYERS &amp; PER-LAYER FX <button class="btn" style="padding:3px 9px;margin-left:8px" onclick="cmd('addLayer')">+ Layer</button><button class="btn" style="padding:3px 9px;margin-left:4px" onclick="cmd('remLayer')">-</button></div>
+  <div id="layerGrid" class="grid g4"></div>
 </div>
 <div class="card"><div class="lbl">8 ABLETON MACROS</div><div id="macs" class="grid g4"></div></div>
 <div class="card"><div class="lbl">AMBIENT TONIC DRONE PAD <button id="drOn" class="btn" style="padding:4px 10px;margin-left:8px" onclick="cmd('droneToggle')">OFF</button></div>
@@ -436,7 +445,19 @@ function poll(){fetch('/api/state').then(r=>r.json()).then(s=>{
   document.getElementById('songTitle').textContent=s.song+'  ('+Math.round(s.bpm)+' BPM | '+s.key+')';
   const pb=document.getElementById('playBtn'); pb.textContent=s.playing?'STOP':'PLAY'; pb.className='btn '+(s.playing?'amber':'play');
   [0,1,2].forEach(i=>document.getElementById('sc'+i).className='btn'+(s.scene===i?' on':''));
-  s.layers.forEach((on,i)=>document.getElementById('ly'+i).className='btn'+(on?' on':''));
+  const lg=document.getElementById('layerGrid'); const nL=Math.max(4,Math.min(8,s.activeLayers||4));
+  let lh=''; for(let i=0;i<nL;i++){
+    const nm=(s.layerNames&&s.layerNames[i])||('Layer '+(i+1));
+    const on=s.layers&&s.layers[i];
+    const fb=s.layerFxBus&&s.layerFxBus[i], fd=s.layerFxDly&&s.layerFxDly[i], fr=s.layerFxRev&&s.layerFxRev[i];
+    lh+='<div style="display:flex;flex-direction:column;gap:4px">'
+      +'<button class="btn'+(on?' on':'')+'" onclick="cmd(\'layer\',\''+i+'\')">'+nm+'</button>'
+      +'<div style="display:flex;gap:3px">'
+      +'<button class="btn'+(fb?' on':'')+'" style="flex:1;padding:5px 2px;font-size:10px" onclick="cmd(\'lfx\',\''+i+'\',\'bus\')">FX</button>'
+      +'<button class="btn'+(fd?' play':'')+'" style="flex:1;padding:5px 2px;font-size:10px" onclick="cmd(\'lfx\',\''+i+'\',\'dly\')">DLY</button>'
+      +'<button class="btn'+(fr?' amber':'')+'" style="flex:1;padding:5px 2px;font-size:10px" onclick="cmd(\'lfx\',\''+i+'\',\'rev\')">REV</button>'
+      +'</div></div>';
+  } lg.innerHTML=lh;
   const secEl=document.getElementById('secs');
   if(secEl.childElementCount!==s.sections.length){secEl.innerHTML=s.sections.map((n,i)=>'<button id="sec'+i+'" class="btn" onclick="cmd(\'sec\','+i+')">'+n.toUpperCase()+'</button>').join('');}
   s.sections.forEach((_,i)=>{const el=document.getElementById('sec'+i);if(el)el.className='btn'+(s.activeSec===i?' amber':'');});

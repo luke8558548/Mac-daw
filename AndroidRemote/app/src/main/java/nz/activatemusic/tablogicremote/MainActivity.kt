@@ -81,7 +81,10 @@ private val OrangeAccent   = Color(0xFFE08B3E)
 private val EmeraldAccent  = Color(0xFF46C77C)
 private val GoldAccent     = Color(0xFFE5C14B)
 
-private val LayerColors = listOf(CyanAccent, PurpleAccent, OrangeAccent, EmeraldAccent)
+private val LayerColors = listOf(
+    CyanAccent, PurpleAccent, OrangeAccent, EmeraldAccent,
+    AmberTape, Color(0xFFE06B8B), Color(0xFF5FA8F5), Color(0xFF9CD15A)
+)
 private val FxColors    = listOf(CyanAccent, Color(0xFFD96357), AmberTape, EmeraldAccent, Color(0xFFB56EF5), GoldAccent)
 private val FxTitles    = listOf("MODULATION", "AMP / DRIVE", "STAGE EQ", "DELAY", "REVERB", "COMPRESSOR")
 private val MacroNames  = listOf("BRIGHT", "SWELL", "WARMTH", "DRIVE", "MOD", "DELAY", "REVERB", "DRONE")
@@ -1318,15 +1321,55 @@ private fun FatStageFader(
 @Composable
 private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big: Boolean = true) {
     val haptic = LocalHapticFeedback.current
-    val faderHeight = if (big) 44.dp else 36.dp
-    val btnWidth = if (big) 78.dp else 64.dp
-    val btnHeight = if (big) 60.dp else 52.dp
-    ConsoleCard(title = "LAYERS  &  MASTER OUTPUT  (0 dB LATCH  •  2× TAP = 0 dB)") {
-        Column(verticalArrangement = Arrangement.spacedBy(if (big) 10.dp else 8.dp)) {
-            for (i in 0..3) {
+    val visLayers = stage.activeLayers.coerceIn(4, 8)
+    val faderHeight = if (visLayers > 5) 34.dp else if (big) 44.dp else 36.dp
+    val btnWidth = if (big) 76.dp else 62.dp
+    val btnHeight = if (visLayers > 5) 50.dp else if (big) 60.dp else 52.dp
+    ConsoleCard(
+        title = "LAYERS ($visLayers)  &  PER-LAYER FX  (0 dB LATCH)",
+        headerExtra = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (visLayers > 4) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(CardDark)
+                            .border(1.dp, WalnutBright, RoundedCornerShape(6.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                conn.sendCommand("remLayer")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("-", color = CreamText, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                    }
+                }
+                if (visLayers < 8) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(EmeraldAccent.copy(alpha = 0.25f))
+                            .border(1.dp, EmeraldAccent, RoundedCornerShape(6.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                conn.sendCommand("addLayer")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("+ Layer", color = LcdText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (visLayers > 5) 7.dp else if (big) 10.dp else 8.dp)) {
+            for (i in 0 until visLayers) {
                 val on = stage.layerOn.getOrElse(i) { false }
                 val vol = stage.layerVols.getOrElse(i) { 85 }
-                val accent = LayerColors[i]
+                val fxBus = stage.layerFxBus.getOrElse(i) { i != 1 && i != 3 }
+                val fxDly = stage.layerFxDly.getOrElse(i) { i == 0 || i == 2 }
+                val fxRev = stage.layerFxRev.getOrElse(i) { i != 1 && i != 3 }
+                val accent = LayerColors[i % LayerColors.size]
                 val db = (-60.0 + (vol / 100.0) * 66.0)
                 val dbLabel = if (vol <= 1) "-inf" else if (kotlin.math.abs(db) < 0.35) "0.0 dB" else String.format("%+.1f dB", db)
 
@@ -1336,11 +1379,11 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (on) HeaderBg else CardDark)
                         .border(1.2.dp, if (on) accent.copy(alpha = 0.72f) else WalnutEdge, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 9.dp, vertical = if (big) 9.dp else 7.dp),
+                        .padding(horizontal = 9.dp, vertical = if (visLayers > 5) 6.dp else if (big) 9.dp else 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // GIANT ON / M (Mute) Toggle Switch for easy dark-stage tapping!
+                    // GIANT ON / OFF Toggle Switch for easy dark-stage tapping!
                     Box(
                         modifier = Modifier
                             .width(btnWidth)
@@ -1358,7 +1401,7 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big
                             text = if (on) "ON" else "OFF",
                             color = if (on) Color.Black else Color(0xFFFFB2AC),
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (big) 17.sp else 15.sp
+                            fontSize = if (big) 16.sp else 14.sp
                         )
                     }
 
@@ -1372,21 +1415,41 @@ private fun LayersMixerCard(stage: StageState, conn: StageConnectionManager, big
                                 text = stage.layerNames.getOrElse(i) { "Layer ${i + 1}" },
                                 color = if (on) CreamText else MutedCream,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = if (big) 14.sp else 13.sp
+                                fontSize = if (big) 13.5.sp else 12.5.sp
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "-24  -12  -6  0",
-                                    color = MutedCream.copy(alpha = 0.55f),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 9.sp
-                                )
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                // Per-Layer FX Routing Micro-Pills: FX | DLY | REV
+                                listOf(
+                                    Triple("FX", "bus", fxBus to CyanAccent),
+                                    Triple("DLY", "dly", fxDly to EmeraldAccent),
+                                    Triple("REV", "rev", fxRev to PurpleAccent)
+                                ).forEach { (lbl, code, pair) ->
+                                    val (isOn, col) = pair
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (isOn) col.copy(alpha = 0.85f) else CardDark)
+                                            .border(1.dp, if (isOn) Color.White.copy(alpha = 0.55f) else WalnutEdge, RoundedCornerShape(5.dp))
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                conn.sendCommand("lfx", i.toString(), code)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            color = if (isOn) Color.Black else MutedCream.copy(alpha = 0.65f),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = dbLabel,
                                     color = if (kotlin.math.abs(db) < 0.35 && on) LcdText else if (on) accent else MutedCream,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = if (big) 13.sp else 12.sp
+                                    fontSize = if (big) 12.5.sp else 11.5.sp
                                 )
                             }
                         }

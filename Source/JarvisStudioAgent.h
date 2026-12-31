@@ -110,8 +110,24 @@ public:
     {
         juce::String prompt;
         juce::String summary;
+        juce::String producerReply;
+        bool plannedByCloudAi = false;
         std::vector<Step> steps;
         bool isValid() const noexcept { return ! steps.empty(); }
+    };
+
+    struct DiagnosticFinding
+    {
+        juce::String severity; // "HIGH", "MED", "OK"
+        juce::String category; // "Pitch", "Clipping", "Mud / Clash", "Vocal Masking", "Headroom"
+        juce::String message;
+    };
+
+    struct DiagnosticReport
+    {
+        std::vector<DiagnosticFinding> findings;
+        Plan fixPlan;
+        juce::String summaryText;
     };
 
     struct TrackUndoEntry
@@ -713,6 +729,547 @@ public:
                      + plan.steps.front().title
                      + (plan.steps.size() > 1 ? (" + " + juce::String (static_cast<int> (plan.steps.size()) - 1) + " more") : "");
         return plan;
+    }
+
+    // =========================================================================
+    // LIVE GEMINI 3.8 FLASH STRUCTURED MULTI-STEP PLANNER
+    // =========================================================================
+    Plan parseGeminiPlanJson (const juce::String& jsonText, const juce::String& origPrompt,
+                              int selectedTrackIdx, const juce::String& songKey, const juce::String& styleName) const
+    {
+        Plan plan;
+        plan.prompt = origPrompt;
+        const int b0 = jsonText.indexOfChar ('{');
+        const int b1 = jsonText.lastIndexOfChar ('}');
+        if (b0 < 0 || b1 <= b0) return plan;
+
+        const auto parsed = juce::JSON::parse (jsonText.substring (b0, b1 + 1));
+        auto* root = parsed.getDynamicObject();
+        if (root == nullptr) return plan;
+
+        plan.producerReply = root->getProperty ("reply").toString().trim();
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        const int numTr = tracks.size();
+
+        auto* arr = root->getProperty ("steps").getArray();
+        if (arr == nullptr || arr->isEmpty()) return plan;
+
+        for (const auto& item : *arr)
+        {
+            auto* o = item.getDynamicObject();
+            if (o == nullptr) continue;
+            const auto k = o->getProperty ("kind").toString().trim().toLowerCase();
+
+            Step s;
+            s.styleName = styleName;
+            s.keyOverride = o->getProperty ("key").toString().trim();
+            if (s.keyOverride.isEmpty()) s.keyOverride = songKey.isNotEmpty() ? songKey : "G major";
+
+            if (auto* tArr = o->getProperty ("tracks").getArray())
+            {
+                for (const auto& tv : *tArr)
+                {
+                    const int ti = static_cast<int> (tv);
+                    if (ti >= 0 && ti < numTr)
+                        s.targetTrackIndices.push_back (ti);
+                }
+            }
+            if (s.targetTrackIndices.empty() && numTr > 0)
+                s.targetTrackIndices.push_back (juce::jlimit (0, numTr - 1, selectedTrackIdx));
+
+            if      (k == "tune_vocal")    s.kind = StepKind::TuneVocalPitch;
+            else if (k == "gain_stage")    s.kind = StepKind::GainStageTracks;
+            else if (k == "auto_mix")      s.kind = StepKind::AutoMixSession;
+            else if (k == "auto_master")   s.kind = StepKind::AutoMasterSession;
+            else if (k == "match_timing")  s.kind = StepKind::MatchTrackTiming;
+            else if (k == "shape_eq_fx")   s.kind = StepKind::ShapeTrackEqAndFx;
+            else if (k == "edit_audio")    s.kind = StepKind::EditTrackAudio;
+            else if (k == "open_melodyne") s.kind = StepKind::OpenMelodyne;
+            else if (k == "write_chords")  s.kind = StepKind::WriteMidiChords;
+            else                           s.kind = StepKind::AdjustTrackMix;
+
+            if (o->hasProperty ("pitchPct") && ! o->getProperty ("pitchPct").isVoid())
+                s.pitchCorrectPct = static_cast<float> (juce::jlimit (10.0, 100.0, static_cast<double> (o->getProperty ("pitchPct"))));
+            if (o->hasProperty ("refTrack") && ! o->getProperty ("refTrack").isVoid())
+                s.refTrackIndex = juce::jlimit (0, juce::jmax (0, numTr - 1), static_cast<int> (o->getProperty ("refTrack")));
+
+            if (o->hasProperty ("volDeltaDb") && ! o->getProperty ("volDeltaDb").isVoid())
+            {
+                s.setVolDelta = true;
+                s.volDeltaDb = static_cast<float> (juce::jlimit (-24.0, 12.0, static_cast<double> (o->getProperty ("volDeltaDb"))));
+            }
+            if (o->hasProperty ("volExactDb") && ! o->getProperty ("volExactDb").isVoid())
+            {
+                s.setVolExact = true;
+                s.volExactDb = static_cast<float> (juce::jlimit (-60.0, 6.0, static_cast<double> (o->getProperty ("volExactDb"))));
+            }
+            if (o->hasProperty ("pan") && ! o->getProperty ("pan").isVoid())
+            {
+                s.setPan = true;
+                s.pan = static_cast<float> (juce::jlimit (-1.0, 1.0, static_cast<double> (o->getProperty ("pan"))));
+            }
+            if (o->hasProperty ("mute") && o->getProperty ("mute").isBool())
+                { s.setMute = true; s.muteVal = static_cast<bool> (o->getProperty ("mute")); }
+            if (o->hasProperty ("solo") && o->getProperty ("solo").isBool())
+                { s.setSolo = true; s.soloVal = static_cast<bool> (o->getProperty ("solo")); }
+
+            // EQ shaping parameters
+            const bool anyEq = o->hasProperty ("hpfHz") || o->hasProperty ("mudCutDb") || o->hasProperty ("presenceDb") || o->hasProperty ("airDb");
+            if (anyEq)
+            {
+                s.eqState = RevampEqState::makeDefault();
+                s.eqState.enabled = true;
+                s.hasEq = true;
+                if (o->hasProperty ("hpfHz") && static_cast<double> (o->getProperty ("hpfHz")) >= 20.0)
+                {
+                    s.eqState.bands[0].enabled = true;
+                    s.eqState.bands[0].frequencyHz = juce::jlimit (20.0, 400.0, static_cast<double> (o->getProperty ("hpfHz")));
+                }
+                if (o->hasProperty ("mudCutDb") && std::abs (static_cast<double> (o->getProperty ("mudCutDb"))) > 0.1)
+                {
+                    s.eqState.bands[2].enabled = true;
+                    s.eqState.bands[2].frequencyHz = o->hasProperty ("mudCutHz")
+                        ? juce::jlimit (120.0, 800.0, static_cast<double> (o->getProperty ("mudCutHz"))) : 280.0;
+                    s.eqState.bands[2].gainDb = juce::jlimit (-12.0, 6.0, static_cast<double> (o->getProperty ("mudCutDb")));
+                }
+                if (o->hasProperty ("presenceDb") && std::abs (static_cast<double> (o->getProperty ("presenceDb"))) > 0.1)
+                {
+                    s.eqState.bands[4].enabled = true;
+                    s.eqState.bands[4].frequencyHz = o->hasProperty ("presenceHz")
+                        ? juce::jlimit (1200.0, 7000.0, static_cast<double> (o->getProperty ("presenceHz"))) : 3200.0;
+                    s.eqState.bands[4].gainDb = juce::jlimit (-10.0, 10.0, static_cast<double> (o->getProperty ("presenceDb")));
+                }
+                if (o->hasProperty ("airDb") && std::abs (static_cast<double> (o->getProperty ("airDb"))) > 0.1)
+                {
+                    s.eqState.bands[5].enabled = true;
+                    s.eqState.bands[5].frequencyHz = 9500.0;
+                    s.eqState.bands[5].gainDb = juce::jlimit (-10.0, 10.0, static_cast<double> (o->getProperty ("airDb")));
+                }
+            }
+
+            if (auto* pArr = o->getProperty ("plugins").getArray())
+                for (const auto& pv : *pArr)
+                    if (pv.toString().trim().isNotEmpty())
+                        s.pluginQueries.add (pv.toString().trim());
+
+            if (o->hasProperty ("reverbDb") && static_cast<double> (o->getProperty ("reverbDb")) > -48.0)
+            {
+                s.setBus1 = true;
+                s.bus1Db = juce::jlimit (-40.0, 0.0, static_cast<double> (o->getProperty ("reverbDb")));
+                s.bus1Label = "Valhalla"; s.bus1Needle = "ValhallaVintageVerb";
+            }
+            if (o->hasProperty ("delayDb") && static_cast<double> (o->getProperty ("delayDb")) > -48.0)
+            {
+                s.setBus2 = true;
+                s.bus2Db = juce::jlimit (-40.0, 0.0, static_cast<double> (o->getProperty ("delayDb")));
+                s.bus2Label = "H-Delay"; s.bus2Needle = "H-Delay";
+            }
+
+            s.runNormalize    = static_cast<bool> (o->getProperty ("normalize"));
+            s.runStripSilence = static_cast<bool> (o->getProperty ("stripSilence"));
+            s.runReverse      = static_cast<bool> (o->getProperty ("reverse"));
+            if (o->hasProperty ("fadeInBars") && static_cast<double> (o->getProperty ("fadeInBars")) > 0.05)
+                { s.runFadeIn = true; s.fadeInBars = juce::jlimit (0.25, 8.0, static_cast<double> (o->getProperty ("fadeInBars"))); }
+            if (o->hasProperty ("fadeOutBars") && static_cast<double> (o->getProperty ("fadeOutBars")) > 0.05)
+                { s.runFadeOut = true; s.fadeOutBars = juce::jlimit (0.25, 8.0, static_cast<double> (o->getProperty ("fadeOutBars"))); }
+
+            s.chordStyle = o->getProperty ("chordStyle").toString().trim();
+            if (s.chordStyle.isEmpty()) s.chordStyle = "worship";
+
+            s.title = o->getProperty ("title").toString().trim();
+            if (s.title.isEmpty()) s.title = "Jarvis Step (" + k + ")";
+            s.detail = "Planned by Gemini 3.8 Flash";
+            plan.steps.push_back (std::move (s));
+        }
+
+        if (! plan.steps.empty())
+        {
+            plan.plannedByCloudAi = true;
+            plan.summary = juce::String (static_cast<int> (plan.steps.size()))
+                         + (plan.steps.size() == 1 ? " step: " : " steps: ")
+                         + plan.steps.front().title
+                         + (plan.steps.size() > 1 ? (" + " + juce::String (static_cast<int> (plan.steps.size()) - 1) + " more") : "");
+        }
+        return plan;
+    }
+
+    void planWithGeminiAsync (const juce::String& prompt, int selectedTrackIdx,
+                              const juce::String& songKey, const juce::String& styleName,
+                              const juce::String& apiKey,
+                              std::function<void (Plan)> callback)
+    {
+        auto offlinePlan = buildPlanFromPrompt (prompt, selectedTrackIdx, songKey, styleName);
+        if (apiKey.trim().isEmpty())
+        {
+            if (callback) callback (std::move (offlinePlan));
+            return;
+        }
+
+        // Snapshot session track context safely on the message thread!
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        juce::String trackCtx;
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            auto* tr = tracks[i];
+            const float db = tr->getVolumePlugin() != nullptr ? tr->getVolumePlugin()->getVolumeDb() : 0.0f;
+            const float pan = tr->getVolumePlugin() != nullptr ? tr->getVolumePlugin()->getPan() : 0.0f;
+            bool hasAud = false, hasMid = false;
+            for (auto* c : tr->getClips())
+            {
+                if (dynamic_cast<te::WaveAudioClip*> (c)) hasAud = true;
+                if (dynamic_cast<te::MidiClip*> (c))      hasMid = true;
+            }
+            trackCtx += "[" + juce::String (i) + "] \"" + tr->getName() + "\" (" + inferTrackRole (*tr)
+                      + ", vol=" + juce::String (db, 1) + "dB, pan=" + juce::String (pan, 2)
+                      + (hasAud ? ", audio" : "") + (hasMid ? ", midi" : "") + "); ";
+        }
+        const double bpm = juce::jmax (20.0, edit.tempoSequence.getBpmAt ({}));
+
+        const juce::String sysPrompt =
+            "You are Jarvis, an expert mixing & mastering engineer inside Prosody Studio DAW (macOS). "
+            "Genre: " + styleName + ". Song Key: " + songKey + ". BPM: " + juce::String (bpm, 1)
+            + ". Selected track index: " + juce::String (selectedTrackIdx)
+            + ". Tracks: " + trackCtx
+            + "Installed plugins: FabFilter Pro-Q 4, Ozone 12, UADx 1176 FET, UADx LA-2A Tube, UADx API 2500, ValhallaVintageVerb, H-Delay, EchoBoy Jr, Melodyne.\n"
+            "Turn the user's request into a concrete executable JSON plan. Respond ONLY with JSON:\n"
+            "{\"reply\":\"concise 1-2 sentence producer explanation\",\"steps\":[{\"kind\":\"tune_vocal|gain_stage|auto_mix|auto_master|match_timing|adjust_mix|shape_eq_fx|edit_audio|open_melodyne|write_chords\","
+            "\"title\":\"short label\",\"tracks\":[0],\"refTrack\":0,\"pitchPct\":90,\"key\":\"" + songKey + "\","
+            "\"volDeltaDb\":null,\"volExactDb\":null,\"pan\":null,\"hpfHz\":null,\"mudCutHz\":280,\"mudCutDb\":null,"
+            "\"presenceHz\":3200,\"presenceDb\":null,\"airDb\":null,\"plugins\":[],\"reverbDb\":-60,\"delayDb\":-60,"
+            "\"normalize\":false,\"stripSilence\":false,\"fadeInBars\":0,\"fadeOutBars\":0,\"reverse\":false,\"chordStyle\":\"worship\"}]}\n"
+            "User request: \"" + prompt + "\"";
+
+        auto alive = aliveFlag;
+        std::thread ([this, alive, apiKey, sysPrompt, prompt, selectedTrackIdx, songKey, styleName, fallbackPlan = std::move (offlinePlan), callback] () mutable
+        {
+            auto* part = new juce::DynamicObject(); part->setProperty ("text", sysPrompt);
+            juce::Array<juce::var> parts; parts.add (part);
+            auto* content = new juce::DynamicObject(); content->setProperty ("parts", parts);
+            juce::Array<juce::var> contents; contents.add (content);
+            auto* genCfg = new juce::DynamicObject(); genCfg->setProperty ("responseMimeType", "application/json");
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("contents", contents);
+            root->setProperty ("generationConfig", genCfg);
+
+            const juce::URL url ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
+            const auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                  .withExtraHeaders ("Content-Type: application/json\r\nx-goog-api-key: " + apiKey + "\r\n")
+                                  .withConnectionTimeoutMs (12000);
+            juce::String resp;
+            if (auto stream = url.withPOSTData (juce::JSON::toString (juce::var (root))).createInputStream (opts))
+                resp = stream->readEntireStreamAsString();
+
+            juce::String modelText;
+            const auto parsed = juce::JSON::parse (resp);
+            if (auto* r = parsed.getDynamicObject())
+                if (auto* cands = r->getProperty ("candidates").getArray(); cands && ! cands->isEmpty())
+                    if (auto* c0 = cands->getFirst().getDynamicObject())
+                        if (auto* ct = c0->getProperty ("content").getDynamicObject())
+                            if (auto* ps = ct->getProperty ("parts").getArray(); ps && ! ps->isEmpty())
+                                if (auto* p0 = ps->getFirst().getDynamicObject())
+                                    modelText = p0->getProperty ("text").toString();
+
+            juce::MessageManager::callAsync ([this, alive, modelText, prompt, selectedTrackIdx, songKey, styleName, fallback = std::move (fallbackPlan), callback] () mutable
+            {
+                if (! alive->load()) return;
+                if (modelText.isNotEmpty())
+                {
+                    auto cloudPlan = parseGeminiPlanJson (modelText, prompt, selectedTrackIdx, songKey, styleName);
+                    if (cloudPlan.isValid())
+                    {
+                        if (callback) callback (std::move (cloudPlan));
+                        return;
+                    }
+                }
+                if (callback) callback (std::move (fallback));
+            });
+        }).detach();
+    }
+
+    // =========================================================================
+    // LISTEN & DIAGNOSE MY MIX (SPECTRAL CLASHES, CLIPPING, VOCAL PITCH DRIFT!)
+    // =========================================================================
+    struct TrackDiagInput
+    {
+        int trackIndex = 0;
+        juce::String name;
+        juce::String role;
+        float faderDb = 0.0f;
+        juce::File audioFile;
+    };
+
+    static DiagnosticReport analyzeTrackInputsForDiagnosis (const std::vector<TrackDiagInput>& inputs,
+                                                            const juce::String& songKey,
+                                                            const juce::String& styleName)
+    {
+        DiagnosticReport rep;
+        rep.fixPlan.prompt = "Jarvis Mix Diagnosis Fix";
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        struct TrackSpec
+        {
+            int idx = 0;
+            juce::String name, role;
+            bool hasAudio = false;
+            double rmsDb = -60.0, peakDb = -60.0;
+            double lowRatio = 0.0, mudRatio = 0.0, presRatio = 0.0; // fraction of spectral power
+            double vocalAvgCentErr = 0.0;
+            int vocalBlobs = 0;
+        };
+
+        std::vector<TrackSpec> specs;
+        std::vector<int> hotTracks, muddyInstTracks, vocalMaskingTracks, outOfTuneVocals;
+        double sumPeakLin = 0.0;
+        bool hasVocal = false;
+
+        const uint16_t keyMask = ProsodyFlexPitch::scaleMaskFromKeyString (songKey);
+
+        for (const auto& in : inputs)
+        {
+            TrackSpec ts;
+            ts.idx = in.trackIndex;
+            ts.name = in.name;
+            ts.role = in.role;
+            if (in.role == "Vocal") hasVocal = true;
+
+            if (in.audioFile.existsAsFile())
+            {
+                if (auto r = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (in.audioFile)))
+                {
+                    const double sr = r->sampleRate > 8000.0 ? r->sampleRate : 44100.0;
+                    const int maxS = static_cast<int> (juce::jmin<int64_t> (r->lengthInSamples, static_cast<int64_t> (sr * 18.0)));
+                    if (maxS > 512)
+                    {
+                        juce::AudioBuffer<float> buf (juce::jmin (2, static_cast<int> (r->numChannels)), maxS);
+                        r->read (&buf, 0, maxS, 0, true, buf.getNumChannels() > 1);
+                        const float faderGain = juce::Decibels::decibelsToGain (in.faderDb);
+
+                        // Measure RMS, Peak & 3 simple 1-pole crossover spectral bands (Low <150Hz, Mud 150..420Hz, Presence 1.8..4.8kHz)
+                        const float a150  = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * 150.0f  / static_cast<float> (sr));
+                        const float a420  = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * 420.0f  / static_cast<float> (sr));
+                        const float a1800 = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * 1800.0f / static_cast<float> (sr));
+                        const float a4800 = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * 4800.0f / static_cast<float> (sr));
+                        float lp150 = 0.0f, lp420 = 0.0f, lp1800 = 0.0f, lp4800 = 0.0f;
+                        double sumSq = 0.0, pk = 0.0, eLow = 0.0, eMud = 0.0, ePres = 0.0;
+
+                        const float* ch0 = buf.getReadPointer (0);
+                        for (int s = 0; s < maxS; ++s)
+                        {
+                            const float x = ch0[s] * faderGain;
+                            sumSq += static_cast<double> (x) * x;
+                            pk = juce::jmax (pk, static_cast<double> (std::abs (x)));
+                            lp150  += a150  * (x - lp150);
+                            lp420  += a420  * (x - lp420);
+                            lp1800 += a1800 * (x - lp1800);
+                            lp4800 += a4800 * (x - lp4800);
+                            const float mud  = lp420 - lp150;
+                            const float pres = lp4800 - lp1800;
+                            eLow  += static_cast<double> (lp150) * lp150;
+                            eMud  += static_cast<double> (mud) * mud;
+                            ePres += static_cast<double> (pres) * pres;
+                        }
+                        ts.hasAudio = true;
+                        ts.rmsDb  = juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (1e-12, sumSq / static_cast<double> (maxS))), -60.0);
+                        ts.peakDb = juce::Decibels::gainToDecibels (juce::jmax (1e-12, pk), -60.0);
+                        const double totE = juce::jmax (1e-9, sumSq);
+                        ts.lowRatio  = eLow  / totE;
+                        ts.mudRatio  = eMud  / totE;
+                        ts.presRatio = ePres / totE;
+                        sumPeakLin += pk * 0.65;
+
+                        if (ts.peakDb > -2.5)
+                            hotTracks.push_back (ts.idx);
+
+                        if ((ts.role == "Guitar" || ts.role == "Keys" || ts.role == "Synth") && ts.mudRatio > 0.34 && ts.rmsDb > -40.0)
+                            muddyInstTracks.push_back (ts.idx);
+
+                        if ((ts.role == "Guitar" || ts.role == "Keys") && ts.presRatio > 0.36 && ts.rmsDb > -38.0)
+                            vocalMaskingTracks.push_back (ts.idx);
+
+                        // Vocal pitch-drift check via YIN!
+                        if (ts.role == "Vocal")
+                        {
+                            auto blobs = ProsodyFlexPitch::analyzeBuffer (buf, sr);
+                            if (! blobs.empty())
+                            {
+                                double errSum = 0.0;
+                                for (const auto& bl : blobs)
+                                {
+                                    const int snap = ProsodyFlexPitch::snapMidiToScaleMask (bl.detectedMidi, keyMask);
+                                    errSum += std::abs (static_cast<double> (bl.detectedMidi) - static_cast<double> (snap)) * 100.0;
+                                }
+                                ts.vocalBlobs = static_cast<int> (blobs.size());
+                                ts.vocalAvgCentErr = errSum / static_cast<double> (blobs.size());
+                                if (ts.vocalAvgCentErr > 16.0)
+                                    outOfTuneVocals.push_back (ts.idx);
+                            }
+                        }
+                    }
+                }
+            }
+            specs.push_back (std::move (ts));
+        }
+
+        auto namesFor = [&] (const std::vector<int>& idxs) -> juce::String
+        {
+            juce::StringArray arr;
+            for (int ti : idxs)
+                for (const auto& sp : specs)
+                    if (sp.idx == ti) { arr.add (sp.name); break; }
+            return arr.joinIntoString (", ");
+        };
+
+        // 1. Out-of-Tune Vocals
+        if (! outOfTuneVocals.empty())
+        {
+            double maxErr = 0.0;
+            for (const auto& sp : specs)
+                if (std::find (outOfTuneVocals.begin(), outOfTuneVocals.end(), sp.idx) != outOfTuneVocals.end())
+                    maxErr = juce::jmax (maxErr, sp.vocalAvgCentErr);
+
+            rep.findings.push_back ({ "HIGH", "Pitch",
+                namesFor (outOfTuneVocals) + " drifts ~" + juce::String (juce::roundToInt (maxErr)) + " cents off " + songKey });
+            Step s;
+            s.kind = StepKind::TuneVocalPitch;
+            s.targetTrackIndices = outOfTuneVocals;
+            s.pitchCorrectPct = 90.0f;
+            s.keyOverride = songKey;
+            s.title = "Tune " + namesFor (outOfTuneVocals) + " (90% " + songKey + ")";
+            s.detail = "Fix detected pitch drift cleanly to " + songKey;
+            rep.fixPlan.steps.push_back (std::move (s));
+        }
+
+        // 2. Clipping / Hot Tracks
+        if (! hotTracks.empty())
+        {
+            rep.findings.push_back ({ "HIGH", "Clipping",
+                namesFor (hotTracks) + " peaking above -2.5 dBFS (risking clipping)" });
+            Step s;
+            s.kind = StepKind::GainStageTracks;
+            s.targetTrackIndices = hotTracks;
+            s.title = "Gain-Stage Hot Tracks (" + namesFor (hotTracks) + ")";
+            s.detail = "Pull peaks down cleanly below -6 dBFS";
+            rep.fixPlan.steps.push_back (std::move (s));
+        }
+
+        // 3. Low-Mid Mud / Clash (220-360 Hz)
+        if (! muddyInstTracks.empty())
+        {
+            rep.findings.push_back ({ "MED", "Mud / Clash",
+                namesFor (muddyInstTracks) + " heavy in 200-400 Hz low-mids (crowding mix warmth)" });
+            Step s;
+            s.kind = StepKind::ShapeTrackEqAndFx;
+            s.targetTrackIndices = muddyInstTracks;
+            s.eqState = RevampEqState::makeDefault();
+            s.eqState.enabled = true;
+            s.eqState.bands[0].enabled = true; s.eqState.bands[0].frequencyHz = 100.0;
+            s.eqState.bands[2].enabled = true; s.eqState.bands[2].frequencyHz = 280.0; s.eqState.bands[2].gainDb = -2.8;
+            s.hasEq = true;
+            s.title = "Carve 280 Hz Mud on " + namesFor (muddyInstTracks);
+            s.detail = "100 Hz HPF + -2.8 dB low-mid cleanup";
+            rep.fixPlan.steps.push_back (std::move (s));
+        }
+
+        // 4. Vocal Presence Masking (2-4 kHz)
+        if (hasVocal && ! vocalMaskingTracks.empty())
+        {
+            rep.findings.push_back ({ "MED", "Vocal Masking",
+                namesFor (vocalMaskingTracks) + " competing with Lead Vocal around 2.8 kHz" });
+            Step s;
+            s.kind = StepKind::ShapeTrackEqAndFx;
+            s.targetTrackIndices = vocalMaskingTracks;
+            s.eqState = RevampEqState::makeDefault();
+            s.eqState.enabled = true;
+            s.eqState.bands[4].enabled = true; s.eqState.bands[4].frequencyHz = 2800.0; s.eqState.bands[4].gainDb = -2.2;
+            s.hasEq = true;
+            s.title = "Pocket 2.8 kHz on " + namesFor (vocalMaskingTracks) + " for Vocal";
+            s.detail = "Make room for Lead Vocal presence";
+            rep.fixPlan.steps.push_back (std::move (s));
+        }
+
+        // 5. Master Headroom Check
+        const double masterEstPk = juce::Decibels::gainToDecibels (juce::jmax (1e-9, sumPeakLin), -60.0);
+        if (masterEstPk > -5.0 && hotTracks.empty() && ! inputs.empty())
+        {
+            rep.findings.push_back ({ "MED", "Headroom",
+                "Summed mix peaking around " + juce::String (masterEstPk, 1) + " dBFS (aim for -6 dBFS before Ozone 12)" });
+            Step s;
+            s.kind = StepKind::GainStageTracks;
+            for (const auto& in : inputs) s.targetTrackIndices.push_back (in.trackIndex);
+            s.title = "Prep -6 dBFS Master Headroom";
+            s.detail = "Clean gain staging across active tracks";
+            rep.fixPlan.steps.push_back (std::move (s));
+        }
+
+        if (rep.findings.empty())
+        {
+            rep.findings.push_back ({ "OK", "Healthy Mix",
+                "No clipping, mud clashes, or pitch drift detected! Your mix is clean and ready for " + styleName + " mastering." });
+            rep.summaryText = "Mix Health Check: Looking super clean! No clipping, low-mid mud, or vocal pitch drift detected.";
+        }
+        else
+        {
+            juce::StringArray lines;
+            lines.add ("Mix Diagnosis (" + juce::String (static_cast<int> (rep.findings.size())) + " issue(s) found):");
+            for (const auto& f : rep.findings)
+                lines.add ("[" + f.severity + "] " + f.category + ": " + f.message);
+            lines.add ("Ready to fix all " + juce::String (static_cast<int> (rep.fixPlan.steps.size())) + " item(s) — click 'Run Plan' (or Undo anytime).");
+            rep.summaryText = lines.joinIntoString ("\n");
+            rep.fixPlan.summary = "Fix " + juce::String (static_cast<int> (rep.fixPlan.steps.size())) + " diagnosed mix issue(s)";
+        }
+        return rep;
+    }
+
+    DiagnosticReport diagnoseSessionSync (const juce::String& songKey, const juce::String& styleName) const
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        std::vector<TrackDiagInput> inputs;
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            if (tracks[i]->isMuted (false)) continue;
+            TrackDiagInput in;
+            in.trackIndex = i;
+            in.name = tracks[i]->getName();
+            in.role = inferTrackRole (*tracks[i]);
+            in.faderDb = tracks[i]->getVolumePlugin() != nullptr ? tracks[i]->getVolumePlugin()->getVolumeDb() : 0.0f;
+            for (auto* c : tracks[i]->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    { in.audioFile = wc->getCurrentSourceFile().existsAsFile() ? wc->getCurrentSourceFile() : wc->getOriginalFile(); break; }
+            inputs.push_back (std::move (in));
+        }
+        return analyzeTrackInputsForDiagnosis (inputs, songKey, styleName);
+    }
+
+    void diagnoseSessionAsync (const juce::String& songKey, const juce::String& styleName,
+                               std::function<void (DiagnosticReport)> callback)
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        std::vector<TrackDiagInput> inputs;
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            if (tracks[i]->isMuted (false)) continue;
+            TrackDiagInput in;
+            in.trackIndex = i;
+            in.name = tracks[i]->getName();
+            in.role = inferTrackRole (*tracks[i]);
+            in.faderDb = tracks[i]->getVolumePlugin() != nullptr ? tracks[i]->getVolumePlugin()->getVolumeDb() : 0.0f;
+            for (auto* c : tracks[i]->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    { in.audioFile = wc->getCurrentSourceFile().existsAsFile() ? wc->getCurrentSourceFile() : wc->getOriginalFile(); break; }
+            inputs.push_back (std::move (in));
+        }
+
+        auto alive = aliveFlag;
+        std::thread ([alive, diagInputs = std::move (inputs), songKey, styleName, callback] ()
+        {
+            auto report = analyzeTrackInputsForDiagnosis (diagInputs, songKey, styleName);
+            juce::MessageManager::callAsync ([alive, diagRep = std::move (report), callback] () mutable
+            {
+                if (! alive->load()) return;
+                if (callback) callback (std::move (diagRep));
+            });
+        }).detach();
     }
 
     // =========================================================================

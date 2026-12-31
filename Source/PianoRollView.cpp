@@ -833,6 +833,60 @@ void PianoRollView::deleteSelectedNotes()
     repaint();
 }
 
+void PianoRollView::toggleMuteSelectedNotes()
+{
+    auto* mc = getExistingMidiClip();
+    if (mc == nullptr) return;
+    std::vector<te::MidiNote*> targets (selectedNotes.begin(), selectedNotes.end());
+    if (targets.empty() && selectedNote != nullptr) targets.push_back (selectedNote);
+    if (targets.empty()) return;
+
+    bool anyUnmuted = false;
+    for (auto* n : targets)
+        if (! n->isMute()) { anyUnmuted = true; break; }
+
+    auto* um = &edit.getUndoManager();
+    um->beginNewTransaction (anyUnmuted ? "Mute MIDI Notes" : "Unmute MIDI Notes");
+    for (auto* n : targets)
+        n->setMute (anyUnmuted, um);
+    updateSelectedNoteReadout();
+    repaint();
+    if (onStatusMessage)
+        onStatusMessage (juce::String (anyUnmuted ? "Muted " : "Unmuted ") + juce::String (static_cast<int> (targets.size())) + " MIDI note(s)");
+}
+
+void PianoRollView::setScaleHighlightEnabled (bool enabled)
+{
+    showScaleHighlight = enabled;
+    repaint();
+}
+
+void PianoRollView::applyVelocityRampBetweenBeats (double beatA, int velA, double beatB, int velB)
+{
+    auto* mc = getExistingMidiClip();
+    if (mc == nullptr) return;
+    const double minB = juce::jmin (beatA, beatB);
+    const double maxB = juce::jmax (beatA, beatB);
+    const int vStart = (beatA <= beatB) ? velA : velB;
+    const int vEnd   = (beatA <= beatB) ? velB : velA;
+    const double span = juce::jmax (1e-4, maxB - minB);
+
+    const bool filterSel = ! selectedNotes.empty();
+    for (auto* n : mc->getSequence().getNotes())
+    {
+        if (filterSel && selectedNotes.count (n) == 0) continue;
+        const double b = n->getStartBeat().inBeats();
+        if (b >= minB - 0.08 && b <= maxB + 0.08)
+        {
+            const double t = juce::jlimit (0.0, 1.0, (b - minB) / span);
+            const int v = juce::jlimit (1, 127, juce::roundToInt (static_cast<double> (vStart) + t * static_cast<double> (vEnd - vStart)));
+            n->setVelocity (v, nullptr);
+        }
+    }
+    updateSelectedNoteReadout();
+    repaint();
+}
+
 void PianoRollView::cutSelectedNotes()
 {
     copySelectedNotes();
@@ -1709,7 +1763,7 @@ void PianoRollView::paint (juce::Graphics& g)
         g.reduceClipRegion (kb.getUnion (grid).toNearestInt());
 
         const auto pitchRows = getVisiblePitchRows();
-        const bool shadeScale = (scaleBox.getSelectedId() > 1);
+        const bool shadeScale = showScaleHighlight && (scaleBox.getSelectedId() > 1);
 
         for (int n : pitchRows)
         {
@@ -1861,10 +1915,13 @@ void PianoRollView::paint (juce::Graphics& g)
                 const float ny = noteToY (n->getNoteNumber()) + 1.0f;
                 const float nh = juce::jmax (4.0f, rowHeightPx - 2.0f);
                 const bool isHighlighted = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
+                const bool isMuted = n->isMute();
 
-                // Keep exact Logic Pro velocity colour even when selected (highlight via crisp cream-white halo border!)
-                auto noteCol = logicVelocityColour (n->getVelocity()).withAlpha (isHighlighted ? 1.0f : 0.94f);
-                if (isHighlighted)
+                // Keep exact Logic Pro velocity colour even when selected (muted notes dim cleanly like Logic Pro!)
+                auto noteCol = isMuted
+                    ? juce::Colour (0xff58615d).withAlpha (isHighlighted ? 0.85f : 0.62f)
+                    : logicVelocityColour (n->getVelocity()).withAlpha (isHighlighted ? 1.0f : 0.94f);
+                if (isHighlighted && ! isMuted)
                     noteCol = noteCol.brighter (0.12f);
 
                 juce::ColourGradient nGrad (noteCol.brighter (0.16f), nx, ny,
@@ -1875,6 +1932,13 @@ void PianoRollView::paint (juce::Graphics& g)
                 g.drawHorizontalLine (static_cast<int> (ny + 1.0f), nx + 2.5f, nx + nw - 2.5f);
                 g.setColour (isHighlighted ? TabLogicTheme::kCreamText : TabLogicTheme::kForestBg.withAlpha (0.72f));
                 g.drawRoundedRectangle (nx, ny, nw, nh, 3.0f, isHighlighted ? 1.85f : 1.0f);
+
+                // Subtle diagonal hatch / mute indicator when muted
+                if (isMuted)
+                {
+                    g.setColour (TabLogicTheme::kForestBg.withAlpha (0.55f));
+                    g.drawHorizontalLine (static_cast<int> (ny + nh * 0.5f), nx + 3.0f, nx + nw - 3.0f);
+                }
 
                 // Logic Pro–style inline horizontal velocity bar inside chunky notes!
                 if (nh >= 13.0f && nw >= 14.0f)
@@ -2067,12 +2131,21 @@ void PianoRollView::paint (juce::Graphics& g)
                 const auto stemCol = logicVelocityColour (n->getVelocity());
 
                 // Logic Pro velocity-coloured lollipop stem + glowing dot head!
-                g.setColour (stemCol.withAlpha (hi ? 0.36f : 0.22f));
+                g.setColour (stemCol.withAlpha (n->isMute() ? 0.10f : (hi ? 0.36f : 0.22f)));
                 g.fillEllipse (nx - 4.0f, barY - 5.5f, 11.0f, 11.0f);
-                g.setColour (stemCol.withAlpha (0.90f));
+                g.setColour (stemCol.withAlpha (n->isMute() ? 0.35f : 0.90f));
                 g.fillRect (nx + 0.5f, barY, 2.0f, barH);
                 g.setColour (hi ? TabLogicTheme::kCreamText : stemCol.brighter (0.25f));
                 g.fillEllipse (nx - 1.75f, barY - 3.25f, 6.5f, 6.5f);
+            }
+
+            // Logic Pro Line-Draw Velocity Ramp Guide Line!
+            if (dragMode == DragMode::VelocityRampLine)
+            {
+                g.setColour (TabLogicTheme::kAmberTape.brighter (0.2f));
+                g.drawLine (velRampStart.x, velRampStart.y, velRampEnd.x, velRampEnd.y, 1.8f);
+                g.fillEllipse (velRampStart.x - 3.5f, velRampStart.y - 3.5f, 7.0f, 7.0f);
+                g.fillEllipse (velRampEnd.x - 3.5f, velRampEnd.y - 3.5f, 7.0f, 7.0f);
             }
         }
         else
@@ -2251,6 +2324,7 @@ void PianoRollView::showViewLocalMenu()
     m.addItem (2, "Show Velocity & CC Lane", true, showControllerLane);
     m.addSeparator();
     m.addItem (3, "Show Ghost Notes from Other Tracks", true, showGhostNotes);
+    m.addItem (8, "Scale Highlight Shading (In-Key Rows)", true, showScaleHighlight);
     m.addItem (4, "Collapse Mode (Hide Unused Pitch Rows)", true, scaleFoldEnabled);
     m.addItem (5, "Catch Playhead", true, catchPlayhead);
     m.addItem (6, "Snap to Grid", true, snapToGrid);
@@ -2273,6 +2347,7 @@ void PianoRollView::showViewLocalMenu()
         if      (id == 1) { safeThis->showLocalInspector = ! safeThis->showLocalInspector; safeThis->updateToolbarColours(); safeThis->resized(); safeThis->repaint(); }
         else if (id == 2) safeThis->setControllerLaneVisible (! safeThis->showControllerLane);
         else if (id == 3) { safeThis->showGhostNotes = ! safeThis->showGhostNotes; safeThis->ghostBtn.setToggleState (safeThis->showGhostNotes, juce::dontSendNotification); safeThis->repaint(); }
+        else if (id == 8) safeThis->setScaleHighlightEnabled (! safeThis->showScaleHighlight);
         else if (id == 4) safeThis->setScaleFoldEnabled (! safeThis->scaleFoldEnabled);
         else if (id == 5) safeThis->setCatchEnabled (! safeThis->catchPlayhead);
         else if (id == 6) safeThis->setSnapToGrid (! safeThis->snapToGrid);
@@ -2494,10 +2569,33 @@ void PianoRollView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2. Bottom Controller Lane -> Velocity / CC64 / CC1 edit (only when visible)
+    // 2. Bottom Controller Lane -> Velocity (single stalk OR Logic Pro Line-Draw Ramp!) / CC64 / CC1 edit
     if (showControllerLane && getLaneRect().contains (e.position))
     {
-        dragMode = (laneMode == LaneMode::Velocity) ? DragMode::EditVelocity : DragMode::EditCC;
+        if (laneMode == LaneMode::Velocity)
+        {
+            // Check if clicking directly near an existing stalk (unless Shift held for forced ramp line!)
+            bool hitStalk = false;
+            if (! e.mods.isShiftDown())
+            {
+                if (auto* mc2 = getExistingMidiClip())
+                    for (auto* n : mc2->getSequence().getNotes())
+                        if (std::abs (e.position.x - beatToX (n->getStartBeat().inBeats())) < 10.0f)
+                            { hitStalk = true; break; }
+            }
+            if (! hitStalk || e.mods.isShiftDown())
+            {
+                dragMode = DragMode::VelocityRampLine;
+                velRampStart = e.position;
+                velRampEnd   = e.position;
+                repaint();
+                return;
+            }
+            dragMode = DragMode::EditVelocity;
+            applyLaneEditAt (e.position, e.mods.isRightButtonDown());
+            return;
+        }
+        dragMode = DragMode::EditCC;
         applyLaneEditAt (e.position, e.mods.isRightButtonDown());
         return;
     }
@@ -2855,6 +2953,22 @@ void PianoRollView::mouseDrag (const juce::MouseEvent& e)
         const double sec = xToBeat (e.position.x) * (60.0 / bpm);
         edit.getTransport().setPosition (te::TimePosition::fromSeconds (sec));
         repaint();
+        return;
+    }
+
+    if (dragMode == DragMode::VelocityRampLine)
+    {
+        velRampEnd = e.position;
+        auto lane = getLaneRect();
+        const float topPad = 8.0f, botPad = 8.0f;
+        const float usableH = juce::jmax (10.0f, lane.getHeight() - topPad - botPad);
+        auto yToVel = [&] (float y) -> int
+        {
+            const float norm = juce::jlimit (0.0f, 1.0f, 1.0f - (y - (lane.getY() + topPad)) / usableH);
+            return juce::jlimit (1, 127, juce::roundToInt (norm * 127.0f));
+        };
+        applyVelocityRampBetweenBeats (xToBeat (velRampStart.x), yToVel (velRampStart.y),
+                                       xToBeat (velRampEnd.x),   yToVel (velRampEnd.y));
         return;
     }
 
@@ -3217,6 +3331,7 @@ bool PianoRollView::keyPressed (const juce::KeyPress& key)
         if (c == 'i') { setLeftTool (EditorTool::Scissors); return true; }
         if (c == 'v') { setLeftTool (EditorTool::Velocity); return true; }
         if (c == 'e') { setLeftTool (EditorTool::Eraser);   return true; }
+        if (c == 'm') { toggleMuteSelectedNotes();          return true; }
         if (c == 'q') { applyTimeQuantize();                return true; }
     }
 

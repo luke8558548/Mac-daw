@@ -3278,7 +3278,7 @@ private:
         else if (cmd == "layer")
         {
             const int li = a1.getIntValue();
-            if (li >= 0 && li < 4)
+            if (li >= 0 && li < kMaxStageKeysLayers)
             {
                 auto& b = keysLayers[static_cast<size_t> (li)].enableBtn;
                 b.setToggleState (! b.getToggleState(), juce::dontSendNotification);
@@ -3289,8 +3289,30 @@ private:
         {
             const int li = a1.getIntValue();
             const float norm = juce::jlimit (0.0f, 1.0f, a2.getFloatValue() / 100.0f);
-            if (li >= 0 && li < 4)
+            if (li >= 0 && li < kMaxStageKeysLayers)
                 keysLayers[static_cast<size_t> (li)].volSlider.setValue (-60.0 + norm * 66.0, juce::sendNotificationSync);
+        }
+        else if (cmd == "lfx")
+        {
+            const int li = a1.getIntValue();
+            if (li >= 0 && li < kMaxStageKeysLayers)
+            {
+                auto& L = keysLayers[static_cast<size_t> (li)];
+                if (a2 == "bus")      L.fxBusBtn.setToggleState (! L.fxBusBtn.getToggleState(), juce::dontSendNotification);
+                else if (a2 == "dly") L.fxDlyBtn.setToggleState (! L.fxDlyBtn.getToggleState(), juce::dontSendNotification);
+                else if (a2 == "rev") L.fxRevBtn.setToggleState (! L.fxRevBtn.getToggleState(), juce::dontSendNotification);
+                syncKeysLayerToTrack (li);
+                markStageDirty();
+                repaint();
+            }
+        }
+        else if (cmd == "addLayer")
+        {
+            setActiveLayerCount (activeLayerCount + 1);
+        }
+        else if (cmd == "remLayer")
+        {
+            setActiveLayerCount (activeLayerCount - 1);
         }
         else if (cmd == "mvol")
         {
@@ -3451,12 +3473,16 @@ private:
             for (const auto& p : curS.patches) snap.patchNames.add (p.name);
         }
         for (const auto& mk : markers) snap.sectionNames.add (mk.name);
-        for (int i = 0; i < 4; ++i)
+        snap.activeLayers = activeLayerCount;
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
             const auto& L = keysLayers[static_cast<size_t> (i)];
             snap.layerOn[static_cast<size_t> (i)]    = L.enableBtn.getToggleState();
             snap.layerVols[static_cast<size_t> (i)]  = juce::jlimit (0, 100, juce::roundToInt (((L.volSlider.getValue() + 60.0) / 66.0) * 100.0));
             snap.layerNames[static_cast<size_t> (i)] = L.title;
+            snap.layerFxBus[static_cast<size_t> (i)] = L.fxBusBtn.getToggleState();
+            snap.layerFxDly[static_cast<size_t> (i)] = L.fxDlyBtn.getToggleState();
+            snap.layerFxRev[static_cast<size_t> (i)] = L.fxRevBtn.getToggleState();
         }
         for (int m = 0; m < 6; ++m)
         {
