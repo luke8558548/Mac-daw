@@ -51,6 +51,8 @@ target_sources(TabLogicDAW PRIVATE
     Source/InspectorView.cpp
     Source/LevelMeterBar.h
     Source/TrackSends.h
+    Source/TrackIcons.h
+    Source/ProStudioDsp.h
     Source/PluginSlotMenu.h
     Source/ArrangementMarkers.h
     Source/SmartControlsView.h
@@ -163,6 +165,8 @@ target_sources(TabLogicLive PRIVATE
     Source/TabLogicLookAndFeel.h
     Source/ArrangementMarkers.h
     Source/TrackSends.h
+    Source/TrackIcons.h
+    Source/ProStudioDsp.h
     Source/PluginSlotMenu.h
     Source/MidiFxPlugin.h
     Source/LevelMeterBar.h

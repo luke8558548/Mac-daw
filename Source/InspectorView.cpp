@@ -4,6 +4,8 @@
 #include "AudioTakesAndFades.h"
 #include "ProsodyPluginRacks.h"
 #include "LogicPluginMapperDialog.h"
+#include "TrackIcons.h"
+#include "ProStudioDsp.h"
 
 #include <cmath>
 
@@ -115,6 +117,24 @@ InspectorView::InspectorView (te::Edit& editToUse)
         }
     };
     addChildComponent (regionFadeBtn);
+
+    regionNormBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    regionNormBtn.setTooltip ("Non-Destructive Peak Normalize Audio Region to -1.0 dB");
+    regionNormBtn.onClick = [this]
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (inspectedClip))
+        {
+            juce::String msg;
+            if (ProsodyProStudio::normalizeAudioClipPeak (*wc, -1.0f, msg))
+            {
+                refreshFromEdit();
+                if (onMixChanged) onMixChanged();
+            }
+            if (onStatusMessage && msg.isNotEmpty())
+                onStatusMessage (msg);
+        }
+    };
+    addChildComponent (regionNormBtn);
 
     regionDelBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kRecordRed.darker (0.45f));
     regionDelBtn.setTooltip ("Delete Selected Audio or MIDI Region (Backspace)");
@@ -318,6 +338,27 @@ InspectorView::InspectorView (te::Edit& editToUse)
                     if (onMixChanged) onMixChanged();
                 }
         };
+        slot.onOptionCopyDelta = [this, s] (int delta)
+        {
+            if (auto* t = getSelectedTrack())
+                if (TabLogicPluginSlots::duplicateTrackAudioFx (edit, *t, s, delta))
+                {
+                    refreshFromEdit();
+                    if (onMixChanged) onMixChanged();
+                }
+        };
+        slot.onRightClickMenu = [this, s, &slot]
+        {
+            if (auto* t = getSelectedTrack())
+            {
+                auto fxs = TabLogicPluginSlots::getTrackAudioFx (*t);
+                auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+                TabLogicPluginSlots::showOccupiedSlotContextMenu (
+                    &slot, edit, t, TabLogicPluginSlots::SlotKind::AudioFx, s, existing,
+                    [&slot] { if (slot.onOpenMenu) slot.onOpenMenu(); },
+                    [this] { refreshFromEdit(); if (onMixChanged) onMixChanged(); });
+            }
+        };
         slot.onOpenMenu = [this, s, &slot]
         {
             if (auto* t = getSelectedTrack())
@@ -517,6 +558,76 @@ InspectorView::InspectorView (te::Edit& editToUse)
     addAndMakeVisible (trackPeakBtn);
     addAndMakeVisible (masterPeakBtn);
 
+    // Pre-Insert Input Gain Trim (-24..+24 dB) & Phase Invert (Ø)
+    trimSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    trimSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    trimSlider.setRange (-24.0, 24.0, 0.5);
+    trimSlider.setDoubleClickReturnValue (true, 0.0);
+    trimSlider.setTooltip ("Pre-Insert Input Gain Trim (-24 to +24 dB, Double-click for 0.0 dB)");
+    trimSlider.onValueChange = [this]
+    {
+        if (isSyncingControls) return;
+        if (auto* t = getSelectedTrack())
+        {
+            const float v = static_cast<float> (trimSlider.getValue());
+            ProsodyProStudio::setTrimDb (edit, *t, v);
+            trimLabel.setText ((v > 0.05f ? "+" : "") + juce::String (v, 1), juce::dontSendNotification);
+            if (onMixChanged) onMixChanged();
+        }
+    };
+    addAndMakeVisible (trimSlider);
+
+    trimLabel.setJustificationType (juce::Justification::centredRight);
+    trimLabel.setFont (TabLogicTheme::lcdFont (8.2f));
+    trimLabel.setColour (juce::Label::textColourId, TabLogicTheme::kMutedCream);
+    addAndMakeVisible (trimLabel);
+
+    phaseBtn.setClickingTogglesState (true);
+    phaseBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    phaseBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.18f));
+    phaseBtn.setTooltip ("Phase Invert / Polarity Flip (Ø) — Pre-Insert");
+    phaseBtn.onClick = [this]
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            const bool inv = phaseBtn.getToggleState();
+            ProsodyProStudio::setPhaseInverted (edit, *t, inv);
+            if (onStatusMessage)
+                onStatusMessage (t->getName() + (inv ? " Phase Inverted (Ø ON)" : " Phase Normal (Ø OFF)"));
+            if (onMixChanged) onMixChanged();
+        }
+    };
+    addAndMakeVisible (phaseBtn);
+
+    // Master Control Room: MONO Check & DIM (-20 dB)
+    monoBtn.setClickingTogglesState (true);
+    monoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    monoBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.15f));
+    monoBtn.setTooltip ("Control Room MONO Check (sums Stereo Out L+R to Mono)");
+    monoBtn.onClick = [this]
+    {
+        const bool m = monoBtn.getToggleState();
+        ProsodyProStudio::setMasterMono (edit, m);
+        if (onStatusMessage)
+            onStatusMessage (m ? "Control Room: MONO Check ON" : "Control Room: Stereo Output");
+        if (onMixChanged) onMixChanged();
+    };
+    addAndMakeVisible (monoBtn);
+
+    dimBtn.setClickingTogglesState (true);
+    dimBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    dimBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2c7aa8));
+    dimBtn.setTooltip ("Control Room DIM (-20 dB monitor attenuation without moving Master Fader)");
+    dimBtn.onClick = [this]
+    {
+        const bool d = dimBtn.getToggleState();
+        ProsodyProStudio::setMasterDim (edit, d);
+        if (onStatusMessage)
+            onStatusMessage (d ? "Control Room: DIM ON (-20 dB)" : "Control Room: DIM OFF");
+        if (onMixChanged) onMixChanged();
+    };
+    addAndMakeVisible (dimBtn);
+
     // Logic Pro Stereo Out "Bnc" (Bounce Stereo Mix to WAV) button!
     masterBncBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark.brighter (0.06f));
     masterBncBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
@@ -680,6 +791,12 @@ void InspectorView::openSettingPresetMenu()
 
     juce::PopupMenu m;
     m.addSectionHeader ("CHANNEL STRIP & MY STUDIO RACKS  (" + t->getName() + ")");
+    m.addItem (102, "Copy Channel Strip Setting");
+    m.addItem (103, "Paste Channel Strip Setting", TabLogicChannelStripPresets::hasClipboard());
+    m.addItem (100, "Save Channel Strip Preset As...");
+    m.addItem (101, "Load Channel Strip Preset (.tlcst)...");
+    m.addItem (108, "Bypass / Enable All Audio FX on Track");
+    m.addSeparator();
     if (! extractedLogic.empty())
     {
         const auto projLabel = edit.state.getProperty ("logicImportedProjectName", "Logic Project").toString();
@@ -820,6 +937,14 @@ void InspectorView::openSettingPresetMenu()
             TabLogicChannelStripPresets::copyTrackToClipboard (*tr);
             if (safeThis->onStatusMessage)
                 safeThis->onStatusMessage ("Copied channel strip setting from '" + tr->getName() + "'");
+        }
+        else if (id == 108)
+        {
+            const bool nowOn = TabLogicPluginSlots::toggleBypassAllAudioFx (*tr);
+            safeThis->refreshFromEdit();
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage (tr->getName() + (nowOn ? ": All Audio FX Enabled" : ": All Audio FX Bypassed"));
         }
         else if (id == 103)
         {
@@ -1158,6 +1283,13 @@ void InspectorView::refreshFromEdit()
         if (! trackStripTitle.isBeingEdited())
             trackStripTitle.setText (t->getName(), juce::dontSendNotification);
 
+        const float trimVal = ProsodyProStudio::getTrimDb (*t);
+        trimSlider.setValue (trimVal, juce::dontSendNotification);
+        trimLabel.setText ((trimVal > 0.05f ? "+" : "") + juce::String (trimVal, 1), juce::dontSendNotification);
+        phaseBtn.setToggleState (ProsodyProStudio::isPhaseInverted (*t), juce::dontSendNotification);
+        monoBtn.setToggleState (ProsodyProStudio::isMasterMono (edit), juce::dontSendNotification);
+        dimBtn.setToggleState  (ProsodyProStudio::isMasterDim  (edit), juce::dontSendNotification);
+
         if (auto* mfx = TabLogicMidiFx::getTrackMidiFx (*t))
             midiFxSlot.setSlotState (mfx->getShortLabel(), true, ! mfx->isEnabled());
         else
@@ -1320,9 +1452,14 @@ void InspectorView::paint (juce::Graphics& g)
     g.fillRoundedRectangle (b, 8.0f);
 
     auto* topTrack = getSelectedTrack();
-    g.setColour (topTrack != nullptr ? TabLogicTheme::colourForTrack (*topTrack, selectedTrackIdx)
-                                     : TabLogicTheme::trackColour (selectedTrackIdx));
+    const auto topCol = topTrack != nullptr ? TabLogicTheme::colourForTrack (*topTrack, selectedTrackIdx)
+                                            : TabLogicTheme::trackColour (selectedTrackIdx);
+    g.setColour (topCol);
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
+
+    if (! iconBounds.isEmpty() && topTrack != nullptr)
+        ProsodyTrackIcons::drawTrackIconBadge (g, ProsodyTrackIcons::resolveIconForTrack (*topTrack),
+                                               iconBounds.toFloat(), topCol, false);
 
     if (! regionCardBounds.isEmpty())
     {
@@ -1398,13 +1535,15 @@ void InspectorView::resized()
     a.removeFromTop (4);
 
     auto topRow = a.removeFromTop (20);
+    iconBounds = topRow.removeFromLeft (20);
+    topRow.removeFromLeft (5);
     settingBtn.setBounds (topRow.removeFromRight (52));
     topRow.removeFromRight (4);
     headerTitle.setBounds (topRow);
 
     // Compact Logic-style Region Inspector Card when a clip is selected!
     const bool showRegion = (inspectedClip != nullptr && getHeight() >= 520);
-    for (auto* c : std::initializer_list<juce::Component*> { &regionNameLabel, &regionLoopBtn, &regionRevBtn, &regionFadeBtn, &regionDelBtn, &regionGainSlider, &regionGainLabel })
+    for (auto* c : std::initializer_list<juce::Component*> { &regionNameLabel, &regionLoopBtn, &regionRevBtn, &regionFadeBtn, &regionNormBtn, &regionDelBtn, &regionGainSlider, &regionGainLabel })
         c->setVisible (showRegion);
     regionCardBounds = {};
     if (showRegion)
@@ -1413,10 +1552,11 @@ void InspectorView::resized()
         regionCardBounds = a.removeFromTop (40);
         auto rc = regionCardBounds.reduced (5, 3);
         auto r1 = rc.removeFromTop (16);
-        regionDelBtn.setBounds  (r1.removeFromRight (26)); r1.removeFromRight (2);
-        regionFadeBtn.setBounds (r1.removeFromRight (30)); r1.removeFromRight (2);
-        regionRevBtn.setBounds  (r1.removeFromRight (26)); r1.removeFromRight (2);
-        regionLoopBtn.setBounds (r1.removeFromRight (32)); r1.removeFromRight (3);
+        regionDelBtn.setBounds  (r1.removeFromRight (24)); r1.removeFromRight (2);
+        regionNormBtn.setBounds (r1.removeFromRight (30)); r1.removeFromRight (2);
+        regionFadeBtn.setBounds (r1.removeFromRight (28)); r1.removeFromRight (2);
+        regionRevBtn.setBounds  (r1.removeFromRight (24)); r1.removeFromRight (2);
+        regionLoopBtn.setBounds (r1.removeFromRight (28)); r1.removeFromRight (3);
         regionNameLabel.setBounds (r1);
         rc.removeFromTop (2);
         auto r2 = rc;
@@ -1450,7 +1590,7 @@ void InspectorView::resized()
         if (show)
         {
             a.removeFromTop (3);
-            fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (18));
+            fxSlots[static_cast<size_t> (s)].setBounds (a.removeFromTop (22).reduced (10, 0));
         }
     }
 
@@ -1471,6 +1611,13 @@ void InspectorView::resized()
     auto rightStrip = a;
 
     trackStripTitle.setBounds (leftStrip.removeFromTop (14));
+    leftStrip.removeFromTop (2);
+    auto trimRow = leftStrip.removeFromTop (16);
+    phaseBtn.setBounds (trimRow.removeFromRight (18));
+    trimRow.removeFromRight (2);
+    trimLabel.setBounds (trimRow.removeFromRight (26));
+    trimRow.removeFromRight (2);
+    trimSlider.setBounds (trimRow);
     leftStrip.removeFromTop (3);
     busKnobBank.setBounds (leftStrip.removeFromTop (busKnobBank.getPreferredHeight()));
     leftStrip.removeFromTop (4);
@@ -1532,6 +1679,8 @@ void InspectorView::resized()
         auxMuteBtn.setBounds (auxMsRow.removeFromLeft (abw));
         auxMsRow.removeFromLeft (4);
         auxSoloBtn.setBounds (auxMsRow);
+        monoBtn.setVisible (false);
+        dimBtn.setVisible (false);
         masterBncBtn.setVisible (false);
         rightStrip.removeFromBottom (3);
     }
@@ -1543,6 +1692,8 @@ void InspectorView::resized()
         auxSoloBtn.setVisible (false);
         masterLufsLabel.setVisible (true);
         masterAssistBtn.setVisible (true);
+        monoBtn.setVisible (true);
+        dimBtn.setVisible (true);
         masterBncBtn.setVisible (true);
 
         masterStripTitle.setBounds (rightStrip.removeFromTop (14));
@@ -1562,6 +1713,12 @@ void InspectorView::resized()
             }
         }
         masterBncBtn.setBounds (rightStrip.removeFromBottom (21));
+        rightStrip.removeFromBottom (3);
+        auto crRow = rightStrip.removeFromBottom (17);
+        const int crW = (crRow.getWidth() - 3) / 2;
+        monoBtn.setBounds (crRow.removeFromLeft (crW));
+        crRow.removeFromLeft (3);
+        dimBtn.setBounds (crRow);
         rightStrip.removeFromBottom (3);
     }
 
@@ -1587,6 +1744,21 @@ void InspectorView::resized()
 
 void InspectorView::mouseDown (const juce::MouseEvent& e)
 {
+    if (! iconBounds.isEmpty() && iconBounds.contains (e.getPosition()))
+    {
+        if (auto* t = getSelectedTrack())
+        {
+            juce::Component::SafePointer<InspectorView> safeThis (this);
+            ProsodyTrackIcons::showIconPicker (*t, localAreaToGlobal (iconBounds), [safeThis]
+            {
+                if (safeThis == nullptr) return;
+                safeThis->repaint();
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+            });
+            return;
+        }
+    }
+
     if (! dynBadgeBounds.isEmpty() && dynBadgeBounds.contains (e.getPosition()))
     {
         if (auto* t = getSelectedTrack())

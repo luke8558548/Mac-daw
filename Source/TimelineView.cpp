@@ -12,6 +12,8 @@
 #include "StudioProWorkflows.h"
 #include "PluginSlotMenu.h"
 #include "LogicProjectImporter.h"
+#include "TrackIcons.h"
+#include "ChannelStripPresets.h"
 
 #include <cmath>
 
@@ -55,7 +57,7 @@ TimelineView::TimelineView (te::Edit& editToUse)
 
     autoIconBtn.onClick   = [this] { toggleAutomation(); };
     flexIconBtn.onClick   = [this] { toggleFlexView(); };
-    globalIconBtn.onClick = [this] { toggleTempoTrack(); };
+    globalIconBtn.onClick = [this] { showGlobalTracksMenu (globalIconBtn.getScreenBounds()); };
     snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
     snapIconBtn.onClick   = [this] { setSnapToGrid (! snapToGrid); };
     addAndMakeVisible (autoIconBtn);
@@ -2281,10 +2283,64 @@ void TimelineView::timerCallback()
             }
             const float dbL = hm.client->getAndClearAudioLevel (0).dB;
             const float dbR = hm.client->getAndClearAudioLevel (1).dB;
-            const float nL = juce::jlimit (0.0f, 1.0f, (dbL + 60.0f) / 66.0f);
-            const float nR = juce::jlimit (0.0f, 1.0f, (dbR + 60.0f) / 66.0f);
-            hm.normL = juce::jmax (nL, hm.normL - 0.055f);
-            hm.normR = juce::jmax (nR, hm.normR - 0.055f);
+            const float nL = headerVolDbToNorm (dbL);
+            const float nR = headerVolDbToNorm (dbR);
+            hm.normL = juce::jmax (nL, hm.normL - 0.052f);
+            hm.normR = juce::jmax (nR, hm.normR - 0.052f);
+
+            const float pk = juce::jmax (nL, nR);
+            if (pk >= hm.peakHold)
+            {
+                hm.peakHold = pk;
+                hm.peakHoldTicks = 28;
+            }
+            else if (hm.peakHoldTicks > 0)
+            {
+                --hm.peakHoldTicks;
+            }
+            else
+            {
+                hm.peakHold = juce::jmax (0.0f, hm.peakHold - 0.025f);
+            }
+            if (dbL > 0.0f || dbR > 0.0f)
+                hm.clipped = true;
+
+            // Software Instrument MIDI activity pulse LED (active MIDI notes at playhead or live instrument output)
+            if (! TabLogicPluginSlots::isAudioTrack (*tr))
+            {
+                bool midiHit = false;
+                if (edit.getTransport().isPlaying())
+                {
+                    for (auto* c : tr->getClips())
+                    {
+                        if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                        {
+                            const double cStart = mc->getPosition().getStart().inSeconds();
+                            const double cEnd   = mc->getPosition().getEnd().inSeconds();
+                            if (curSec >= cStart && curSec <= cEnd)
+                            {
+                                const double curBeat = edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (curSec)).inBeats();
+                                const double clipBeat0 = edit.tempoSequence.toBeats (mc->getPosition().getStart()).inBeats();
+                                const double localBeat = curBeat - clipBeat0;
+                                for (auto* n : mc->getSequence().getNotes())
+                                {
+                                    const double nb = n->getStartBeat().inBeats();
+                                    if (localBeat >= nb && localBeat <= nb + juce::jmax (0.15, n->getLengthBeats().inBeats()))
+                                    {
+                                        midiHit = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (midiHit) break;
+                    }
+                }
+                if (midiHit || pk > 0.08f)
+                    hm.midiActivity = 1.0f;
+                else
+                    hm.midiActivity = juce::jmax (0.0f, hm.midiActivity - 0.14f);
+            }
         }
     }
     // Smooth page-follow when playhead plays or records past the right edge of the visible window!
@@ -2300,7 +2356,7 @@ void TimelineView::timerCallback()
 
     autoIconBtn.setToggleState (showAutomation, juce::dontSendNotification);
     flexIconBtn.setToggleState (showFlexView, juce::dontSendNotification);
-    globalIconBtn.setToggleState (showTempoTrack, juce::dontSendNotification);
+    globalIconBtn.setToggleState (showTempoTrack || showSigTrack || showChordTrack || markerEditUnlocked, juce::dontSendNotification);
     snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
     repaint();
 }
@@ -3437,7 +3493,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (getMarkerSnapBtnBounds().contains (e.position))
+    if (markerEditUnlocked && getMarkerSnapBtnBounds().contains (e.position))
     {
         markerSnapToBar = ! markerSnapToBar;
         if (onStatusMessage)
@@ -3446,9 +3502,16 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         repaint();
         return;
     }
-    if (getAddMarkerBtnBounds().contains (e.position))
+    if (markerEditUnlocked && getAddMarkerBtnBounds().contains (e.position))
     {
         addMarkerAtPlayhead();
+        return;
+    }
+    // Clicking the 'MARKERS v' header opens the Logic-style Global Tracks dropdown (Markers + Tempo + Sig + Chords)!
+    if (e.position.x < kHeaderW && e.position.y >= markerY && e.position.y < getTempoLaneY())
+    {
+        juce::Rectangle<int> hdrR (0, static_cast<int> (markerY), static_cast<int> (kHeaderW), static_cast<int> (kMarkerH));
+        showGlobalTracksMenu (localAreaToGlobal (hdrR));
         return;
     }
     if (showTempoTrack && getAddTempoBtnBounds().contains (e.position))
@@ -3509,8 +3572,35 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
 
         if (e.mods.isPopupMenu())
         {
+            if (! markerEditUnlocked)
+            {
+                juce::Rectangle<int> ptR (static_cast<int> (e.position.x), static_cast<int> (e.position.y), 2, 2);
+                showGlobalTracksMenu (localAreaToGlobal (ptR));
+                return;
+            }
             selectedMarkerIdx = hitMk;
             showMarkerContextMenu (hitMk, clickedBar);
+            repaint();
+            return;
+        }
+
+        // When Marker Editing is locked (default Logic-style view), clicking a marker cleanly jumps playhead without accidental edits!
+        if (! markerEditUnlocked)
+        {
+            if (hitMk >= 0)
+            {
+                const auto markers = ArrangementMarkers::loadFromEdit (edit);
+                if (hitMk < static_cast<int> (markers.size()))
+                {
+                    selectedMarkerIdx = hitMk;
+                    edit.getTransport().setPosition (
+                        te::TimePosition::fromSeconds ((markers[static_cast<size_t> (hitMk)].getStartBar() - 1.0) * secPerBar));
+                }
+            }
+            else
+            {
+                edit.getTransport().setPosition (te::TimePosition::fromSeconds (sec));
+            }
             repaint();
             return;
         }
@@ -3670,13 +3760,27 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 return;
             }
 
+            const float stackHdrH = getTrackStackHeaderH (*track);
             if (e.mods.isPopupMenu())
             {
+                const float hdrLocalY = localY - stackHdrH;
+                if (e.position.x >= 7.0f && e.position.x <= 32.0f
+                    && hdrLocalY >= 3.0f && hdrLocalY <= 28.0f)
+                {
+                    juce::Rectangle<int> localIconR (9, static_cast<int> (rowY + stackHdrH + 5.5f), 20, 20);
+                    juce::Component::SafePointer<TimelineView> safeThis (this);
+                    ProsodyTrackIcons::showIconPicker (*track, localAreaToGlobal (localIconR), [safeThis]
+                    {
+                        if (safeThis == nullptr) return;
+                        if (safeThis->onMixChanged) safeThis->onMixChanged();
+                        safeThis->repaint();
+                    });
+                    return;
+                }
                 showTrackHeaderContextMenu (ti);
                 return;
             }
 
-            const float stackHdrH = getTrackStackHeaderH (*track);
             if (stackHdrH > 0.5f && localY < stackHdrH)
             {
                 const int sBus = ProsodySummingStacks::getMemberStackBusIndex (*track);
@@ -3863,10 +3967,30 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                     repaint();
                     return;
                 }
-                const float volX = 112.0f;
+                const float volX = 111.0f;
                 const float volW = juce::jmax (38.0f, kHeaderW - volX - 46.0f);
                 if (e.position.x >= volX - 4.0f && e.position.x <= volX + volW + 6.0f)
                 {
+                    // Clear clip LED if clicked while clipped
+                    if (auto* lm = track->getLevelMeterPlugin())
+                    {
+                        auto itM = headerMeters.find (&lm->measurer);
+                        if (itM != headerMeters.end() && itM->second.clipped)
+                            itM->second.clipped = false;
+                    }
+                    // Option+Click -> instant Unity 0.0 dB reset (Logic Pro standard!)
+                    if (e.mods.isAltDown())
+                    {
+                        if (auto* vp = track->getVolumePlugin())
+                        {
+                            const float prevDb = vp->getVolumeDb();
+                            vp->setVolumeDb (0.0f);
+                            ProsodyTrackGroups::propagateVolumeDelta (edit, *track, 0.0f - prevDb);
+                        }
+                        if (onMixChanged) onMixChanged();
+                        repaint();
+                        return;
+                    }
                     // Start smooth relative weighted drag (no sudden volume jump on click!)
                     dragMode = DragMode::HeaderVolume;
                     draggedTrackIdx = ti;
@@ -4708,6 +4832,42 @@ void TimelineView::commitInlineRename (bool applyChange)
         repaint();
 }
 
+void TimelineView::showGlobalTracksMenu (juce::Rectangle<int> anchorScreen)
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("GLOBAL TRACKS (MARKERS & TEMPO)");
+    m.addItem (1, "Unlock Arrangement Marker Editing", true, markerEditUnlocked);
+    m.addItem (2, "Add Arrangement Marker at Playhead   M");
+    m.addItem (3, markerSnapToBar ? "Marker Snap: Bar Lines (Click for Free)"
+                                  : "Marker Snap: Free (Click for Bar Lines)");
+    m.addSeparator();
+    m.addItem (4, "Show Global Tempo Track   G", true, showTempoTrack);
+    m.addItem (5, "Add Tempo Change at Playhead", showTempoTrack);
+    m.addItem (6, "Show Global Time Signature Track", true, showSigTrack);
+    m.addItem (7, "Show Global Chord Track", true, showChordTrack);
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (anchorScreen), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if (id == 1)
+        {
+            safeThis->markerEditUnlocked = ! safeThis->markerEditUnlocked;
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage (safeThis->markerEditUnlocked
+                    ? "Markers unlocked for editing (drag, resize, double-click, + add)"
+                    : "Markers locked (view & click-to-jump only)");
+            safeThis->repaint();
+        }
+        else if (id == 2) safeThis->addMarkerAtPlayhead();
+        else if (id == 3) { safeThis->markerSnapToBar = ! safeThis->markerSnapToBar; safeThis->repaint(); }
+        else if (id == 4) safeThis->toggleTempoTrack();
+        else if (id == 5) safeThis->addTempoPointAtPlayhead();
+        else if (id == 6) safeThis->toggleSignatureTrack();
+        else if (id == 7) safeThis->toggleChordTrack();
+    });
+}
+
 void TimelineView::showTrackHeaderContextMenu (int trackIdx)
 {
     auto tracks = TrackSendsState::getMusicalTracks (edit);
@@ -4718,11 +4878,23 @@ void TimelineView::showTrackHeaderContextMenu (int trackIdx)
     juce::PopupMenu m;
     m.addSectionHeader (track->getName());
     m.addItem (1, "Rename Track...   Shift+Return");
+    m.addItem (7, "Change Track Icon...");
+    {
+        juce::PopupMenu csMenu;
+        csMenu.addItem (301, "Copy Channel Strip Setting");
+        csMenu.addItem (302, "Paste Channel Strip Setting", TabLogicChannelStripPresets::hasClipboard());
+        csMenu.addSeparator();
+        csMenu.addItem (303, "Save Channel Strip Preset As...");
+        csMenu.addItem (304, "Load Channel Strip Preset (.tlcst)...");
+        csMenu.addSeparator();
+        csMenu.addItem (305, "Bypass / Enable All Audio FX");
+        m.addSubMenu ("Channel Strip Setting", csMenu);
+    }
     m.addItem (2, "Reset Volume to 0.0 dB");
 
     juce::PopupMenu colMenu;
     const int curColIdx = static_cast<int> (track->state.getProperty ("tabLogicColour", -1));
-    colMenu.addItem (100, "Default Colour", true, curColIdx < 0);
+    colMenu.addItem (100, "Auto Colour (Match Icon / Name)", true, curColIdx < 0);
     colMenu.addSeparator();
     for (int ci = 0; ci < 10; ++ci)
         colMenu.addItem (101 + ci, TabLogicTheme::trackPaletteName (ci), true, curColIdx == ci);
@@ -4761,6 +4933,58 @@ void TimelineView::showTrackHeaderContextMenu (int trackIdx)
         if (id == 1)
         {
             safeThis->beginRenameTrack (trackIdx);
+        }
+        else if (id == 7)
+        {
+            const float rowY = safeThis->getTrackRowY (trackIdx, curTracks);
+            const float stackH = safeThis->getTrackStackHeaderH (*tr);
+            juce::Rectangle<int> localIconR (9, static_cast<int> (rowY + stackH + 5.5f), 20, 20);
+            ProsodyTrackIcons::showIconPicker (*tr, safeThis->localAreaToGlobal (localIconR), [safeThis]
+            {
+                if (safeThis == nullptr) return;
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                safeThis->repaint();
+            });
+        }
+        else if (id == 301)
+        {
+            TabLogicChannelStripPresets::copyTrackToClipboard (*tr);
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage ("Copied Channel Strip Setting from '" + tr->getName() + "'");
+        }
+        else if (id == 302)
+        {
+            juce::String msg;
+            TabLogicChannelStripPresets::pasteClipboardToTrack (safeThis->edit, *tr, &msg);
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+            safeThis->repaint();
+        }
+        else if (id == 303)
+        {
+            TabLogicChannelStripPresets::showSavePresetDialog (*tr, [safeThis] (const juce::String& msg)
+            {
+                if (safeThis != nullptr && safeThis->onStatusMessage && msg.isNotEmpty())
+                    safeThis->onStatusMessage (msg);
+            });
+        }
+        else if (id == 304)
+        {
+            TabLogicChannelStripPresets::showLoadPresetFileChooser (safeThis->edit, *tr, [safeThis] (const juce::String& msg)
+            {
+                if (safeThis == nullptr) return;
+                if (safeThis->onMixChanged) safeThis->onMixChanged();
+                if (safeThis->onStatusMessage && msg.isNotEmpty()) safeThis->onStatusMessage (msg);
+                safeThis->repaint();
+            });
+        }
+        else if (id == 305)
+        {
+            const bool nowOn = TabLogicPluginSlots::toggleBypassAllAudioFx (*tr);
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage (tr->getName() + (nowOn ? ": All Audio FX Enabled" : ": All Audio FX Bypassed"));
+            safeThis->repaint();
         }
         else if (id == 2)
         {
@@ -4824,9 +5048,11 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
     const float gridX   = getEffectiveHeaderW();
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
-    // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar!
+    // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar (only when unlocked)!
     if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
+        if (! markerEditUnlocked)
+            return;
         const int hitMk = findMarkerAt (e.position, gridX, gridW);
         if (hitMk >= 0)
         {
@@ -4867,6 +5093,21 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
             {
                 if (auto* vp = tracks[ti]->getVolumePlugin())
                     vp->setPan (0.0f);
+                if (onMixChanged) onMixChanged();
+                repaint();
+                return;
+            }
+            // Double-click Grid Volume Slider -> instant Unity 0.0 dB snap!
+            const float stackH = getTrackStackHeaderH (*tracks[ti]);
+            const float hdrLocalY = localY - stackH;
+            if (hdrLocalY >= 39.0f && hdrLocalY <= 62.0f && e.position.x >= 108.0f && e.position.x <= kHeaderW - 4.0f)
+            {
+                if (auto* vp = tracks[ti]->getVolumePlugin())
+                {
+                    const float prevDb = vp->getVolumeDb();
+                    vp->setVolumeDb (0.0f);
+                    ProsodyTrackGroups::propagateVolumeDelta (edit, *tracks[ti], 0.0f - prevDb);
+                }
                 if (onMixChanged) onMixChanged();
                 repaint();
                 return;

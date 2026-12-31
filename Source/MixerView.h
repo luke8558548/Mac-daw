@@ -67,6 +67,7 @@ private:
         juce::Colour accent;
 
         juce::Label nameLabel;
+        juce::Rectangle<int> iconBounds;
         juce::Label auxInputBadge;
         juce::Rectangle<int> eqThumbBounds;
         TabLogicPluginSlots::SlotButton midiFxSlot;
@@ -128,6 +129,8 @@ private:
         ProsodyVolumeSlider fader;
         LevelMeterBar meter { true };
         juce::Label dbLabel;
+        juce::TextButton monoBtn { "MONO" };
+        juce::TextButton dimBtn  { "DIM" };
         std::function<void ()> onAuxAdded;
         std::function<void ()> onMasterFxChanged;
         std::function<void (int actionId)> onOpenMasteringAssistant;

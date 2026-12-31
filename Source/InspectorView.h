@@ -73,6 +73,7 @@ private:
     float trackPeakHoldDb    = -60.0f;
     float masterPeakHoldDb   = -60.0f;
 
+    juce::Rectangle<int> iconBounds;
     juce::Label headerTitle;
     juce::TextButton settingBtn { "Setting" };
 
@@ -82,6 +83,7 @@ private:
     juce::TextButton regionLoopBtn { "Loop" };
     juce::TextButton regionRevBtn  { "Rev" };
     juce::TextButton regionFadeBtn { "Fade" };
+    juce::TextButton regionNormBtn { "Norm" };
     juce::TextButton regionDelBtn  { "Del" };
     juce::Slider     regionGainSlider;
     juce::Label      regionGainLabel;
@@ -98,8 +100,11 @@ private:
     TabLogicOutputRow   outputRow;
     juce::TextButton    groupBtn { "Group" };
 
-    // Selected track strip (Pan Wheel -> Creative Colour-Coded Bus Knobs -> Tall Fader!)
+    // Selected track strip (Pre-Insert Input Trim + Phase Ø -> Bus Knobs -> Pan Wheel -> Tall Fader!)
     juce::Label trackStripTitle;
+    juce::Slider     trimSlider;
+    juce::Label      trimLabel { {}, "0.0" };
+    juce::TextButton phaseBtn  { juce::String::fromUTF8 ("\xc3\x98") };
     TabLogicPanWheel trackPanWheel;
     TabLogicBusKnobBank busKnobBank;
     ProsodyVolumeSlider trackFader;
@@ -122,6 +127,8 @@ private:
     LevelMeterBar masterMeter { true };
     juce::Label masterDbLabel;
     juce::TextButton masterPeakBtn { "-inf" };
+    juce::TextButton monoBtn       { "MONO" };
+    juce::TextButton dimBtn        { "DIM" };
     juce::TextButton masterBncBtn  { "Bnc" };
     juce::TextButton auxMuteBtn { "M" };
     juce::TextButton auxSoloBtn { "S*" };

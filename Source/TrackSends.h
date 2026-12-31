@@ -1156,6 +1156,22 @@ public:
 
         for (int i = 0; i < visCount; ++i)
             paintSlot (g, i);
+
+        // Visual drag-and-drop Bus Swap highlight!
+        if (didReorderDrag && reorderingSlot >= 0)
+        {
+            auto srcR = getCellBounds (reorderingSlot).toFloat().reduced (1.0f);
+            g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.35f));
+            g.drawRoundedRectangle (srcR, 4.0f, 1.2f);
+            if (reorderHoverTarget >= 0 && reorderHoverTarget != reorderingSlot)
+            {
+                auto dstR = getCellBounds (reorderHoverTarget).toFloat().reduced (1.0f);
+                g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.22f));
+                g.fillRoundedRectangle (dstR, 4.0f);
+                g.setColour (TabLogicTheme::kAmberTape);
+                g.drawRoundedRectangle (dstR, 4.0f, 1.8f);
+            }
+        }
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -1229,11 +1245,40 @@ public:
             return;
         }
 
+        if (assigned)
+        {
+            // Click to open Bus Menu, or Drag onto another send slot to swap their order on the chain!
+            reorderingSlot = idx;
+            reorderDragStart = e.getPosition();
+            didReorderDrag = false;
+            reorderHoverTarget = -1;
+            return;
+        }
+
         openBusMenu (idx);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (reorderingSlot >= 0 && boundTrack != nullptr)
+        {
+            if (! didReorderDrag && e.getPosition().getDistanceFrom (reorderDragStart) >= 6)
+                didReorderDrag = true;
+            if (didReorderDrag)
+            {
+                const int target = slotAt (e.getPosition());
+                if (target != reorderHoverTarget)
+                {
+                    reorderHoverTarget = target;
+                    setMouseCursor (target >= 0 && target != reorderingSlot
+                                        ? juce::MouseCursor::DraggingHandCursor
+                                        : juce::MouseCursor::NormalCursor);
+                    repaint();
+                }
+            }
+            return;
+        }
+
         if (draggingSlot < 0 || boundTrack == nullptr) return;
         const int dy = dragStartY - e.y;
         if (std::abs (dy) >= 2) hasDragged = true;
@@ -1243,6 +1288,33 @@ public:
 
     void mouseUp (const juce::MouseEvent&) override
     {
+        if (reorderingSlot >= 0)
+        {
+            const int src = reorderingSlot;
+            const int dst = reorderHoverTarget;
+            const bool dragged = didReorderDrag;
+            reorderingSlot = -1;
+            reorderHoverTarget = -1;
+            didReorderDrag = false;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+
+            if (dragged && boundTrack != nullptr && dst >= 0 && dst != src
+                && dst < TrackSendsState::kMaxSendSlots && src < TrackSendsState::kMaxSendSlots)
+            {
+                auto st = TrackSendsState::loadFromTrack (*boundTrack);
+                std::swap (st.slots[static_cast<size_t> (src)], st.slots[static_cast<size_t> (dst)]);
+                TrackSendsState::saveToTrack (*boundTrack, st);
+                refreshFromTrack();
+                if (onSendChanged) onSendChanged();
+            }
+            else if (! dragged)
+            {
+                openBusMenu (src);
+            }
+            repaint();
+            return;
+        }
+
         if (draggingSlot >= 0)
         {
             draggingSlot = -1;
@@ -1490,6 +1562,12 @@ private:
     void openBusMenu (int idx)
     {
         if (boundTrack == nullptr) return;
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        if (lastMenuClosedSlot == idx && (nowMs - lastMenuClosedMs) < 300.0)
+        {
+            lastMenuClosedSlot = -1;
+            return;
+        }
         const auto& cur = state.slots[static_cast<size_t> (idx)];
         const int curBus = cur.busIndex;
 
@@ -1547,6 +1625,11 @@ private:
         juce::Component::SafePointer<TabLogicBusKnobBank> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safeThis, safeTrack, idx] (int id)
         {
+            if (safeThis != nullptr)
+            {
+                safeThis->lastMenuClosedSlot = idx;
+                safeThis->lastMenuClosedMs = juce::Time::getMillisecondCounterHiRes();
+            }
             if (safeThis == nullptr || safeTrack == nullptr || id == 0) return;
             const int prevAuxCount = TrackSendsState::getAuxBusTracks (safeTrack->edit).size();
             auto st = TrackSendsState::loadFromTrack (*safeTrack);
@@ -1620,6 +1703,12 @@ private:
     int dragStartY = 0;
     double dragStartDb = -10.0;
     bool hasDragged = false;
+    int reorderingSlot = -1;
+    int reorderHoverTarget = -1;
+    juce::Point<int> reorderDragStart;
+    bool didReorderDrag = false;
+    int lastMenuClosedSlot = -1;
+    double lastMenuClosedMs = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TabLogicBusKnobBank)
 };

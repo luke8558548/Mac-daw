@@ -14,6 +14,8 @@
 #include "ProsodyModulatorPlugin.h"
 #include "MelodyneAraIntegration.h"
 #include "StudioProWorkflows.h"
+#include "TrackIcons.h"
+#include "ProStudioDsp.h"
 
 #include <array>
 #include <cmath>
@@ -43,6 +45,8 @@ namespace
         kFileExportMidiAll,
         kFileExportMidiTrack,
         kFileSendToLive,
+        kFileStudioNotes,
+        kFileAudioPool,
         kFileRevealSync,
         kFileAudioSettings,
         kFileRigAuto,
@@ -62,6 +66,8 @@ namespace
         kEditRedo,
         kEditUndoHistory,
         kEditStripSilence,
+        kEditTabTransient,
+        kEditNormalizeClip,
         kEditSelectAllNotes,
         kEditSplitAtPlayhead,
         kEditGlueClips,
@@ -84,6 +90,9 @@ namespace
         kTrackBounceInPlace,
         kTrackCrossfadeAudio,
         kTrackCreateStack,
+        kTrackSetupCueMix,
+        kTrackToggleMono,
+        kTrackToggleDim,
         kTrackVersionNewEmpty,
         kTrackVersionDuplicate,
         kTrackModDuck,
@@ -200,6 +209,7 @@ MainComponent::MainComponent()
     TabLogicMidiControlPlugin::registerWithEngine (engine);
     engine.getPluginManager().createBuiltInType<TabLogicMetronomePlugin>();
     engine.getPluginManager().createBuiltInType<ProsodyModulatorPlugin>();
+    ProsodyProStudio::registerBuiltInPlugins (engine);
     engine.getPluginManager().createBuiltInType<ProsodyMasterAnalyzerPlugin>();
 
     // Start with a clean, uncluttered project (zero placeholder MIDI clips!)
@@ -377,11 +387,44 @@ MainComponent::MainComponent()
     {
         if (quickCopilotBar != nullptr)
         {
-            if (quickCopilotBar->isVisible()) quickCopilotBar->setVisible (false);
-            else                              quickCopilotBar->openAndFocus();
+            if (quickCopilotBar->isVisible())
+            {
+                quickCopilotBar->setVisible (false);
+                jarvisOrb.setActive (false);
+            }
+            else
+            {
+                quickCopilotBar->toFront (true);
+                quickCopilotBar->openAndFocus();
+                jarvisOrb.setActive (true, "Copilot Ready — speak or type a command");
+            }
         }
     };
     addAndMakeVisible (quickAiBtn);
+
+    jarvisOrb.onClick = [this]
+    {
+        if (jarvisStatusBtn.isVisible())
+        {
+            setBottomPane (BottomPane::AiStudio);
+            if (aiAssistantView) aiAssistantView->setActiveTab (AiAssistantView::AiTab::Jarvis);
+        }
+        else if (quickCopilotBar != nullptr)
+        {
+            if (quickCopilotBar->isVisible())
+            {
+                quickCopilotBar->setVisible (false);
+                jarvisOrb.setActive (false);
+            }
+            else
+            {
+                quickCopilotBar->toFront (true);
+                quickCopilotBar->openAndFocus();
+                jarvisOrb.setActive (true, "Copilot Ready — speak or type a command");
+            }
+        }
+    };
+    addAndMakeVisible (jarvisOrb);
 
     mixWatchdogBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
     mixWatchdogBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kPlayBtnTop);
@@ -692,6 +735,7 @@ void MainComponent::buildWorkspaceViews()
     };
     aiAssistantView->onJarvisProgress = [this] (const juce::String& label, bool isRunning, bool isBackground)
     {
+        jarvisOrb.setActive (isRunning || (quickCopilotBar != nullptr && quickCopilotBar->isVisible()), label);
         if (label.isEmpty())
         {
             jarvisStatusBtn.setVisible (false);
@@ -1380,6 +1424,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
             rigMenu.addItem (kFileRemapInputs,        "Auto-Remap Track Inputs (Ch 1-8) to Active Rig");
             m.addSubMenu ("Audio Interface Rig", rigMenu);
         }
+        m.addItem (kFileStudioNotes,   "Studio Session & Track Notes...");
+        m.addItem (kFileAudioPool,     "Audio Pool & Unused Media Cleanup...");
         m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
         m.addItem (kFileAudioSettings, "Audio / MIDI Settings...   Cmd+,");
     }
@@ -1392,6 +1438,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSeparator();
         m.addSectionHeader ("CLIPS & NOTES");
         m.addItem (kEditSelectAllNotes,  "Select All Notes in Editor   Cmd+A");
+        m.addItem (kEditTabTransient,    "Tab to Next Audio Transient   Tab");
+        m.addItem (kEditNormalizeClip,   "Normalize Selected Audio Clip (-1.0 dB Peak)");
         m.addItem (kEditSplitAtPlayhead, "Split Clip at Playhead   Cmd+T");
         m.addItem (kEditGlueClips,       "Glue Track MIDI Clips   Cmd+J");
         m.addItem (kEditStripSilence,    "Smart Strip Silence (Auto-Trim Bleed on Selected Audio)");
@@ -1511,6 +1559,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet DAW Mixer & Editor)...");
         m.addItem (kViewCommandPalette,      "Quick Command Palette...   Cmd+Shift+P");
         m.addItem (kViewShortcuts,           "Keyboard Shortcuts Cheat Sheet...   Cmd+Shift+?");
+        m.addItem (kFileStudioNotes,         "Studio Session & Track Notes...");
+        m.addItem (kTrackSetupCueMix,        "Setup Artist Cue / Headphone Mix (Pre-Fader Bus 3)");
+        m.addItem (kTrackToggleMono,         "Control Room: MONO Check",             true, ProsodyProStudio::isMasterMono (*edit));
+        m.addItem (kTrackToggleDim,          "Control Room: DIM (-20 dB)",           true, ProsodyProStudio::isMasterDim (*edit));
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
         m.addSectionHeader ("ARRANGEMENT & OVERLAYS");
@@ -1684,6 +1736,28 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             break;
         }
         case kFilePullMix:        onPullTabletMix(); break;
+        case kFileStudioNotes:
+        {
+            auto trs = TrackSendsState::getMusicalTracks (*edit);
+            auto* tr = (selectedTrackIdx >= 0 && selectedTrackIdx < trs.size()) ? trs[selectedTrackIdx] : nullptr;
+            ProsodyProStudio::showStudioNotesDialog (this, *edit, tr, [this]
+            {
+                syncStatusLabel.setText ("Saved Studio Session & Track Notes", juce::dontSendNotification);
+            });
+            break;
+        }
+        case kFileAudioPool:
+        {
+            const auto editFile = edit->editFileRetriever ? edit->editFileRetriever() : juce::File();
+            const auto projDir = editFile.existsAsFile()
+                                    ? editFile.getParentDirectory()
+                                    : syncRootDir;
+            ProsodyProStudio::showAudioPoolDialog (this, *edit, projDir, [this] (const juce::String& msg)
+            {
+                syncStatusLabel.setText (msg, juce::dontSendNotification);
+            });
+            break;
+        }
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
         case kFileRigAuto:
@@ -1755,6 +1829,40 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kEditSelectAllNotes:   pianoRollView->selectAllNotes(); break;
         case kEditSplitAtPlayhead:  pianoRollView->splitAtPlayhead(); timelineView->repaint(); break;
         case kEditGlueClips:        pianoRollView->glueTrackClips();  timelineView->repaint(); break;
+        case kEditTabTransient:
+        {
+            auto trs = TrackSendsState::getMusicalTracks (*edit);
+            if (selectedTrackIdx >= 0 && selectedTrackIdx < trs.size())
+            {
+                const double curSec = edit->getTransport().getPosition().inSeconds();
+                const double hit = ProsodyProStudio::findNextTransientOnTrack (*trs[selectedTrackIdx], curSec, false);
+                if (hit >= 0.0)
+                {
+                    edit->getTransport().setPosition (te::TimePosition::fromSeconds (hit));
+                    timelineView->repaint();
+                    syncStatusLabel.setText ("Tab-to-Transient -> " + juce::String (hit, 3) + "s", juce::dontSendNotification);
+                }
+                else
+                    syncStatusLabel.setText ("No further audio transients on '" + trs[selectedTrackIdx]->getName() + "'", juce::dontSendNotification);
+            }
+            break;
+        }
+        case kEditNormalizeClip:
+        {
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (timelineView->getSelectedClip()))
+            {
+                juce::String msg;
+                if (ProsodyProStudio::normalizeAudioClipPeak (*wc, -1.0f, msg))
+                {
+                    inspectorView->refreshFromEdit();
+                    timelineView->repaint();
+                }
+                syncStatusLabel.setText (msg, juce::dontSendNotification);
+            }
+            else
+                syncStatusLabel.setText ("Select an audio clip first to normalize.", juce::dontSendNotification);
+            break;
+        }
         case kEditStripSilence:
             if (curTrack != nullptr)
             {
@@ -1915,6 +2023,33 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kViewToggleAiStudio:      toggleBottomPane (BottomPane::AiStudio); break;
         case kViewStudioRemoteInfo:    showStudioRemoteInfoDialog(); break;
         case kViewCommandPalette:      openCommandPalette(); break;
+        case kTrackSetupCueMix:
+        {
+            const auto msg = ProsodyProStudio::setupArtistCueMix (*edit);
+            inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            timelineView->repaint();
+            syncStatusLabel.setText (msg, juce::dontSendNotification);
+            break;
+        }
+        case kTrackToggleMono:
+        {
+            const bool next = ! ProsodyProStudio::isMasterMono (*edit);
+            ProsodyProStudio::setMasterMono (*edit, next);
+            inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            syncStatusLabel.setText (next ? "Control Room: MONO Check ON" : "Control Room: Stereo Output", juce::dontSendNotification);
+            break;
+        }
+        case kTrackToggleDim:
+        {
+            const bool next = ! ProsodyProStudio::isMasterDim (*edit);
+            ProsodyProStudio::setMasterDim (*edit, next);
+            inspectorView->refreshFromEdit();
+            if (mixerView) mixerView->rebuildStrips();
+            syncStatusLabel.setText (next ? "Control Room: DIM ON (-20 dB)" : "Control Room: DIM OFF", juce::dontSendNotification);
+            break;
+        }
         case kViewShortcuts:           ProsodyShortcutsOverlay::showShortcutsDialog (this); break;
         case kViewLoadReferenceTrack:  loadReferenceTrack(); break;
         case kViewToggleReferenceAB:   toggleReferenceAB(); break;
@@ -2463,6 +2598,13 @@ void MainComponent::openCommandPalette()
         { "Export All Tracks as Stems (Dry)... ",   "File",      [this] { onExportAllStems (false); } },
         { "Undo History...",                        "Edit",      [this] { menuItemSelected (kEditUndoHistory, 1); } },
         { "Smart Strip Silence (Auto-Trim Bleed)",  "Audio",     [this] { menuItemSelected (kEditStripSilence, 1); } },
+        { "Tab to Next Audio Transient [Tab]",      "Audio",     [this] { menuItemSelected (kEditTabTransient, 1); } },
+        { "Normalize Selected Audio Clip (-1 dB)",  "Audio",     [this] { menuItemSelected (kEditNormalizeClip, 1); } },
+        { "Control Room: Toggle MONO Check",        "Mix",       [this] { menuItemSelected (kTrackToggleMono, 4); } },
+        { "Control Room: Toggle DIM (-20 dB)",      "Mix",       [this] { menuItemSelected (kTrackToggleDim, 4); } },
+        { "Setup Artist Cue / Headphone Mix",       "Mix",       [this] { menuItemSelected (kTrackSetupCueMix, 4); } },
+        { "Studio Session & Track Notes...",        "File",      [this] { menuItemSelected (kFileStudioNotes, 0); } },
+        { "Audio Pool & Unused Media Cleanup...",   "File",      [this] { menuItemSelected (kFileAudioPool, 0); } },
         { "Keyboard Shortcuts Cheat Sheet...",      "Help",      [this] { ProsodyShortcutsOverlay::showShortcutsDialog (this); } },
         { "Toggle Global Time Signature Track",     "View",      [this] { menuItemSelected (kViewToggleSigTrack, 4); } },
         { "Audio / MIDI Device Settings...",        "Settings",  [this] { if (pluginHostView) pluginHostView->openAudioSettings(); } },
@@ -2524,7 +2666,8 @@ void MainComponent::openCommandPalette()
             {
                 auto fn = allCmds[static_cast<size_t> (filtered[static_cast<size_t> (r)])].run;
                 closeSelf();
-                if (fn) fn();
+                if (fn)
+                    juce::MessageManager::callAsync (std::move (fn));
             }
         }
 
@@ -2573,6 +2716,7 @@ void MainComponent::openCommandPalette()
     opts.content.setOwned (new PalettePanel (std::move (cmds)));
     opts.dialogTitle = "Prosody Studio - Quick Command Palette (Cmd+Shift+P)";
     opts.dialogBackgroundColour = TabLogicTheme::kForestBg;
+    opts.componentToCentreAround = this;
     opts.escapeKeyTriggersCloseButton = true;
     opts.useNativeTitleBar = true;
     opts.resizable = false;
@@ -3215,7 +3359,9 @@ void MainComponent::onPlayToggle()
     }
     else
     {
+        const double startSec = transport.getPosition().inSeconds();
         transport.play (false);
+        ProsodyProStudio::chaseMidiNotesAtPosition (*edit, startSec);
     }
     updateToolbarStates();
 }
@@ -4251,8 +4397,17 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         {
             if (quickCopilotBar != nullptr)
             {
-                if (quickCopilotBar->isVisible()) quickCopilotBar->setVisible (false);
-                else                              quickCopilotBar->openAndFocus();
+                if (quickCopilotBar->isVisible())
+                {
+                    quickCopilotBar->setVisible (false);
+                    jarvisOrb.setActive (false);
+                }
+                else
+                {
+                    quickCopilotBar->toFront (true);
+                    quickCopilotBar->openAndFocus();
+                    jarvisOrb.setActive (true, "Copilot Ready — speak or type a command");
+                }
             }
             return true;
         }
@@ -4357,6 +4512,24 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     }
 
     if (key == juce::KeyPress::spaceKey)  { onPlayToggle(); return true; }
+    if (key.getKeyCode() == juce::KeyPress::tabKey)
+    {
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (selectedTrackIdx >= 0 && selectedTrackIdx < trs.size())
+        {
+            const bool backwards = key.getModifiers().isShiftDown();
+            const double curSec = edit->getTransport().getPosition().inSeconds();
+            const double hit = ProsodyProStudio::findNextTransientOnTrack (*trs[selectedTrackIdx], curSec, backwards);
+            if (hit >= 0.0)
+            {
+                edit->getTransport().setPosition (te::TimePosition::fromSeconds (hit));
+                timelineView->repaint();
+                syncStatusLabel.setText ((backwards ? "Prev Transient -> " : "Tab-to-Transient -> ") + juce::String (hit, 3) + "s",
+                                         juce::dontSendNotification);
+                return true;
+            }
+        }
+    }
     if (key.getKeyCode() == juce::KeyPress::returnKey && key.getModifiers().isShiftDown()) { timelineView->beginRenameTrack (selectedTrackIdx); return true; }
     if (key == juce::KeyPress::returnKey) { onRewindToStart(); return true; }
     if (c == 'r' && key.getModifiers().isShiftDown()) { captureRecentMidiNotes(); return true; }
@@ -4723,13 +4896,15 @@ void MainComponent::resized()
 
     lcdBounds = header.withSizeKeepingCentre (juce::jlimit (220, 340, header.getWidth()), 40);
 
-    // 4. Bottom status bar with clickable Quick Command Palette, AI Voice Copilot & Live Jarvis Pill
-    auto footer = area.removeFromBottom (24).reduced (12, 2);
-    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (400, footer.getWidth() * 35 / 100)));
+    // 4. Bottom status bar with clickable Quick Command Palette, AI Voice Copilot & Live Blue J.A.R.V.I.S. Orb
+    auto footer = area.removeFromBottom (26).reduced (12, 2);
+    shortcutHintLabel.setBounds (footer.removeFromRight (juce::jmin (380, footer.getWidth() * 34 / 100)));
     footer.removeFromRight (6);
     cmdPaletteBtn.setBounds (footer.removeFromRight (156).reduced (0, 1));
     footer.removeFromRight (6);
     quickAiBtn.setBounds (footer.removeFromRight (114).reduced (0, 1));
+    footer.removeFromRight (5);
+    jarvisOrb.setBounds (footer.removeFromRight (24).withSizeKeepingCentre (24, 24));
     footer.removeFromRight (6);
     mixWatchdogBtn.setBounds (footer.removeFromRight (88).reduced (0, 1));
     footer.removeFromRight (6);
@@ -4793,6 +4968,8 @@ void MainComponent::resized()
     {
         const int cw = juce::jmin (680, getWidth() - 40);
         quickCopilotBar->setBounds ((getWidth() - cw) / 2, getHeight() - 134, cw, 100);
+        if (quickCopilotBar->isVisible())
+            quickCopilotBar->toFront (false);
     }
     if (welcomeOverlay != nullptr)
         welcomeOverlay->setBounds (getLocalBounds());
@@ -4947,11 +5124,6 @@ void MainComponent::publishStudioRemoteSnapshot()
     auto tracks = TrackSendsState::getMusicalTracks (*edit);
     snap.selectedTrackIdx = juce::jlimit (0, juce::jmax (0, tracks.size() - 1), selectedTrackIdx);
 
-    static const char* kFallbackHex[8] = {
-        "#46B5D8", "#9B66E0", "#E08B3E", "#46C77C",
-        "#D96357", "#E5C14B", "#36C9B8", "#B56EF5"
-    };
-
     snap.tracks.reserve (static_cast<size_t> (tracks.size()));
     for (int i = 0; i < tracks.size(); ++i)
     {
@@ -4960,10 +5132,9 @@ void MainComponent::publishStudioRemoteSnapshot()
         StudioRemoteServer::TrackSnap tsSnap;
         tsSnap.index = i;
         tsSnap.name = t->getName().isNotEmpty() ? t->getName() : ("Track " + juce::String (i + 1));
-        const auto col = t->getColour();
-        tsSnap.colourHex = (col.getAlpha() > 16)
-            ? ("#" + col.toDisplayString (false))
-            : juce::String (kFallbackHex[i % 8]);
+        const auto col = TabLogicTheme::colourForTrack (*t, i);
+        tsSnap.colourHex = "#" + col.toDisplayString (false);
+        tsSnap.iconKey = ProsodyTrackIcons::infoFor (ProsodyTrackIcons::resolveIconForTrack (*t)).key;
         tsSnap.isMidi = ! TabLogicPluginSlots::isAudioTrack (*t);
         if (auto* vp = t->getVolumePlugin())
         {

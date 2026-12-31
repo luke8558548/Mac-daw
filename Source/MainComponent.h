@@ -464,6 +464,7 @@ private:
     juce::TextButton quickAiBtn      { "AI Voice  Cmd+/" };
     juce::TextButton mixWatchdogBtn  { "MIX OK" };
     juce::TextButton jarvisStatusBtn { "Jarvis Ready" };
+    ProsodyJarvisOrb jarvisOrb;
     std::unique_ptr<StudioQuickCopilotBar> quickCopilotBar;
     juce::Label shortcutHintLabel;
     juce::Rectangle<int> focusTrayBounds;

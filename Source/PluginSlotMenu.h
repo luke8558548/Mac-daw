@@ -44,6 +44,7 @@ namespace TabLogicPluginSlots
         int  dragStartY = 0;
         int  dragStartX = 0;
         bool didDragReorder = false;
+        bool dragCopyMode = false;
         bool draggingMix = false;
         float mixStartNorm = 1.0f;
         te::AutomatableParameter::Ptr mixParam;
@@ -51,7 +52,9 @@ namespace TabLogicPluginSlots
         std::function<void ()> onOpenGui;
         std::function<void ()> onToggleBypass;
         std::function<void ()> onOpenMenu;
+        std::function<void ()> onRightClickMenu;
         std::function<void (int deltaSteps)> onReorderDelta;
+        std::function<void (int deltaSteps)> onOptionCopyDelta;
 
         /** LUNA-style inline Wet/Dry Mix binding: auto-detects the plugin's Mix/Dry-Wet parameter! */
         void bindMixPlugin (te::Plugin* p)
@@ -230,20 +233,64 @@ namespace TabLogicPluginSlots
             if (hoverGlow > 0.01f)
                 bg = bg.brighter (0.12f * hoverGlow);
 
-            // Option 1 Botanical Analog hardware module faceplate gradient
-            juce::ColourGradient grad (bg.brighter (0.07f), b.getX(), b.getY(),
-                                       bg.darker (0.10f),   b.getX(), b.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRoundedRectangle (b, 4.0f);
-
-            // Subtle 1px top specular highlight on occupied hardware slots
-            if (hasPlugin)
+            // 500-Series Hardware Rack Module faceplate gradient + recessed rack mounting ears!
+            if (kind == SlotKind::AudioFx)
             {
-                g.setColour (juce::Colours::white.withAlpha (0.09f));
-                g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 3.0f, b.getRight() - 3.0f);
+                // Dark recessed rack rails on left & right edges
+                g.setColour (TabLogicTheme::kForestBg.darker (0.45f));
+                g.fillRoundedRectangle (b, 3.5f);
+
+                // Inner raised rack module faceplate (slightly inset horizontally for authentic rack-stack silhouette)
+                auto face = b.reduced (hasPlugin ? 3.5f : 2.5f, 0.5f);
+                juce::ColourGradient grad (bg.brighter (hasPlugin ? 0.11f : 0.04f), face.getX(), face.getY(),
+                                           bg.darker   (hasPlugin ? 0.12f : 0.08f), face.getX(), face.getBottom(), false);
+                g.setGradientFill (grad);
+                g.fillRoundedRectangle (face, 3.0f);
+
+                // Tiny brushed-metal rack mount screws on left/right ears for occupied FX modules!
+                if (hasPlugin)
+                {
+                    g.setColour (TabLogicTheme::kCreamText.withAlpha (0.28f));
+                    g.fillEllipse (b.getX() + 1.0f, b.getCentreY() - 1.0f, 2.0f, 2.0f);
+                    g.fillEllipse (b.getRight() - 3.0f, b.getCentreY() - 1.0f, 2.0f, 2.0f);
+
+                    // Category-coded hardware module accent bar on left edge of faceplate
+                    const auto low = labelText.toLowerCase();
+                    juce::Colour catAccent (0xff66d687);
+                    if (low.contains ("eq") || low.contains ("pro-q") || low.contains ("pultec") || low.contains ("1073"))
+                        catAccent = juce::Colour (0xff46b5d8);
+                    else if (low.contains ("verb") || low.contains ("valhalla") || low.contains ("room") || low.contains ("plate") || low.contains ("hall"))
+                        catAccent = juce::Colour (0xffb56ef5);
+                    else if (low.contains ("delay") || low.contains ("echo"))
+                        catAccent = juce::Colour (0xff4dd0e1);
+                    else if (low.contains ("sat") || low.contains ("tape") || low.contains ("tube") || low.contains ("drive") || low.contains ("dist") || low.contains ("chorus") || low.contains ("flang"))
+                        catAccent = TabLogicTheme::kAmberTape;
+                    else if (low.contains ("comp") || low.contains ("1176") || low.contains ("la-2a") || low.contains ("ssl") || low.contains ("limit"))
+                        catAccent = juce::Colour (0xffe89c3e);
+
+                    g.setColour (isBypassed ? TabLogicTheme::kMutedCream.withAlpha (0.25f) : catAccent.withAlpha (0.90f));
+                    g.fillRoundedRectangle (face.getX() + 0.5f, face.getY() + 2.0f, 2.5f, face.getHeight() - 4.0f, 1.0f);
+
+                    // Crisp 1px top brushed metallic highlight
+                    g.setColour (juce::Colours::white.withAlpha (0.12f));
+                    g.drawHorizontalLine (static_cast<int> (face.getY() + 1.0f), face.getX() + 3.0f, face.getRight() - 3.0f);
+                }
+            }
+            else
+            {
+                juce::ColourGradient grad (bg.brighter (0.07f), b.getX(), b.getY(),
+                                           bg.darker (0.10f),   b.getX(), b.getBottom(), false);
+                g.setGradientFill (grad);
+                g.fillRoundedRectangle (b, 4.0f);
+
+                if (hasPlugin)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.09f));
+                    g.drawHorizontalLine (static_cast<int> (b.getY() + 1.0f), b.getX() + 3.0f, b.getRight() - 3.0f);
+                }
             }
 
-            auto textArea = getLocalBounds().reduced (5, 0);
+            auto textArea = getLocalBounds().reduced (kind == SlotKind::AudioFx ? 8 : 5, 0);
             if (hasPlugin)
             {
                 // Glowing phosphor hardware status LED (click left edge to bypass!)
@@ -385,12 +432,26 @@ namespace TabLogicPluginSlots
                 g.fillRoundedRectangle (b, 4.0f);
             }
 
-            // Drag-to-reorder visual indicator on Audio FX slots!
+            // Drag-to-reorder / Option+Drag-to-copy visual indicator on Audio FX slots!
             if (didDragReorder && dragDeltaSteps != 0)
             {
-                g.setColour (TabLogicTheme::kAmberTape);
+                const juce::Colour col = dragCopyMode ? juce::Colour (0xff4ef5a8) : TabLogicTheme::kAmberTape;
+                g.setColour (col.withAlpha (0.20f));
+                g.fillRoundedRectangle (b, 4.0f);
+                g.setColour (col);
+                g.drawRoundedRectangle (b, 4.0f, 1.4f);
                 const float lineY = (dragDeltaSteps < 0) ? (b.getY() + 1.0f) : (b.getBottom() - 1.0f);
-                g.fillRect (b.getX() + 2.0f, lineY - 1.0f, b.getWidth() - 4.0f, 2.5f);
+                g.fillRect (b.getX() + 2.0f, lineY - 1.2f, b.getWidth() - 4.0f, 2.6f);
+
+                const juce::String badge = juce::String (dragCopyMode ? "COPY " : "MOVE ")
+                                         + (dragDeltaSteps < 0 ? "^" : "v")
+                                         + juce::String (std::abs (dragDeltaSteps));
+                g.setColour (TabLogicTheme::kForestBg.withAlpha (0.90f));
+                auto br = juce::Rectangle<float> (b.getRight() - 48.0f, b.getCentreY() - 6.5f, 44.0f, 13.0f);
+                g.fillRoundedRectangle (br, 3.0f);
+                g.setColour (col);
+                g.setFont (TabLogicTheme::lcdFont (8.0f));
+                g.drawText (badge, br.toNearestInt(), juce::Justification::centred);
             }
         }
 
@@ -417,6 +478,7 @@ namespace TabLogicPluginSlots
             dragStartX = e.x;
             dragDeltaSteps = 0;
             didDragReorder = false;
+            dragCopyMode = e.mods.isAltDown();
             draggingMix = false;
             if (mixParam != nullptr)
                 mixStartNorm = mixParam->getCurrentNormalisedValue();
@@ -436,10 +498,16 @@ namespace TabLogicPluginSlots
                     repaint();
                     return;
                 }
-                if (! draggingMix && onReorderDelta != nullptr && std::abs (dy) >= 12)
+                if (! draggingMix && (onReorderDelta != nullptr || onOptionCopyDelta != nullptr) && std::abs (dy) >= 6)
                 {
                     didDragReorder = true;
-                    dragDeltaSteps = (dy < 0) ? -1 : 1;
+                    dragCopyMode = e.mods.isAltDown();
+                    const int pitch = juce::jmax (18, getHeight() + 3);
+                    int steps = static_cast<int> (std::round (static_cast<float> (dy) / static_cast<float> (pitch)));
+                    if (steps == 0)
+                        steps = (dy < 0) ? -1 : 1;
+                    dragDeltaSteps = juce::jlimit (-4, 4, steps);
+                    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
                     repaint();
                 }
             }
@@ -447,22 +515,29 @@ namespace TabLogicPluginSlots
 
         void mouseUp (const juce::MouseEvent& e) override
         {
+            setMouseCursor (juce::MouseCursor::NormalCursor);
             if (draggingMix)
             {
                 draggingMix = false;
                 repaint();
                 return;
             }
-            if (didDragReorder && dragDeltaSteps != 0 && onReorderDelta != nullptr)
+            if (didDragReorder && dragDeltaSteps != 0)
             {
                 const int steps = dragDeltaSteps;
+                const bool copy = dragCopyMode;
                 didDragReorder = false;
+                dragCopyMode = false;
                 dragDeltaSteps = 0;
                 repaint();
-                onReorderDelta (steps);
+                if (copy && onOptionCopyDelta != nullptr)
+                    onOptionCopyDelta (steps);
+                else if (onReorderDelta != nullptr)
+                    onReorderDelta (steps);
                 return;
             }
             didDragReorder = false;
+            dragCopyMode = false;
             dragDeltaSteps = 0;
 
             if (! getLocalBounds().contains (e.getPosition()))
@@ -480,6 +555,14 @@ namespace TabLogicPluginSlots
                 return;
             }
 
+            // Right-click occupied slot -> instant Logic Pro Context Menu (Delete / Bypass / Copy / Paste / Duplicate / Replace!)
+            if (e.mods.isPopupMenu())
+            {
+                if (onRightClickMenu) onRightClickMenu();
+                else if (onOpenMenu)  onOpenMenu();
+                return;
+            }
+
             // Direct left power-dot click OR Option-click toggles Bypass cleanly like Logic Pro 11!
             if (e.mods.isAltDown() || e.x <= 14)
             {
@@ -487,7 +570,7 @@ namespace TabLogicPluginSlots
                 return;
             }
 
-            if (e.mods.isPopupMenu() || e.x >= getWidth() - 18)
+            if (e.x >= getWidth() - 18)
             {
                 if (onOpenMenu) onOpenMenu();
                 return;
@@ -632,22 +715,13 @@ namespace TabLogicPluginSlots
         else
         {
             if (hayContainsAny (hay, {
-                    "darkglass", "parallax", "ampeg", "svt", "b-15", "bass amp",
-                    "bass rider", "rbass", "maxxbass", "loair", "sansamp", "sub-bass",
-                    "subbass", "aguilar", "gallien", "markbass" }))
-                return "Bass";
-
-            if (isGuitarAmpOrRigPlugin (hay))
-                return "Guitar";
-
-            if (hayContainsAny (hay, {
                     "melodyne", "waves tune", "auto-tune", "autotune", "avox",
                     "topline vocal", "mantra", "nectar", "vocal", "vox", "deesser",
                     "de-esser", "sibilance", "doubler", "harmony", "harmonizer",
                     "pitch", "formant", "alterboy", "silk vocal", "fresh air",
                     "breath", "rvox", "voice", "antares", "celemony", "metatune",
                     "ovox" }))
-                return "Vocals";
+                return "Vocal";
 
             if (hayContainsAny (hay, {
                     "ozone", "pro-l", "l1 ", "l2 ", "l3", "tg mastering", "mastering",
@@ -670,7 +744,7 @@ namespace TabLogicPluginSlots
                     "pro-mb", "pro-g", "c4", "c6", "shadow hills", "varimu",
                     "tube-tech", "cl 1b", "transient", "smack", "expander",
                     "bus comp", "ssl g", "vca", "fet", "opto" }))
-                return "Dynamics";
+                return "Compressor";
 
             if (hayContainsAny (hay, {
                     "delay", "h-delay", "echo", "galaxy tape", "re-201", "echoboy",
@@ -689,23 +763,29 @@ namespace TabLogicPluginSlots
 
             if (hayContainsAny (hay, {
                     "chorus", "flang", "phas", "tremolo", "vibrato", "rotary",
-                    "leslie", "brigade", "studio d", "dimension", "tape", "studer",
-                    "ampex", "oxide", "verve analog", "rc-20", "saturn", "decapitator",
-                    "saturat", "warmth", "lo-fi", "lofi", "vinyl", "cassette",
-                    "kramer", "j37", "panman", "autopan", "microshift", "widener",
-                    "s1 ", "imager", "stereo", "uni-vibe", "ring mod", "bitcrush",
-                    "console", "channel strip", "preamp", "tube", "exciter" }))
-                return "Mod/Tape";
+                    "leslie", "brigade", "studio d", "dimension", "panman",
+                    "autopan", "microshift", "widener", "s1 ", "imager",
+                    "stereo", "uni-vibe", "ring mod" }))
+                return "Modulation";
+
+            if (hayContainsAny (hay, {
+                    "tape", "studer", "ampex", "oxide", "verve analog", "rc-20",
+                    "saturn", "decapitator", "saturat", "warmth", "lo-fi", "lofi",
+                    "vinyl", "cassette", "kramer", "j37", "bitcrush", "console",
+                    "channel strip", "preamp", "tube", "exciter", "overdrive", "distort" }))
+                return "Saturation";
 
             return "Other";
         }
     }
 
-    inline juce::StringArray getCategoriesForKind (SlotKind kind)
+    inline juce::StringArray getCategoriesForKind (SlotKind kind, bool isAuxBus = false)
     {
         if (kind == SlotKind::Instrument)
             return { "All", "Keys", "Guitar", "Bass", "Synths", "Pads", "Drums", "Strings", "Other" };
-        return { "All", "Guitar", "Bass", "Vocals", "EQ", "Dynamics", "Reverb", "Delay", "Mod/Tape", "Master" };
+        if (isAuxBus)
+            return { "All", "Reverb", "Delay", "Modulation", "Saturation", "EQ", "Compressor", "Master" };
+        return { "All", "EQ", "Compressor", "Reverb", "Delay", "Modulation", "Saturation", "Vocal", "Master" };
     }
 
     inline bool pluginMatchesCategory (const juce::PluginDescription& d, SlotKind kind, const juce::String& category)
@@ -1332,8 +1412,12 @@ namespace TabLogicPluginSlots
                 return a.name.compareIgnoreCase (b.name) < 0;
             });
 
+            isAuxBusTarget = (track != nullptr && static_cast<int> (track->state.getProperty ("auxBusIndex", -1)) >= 0);
+
             // Title & count
-            titleLabel.setText (kind == SlotKind::Instrument ? "INSTRUMENTS" : "AUDIO FX & AMPS", juce::dontSendNotification);
+            titleLabel.setText (kind == SlotKind::Instrument ? "INSTRUMENTS"
+                                : (isAuxBusTarget ? "BUS FX" : "AUDIO FX"),
+                                juce::dontSendNotification);
             titleLabel.setFont (TabLogicTheme::uiFont (11.5f, true));
             titleLabel.setColour (juce::Label::textColourId,
                                   kind == SlotKind::Instrument ? TabLogicTheme::kPlaySurfaceBdr.brighter (0.45f)
@@ -1491,7 +1575,9 @@ namespace TabLogicPluginSlots
             searchBox.setTextToShowWhenEmpty (
                 kind == SlotKind::Instrument
                     ? "Search instruments, roles, or genres (e.g. keys, guitar, bass, worship, 80s)..."
-                    : "Search FX, guitar amps, vocals, or genres (e.g. guitar amp, morgan, reverb, 1176)...",
+                    : (isAuxBusTarget
+                        ? "Search Bus FX (e.g. reverb, valhalla, delay, echo, chorus, saturation, tape, comp)..."
+                        : "Search Audio FX (e.g. pro-q, 1176, reverb, delay, chorus, saturation, vocal)..."),
                 TabLogicTheme::kMutedCream.withAlpha (0.65f));
             searchBox.setColour (juce::TextEditor::backgroundColourId, TabLogicTheme::kForestBg);
             searchBox.setColour (juce::TextEditor::textColourId, TabLogicTheme::kCreamText);
@@ -1513,8 +1599,8 @@ namespace TabLogicPluginSlots
             styleRowTag (vibeRowLabel, "VIBE");
             styleRowTag (favRowLabel,  "FAVS");
 
-            // Musical Role / Category pills
-            for (const auto& c : getCategoriesForKind (kind))
+            // Musical Role / Category pills (Aux Bus strips omit Guitar/Bass/Vocals!)
+            for (const auto& c : getCategoriesForKind (kind, isAuxBusTarget))
             {
                 auto* b = new juce::TextButton (c);
                 b->onClick = [this, c]
@@ -1692,11 +1778,19 @@ namespace TabLogicPluginSlots
             catRowLabel.setBounds (catRow.removeFromLeft (38));
             layoutProportionalPills (catRow, categoryButtons, 3);
 
-            // Genre / Vibe / Guitar-Amp Style row
-            a.removeFromTop (5);
-            auto vibeRow = a.removeFromTop (22);
-            vibeRowLabel.setBounds (vibeRow.removeFromLeft (38));
-            layoutProportionalPills (vibeRow, vibeButtons, 3);
+            // Genre / Vibe row (Instruments only — removed for Audio FX so the rack picker stays clean!)
+            if (kind == SlotKind::Instrument && ! vibeButtons.isEmpty())
+            {
+                vibeRowLabel.setVisible (true);
+                a.removeFromTop (5);
+                auto vibeRow = a.removeFromTop (22);
+                vibeRowLabel.setBounds (vibeRow.removeFromLeft (38));
+                layoutProportionalPills (vibeRow, vibeButtons, 3);
+            }
+            else
+            {
+                vibeRowLabel.setVisible (false);
+            }
 
             // 1-Click Favorites row (context-aware!)
             if (! quickStockBtns.isEmpty())
@@ -1787,8 +1881,14 @@ namespace TabLogicPluginSlots
         void rebuildVibeButtons()
         {
             vibeButtons.clear();
-            vibeRowLabel.setText ((kind == SlotKind::AudioFx && selectedCategory == "Guitar") ? "AMPS" : "VIBE",
-                                  juce::dontSendNotification);
+            if (kind == SlotKind::AudioFx)
+            {
+                selectedVibe = "All";
+                vibeRowLabel.setVisible (false);
+                return;
+            }
+            vibeRowLabel.setVisible (true);
+            vibeRowLabel.setText ("VIBE", juce::dontSendNotification);
             for (const auto& v : getVibesForSelection (kind, selectedCategory))
             {
                 auto* b = new juce::TextButton (v);
@@ -2267,6 +2367,42 @@ namespace TabLogicPluginSlots
         juce::Label countLabel;
         juce::TextButton fmtBestBtn { "Best" };
         juce::TextButton fmtVst3Btn { "VST3" };
+    public:
+        ~PluginPickerPopover() override
+        {
+            if (anchorButtonRef != nullptr)
+            {
+                lastClosedAnchor() = anchorButtonRef;
+                lastClosedTimeMs() = juce::Time::getMillisecondCounterHiRes();
+            }
+        }
+
+        static juce::Component*& lastClosedAnchor()
+        {
+            static juce::Component* p = nullptr;
+            return p;
+        }
+        static double& lastClosedTimeMs()
+        {
+            static double t = 0.0;
+            return t;
+        }
+        static bool shouldToggleCloseFor (juce::Component* targetButton)
+        {
+            if (targetButton == nullptr) return false;
+            const double elapsed = juce::Time::getMillisecondCounterHiRes() - lastClosedTimeMs();
+            if (lastClosedAnchor() == targetButton && elapsed >= 0.0 && elapsed < 320.0)
+            {
+                lastClosedAnchor() = nullptr;
+                return true;
+            }
+            return false;
+        }
+
+        juce::Component* anchorButtonRef = nullptr;
+
+    private:
+        bool isAuxBusTarget = false;
         juce::TextButton fmtAuBtn   { "AU" };
         juce::TextButton fmtAllBtn  { "All" };
 
@@ -2302,10 +2438,14 @@ namespace TabLogicPluginSlots
                                     std::function<void (SlotKind)> onBrowseFullList,
                                     std::function<void ()> onChanged)
     {
+        if (PluginPickerPopover::shouldToggleCloseFor (targetButton))
+            return;
+
         auto content = std::make_unique<PluginPickerPopover> (
             edit, &track, kind, existingInSlot,
             std::move (onBrowseFullList),
             std::move (onChanged));
+        content->anchorButtonRef = targetButton;
 
         auto anchor = targetButton != nullptr ? targetButton->getScreenBounds()
                                               : juce::Rectangle<int> (200, 200, 40, 24);
@@ -2461,16 +2601,164 @@ namespace TabLogicPluginSlots
         return true;
     }
 
+    /** Static clipboard for Logic-style Copy / Paste Plug-in Setting across any slot or track! */
+    inline juce::ValueTree& copiedPluginState()
+    {
+        static juce::ValueTree clip;
+        return clip;
+    }
+
+    /** Clones an Audio FX plugin (with exact settings) and inserts it at fxSlotIdx + deltaSteps (Logic Option+Drag!). */
+    inline bool duplicateTrackAudioFx (te::Edit& edit, te::AudioTrack& track, int fxSlotIdx, int deltaSteps = 1)
+    {
+        auto fxs = getTrackAudioFx (track);
+        if (fxSlotIdx < 0 || fxSlotIdx >= fxs.size())
+            return false;
+
+        auto* srcPlug = fxs[fxSlotIdx];
+        if (srcPlug == nullptr) return false;
+        srcPlug->flushPluginStateToValueTree();
+        auto copyTree = srcPlug->state.createCopy();
+        copyTree.removeProperty (te::IDs::id, nullptr);
+
+        const int targetSlot = juce::jlimit (0, fxs.size(), fxSlotIdx + (deltaSteps >= 0 ? deltaSteps : (deltaSteps + 1)));
+        int insertListIdx = track.pluginList.indexOf (srcPlug) + 1;
+        if (targetSlot < fxs.size())
+            insertListIdx = track.pluginList.indexOf (fxs[targetSlot]);
+        else if (! fxs.isEmpty())
+            insertListIdx = track.pluginList.indexOf (fxs.getLast()) + 1;
+
+        if (auto newPlug = edit.getPluginCache().createNewPlugin (copyTree))
+        {
+            track.pluginList.insertPlugin (newPlug, insertListIdx, nullptr);
+            edit.restartPlayback();
+            return true;
+        }
+        return false;
+    }
+
+    /** 1-click Bypass / Enable all Audio FX plugins on a track (classic Logic/Pro Tools Mix A/B!). */
+    inline bool toggleBypassAllAudioFx (te::AudioTrack& track)
+    {
+        auto fxs = getTrackAudioFx (track);
+        if (fxs.isEmpty()) return false;
+        bool anyEnabled = false;
+        for (auto* p : fxs)
+            if (p != nullptr && p->isEnabled()) { anyEnabled = true; break; }
+        for (auto* p : fxs)
+            if (p != nullptr) p->setEnabled (! anyEnabled);
+        return ! anyEnabled;
+    }
+
+    /** Instant Logic Pro–style Right-Click Context Menu on any occupied Plugin Slot (Delete, Bypass, Copy/Paste, Duplicate, Move, Replace!). */
+    inline void showOccupiedSlotContextMenu (juce::Component* targetButton,
+                                             te::Edit& edit,
+                                             te::AudioTrack* track,
+                                             SlotKind kind,
+                                             int fxSlotIdx,
+                                             te::ExternalPlugin* existing,
+                                             std::function<void ()> onReplacePicker,
+                                             std::function<void ()> onChanged)
+    {
+        if (existing == nullptr) return;
+        const bool isFx = (kind == SlotKind::AudioFx && track != nullptr && fxSlotIdx >= 0);
+        const int numFx = isFx ? getTrackAudioFx (*track).size() : 0;
+
+        juce::PopupMenu m;
+        m.addSectionHeader (existing->getName());
+        m.addItem (1, "Open Plug-in Window");
+        m.addItem (2, existing->isEnabled() ? "Bypass Plug-in   (Opt+Click)" : "Enable Plug-in   (Opt+Click)");
+        m.addSeparator();
+        m.addItem (3, "Copy Plug-in Setting");
+        m.addItem (4, "Paste Plug-in Setting", copiedPluginState().isValid());
+        if (isFx)
+        {
+            m.addItem (5, "Duplicate Plug-in   (Opt+Drag)");
+            m.addSeparator();
+            m.addItem (6, "Move Up in Chain",   fxSlotIdx > 0);
+            m.addItem (7, "Move Down in Chain", fxSlotIdx + 1 < numFx);
+        }
+        m.addSeparator();
+        m.addItem (8, "Replace Plug-in...");
+        m.addItem (9, "Delete / Remove Plug-in");
+
+        auto safePlug  = te::ExternalPlugin::Ptr (existing);
+        auto safeTrack = te::AudioTrack::Ptr (track);
+        auto anchor = targetButton != nullptr ? targetButton->getScreenBounds() : juce::Rectangle<int>();
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (anchor),
+                         [&edit, safePlug, safeTrack, fxSlotIdx, onReplacePicker, onChanged] (int id)
+        {
+            if (id == 0 || safePlug == nullptr) return;
+            if (id == 1)
+            {
+                showPluginGuiWhenReady (safePlug);
+            }
+            else if (id == 2)
+            {
+                safePlug->setEnabled (! safePlug->isEnabled());
+                if (onChanged) onChanged();
+            }
+            else if (id == 3)
+            {
+                safePlug->flushPluginStateToValueTree();
+                copiedPluginState() = safePlug->state.createCopy();
+                copiedPluginState().removeProperty (te::IDs::id, nullptr);
+            }
+            else if (id == 4 && copiedPluginState().isValid() && safeTrack != nullptr)
+            {
+                const int idx = safeTrack->pluginList.indexOf (safePlug.get());
+                auto pasteTree = copiedPluginState().createCopy();
+                pasteTree.removeProperty (te::IDs::id, nullptr);
+                if (auto pasted = edit.getPluginCache().createNewPlugin (pasteTree))
+                {
+                    safePlug->deleteFromParent();
+                    safeTrack->pluginList.insertPlugin (pasted, juce::jmax (0, idx), nullptr);
+                    edit.restartPlayback();
+                    if (onChanged) onChanged();
+                }
+            }
+            else if (id == 5 && safeTrack != nullptr)
+            {
+                if (duplicateTrackAudioFx (edit, *safeTrack, fxSlotIdx, 1))
+                    if (onChanged) onChanged();
+            }
+            else if (id == 6 && safeTrack != nullptr)
+            {
+                if (reorderTrackAudioFx (edit, *safeTrack, fxSlotIdx, -1))
+                    if (onChanged) onChanged();
+            }
+            else if (id == 7 && safeTrack != nullptr)
+            {
+                if (reorderTrackAudioFx (edit, *safeTrack, fxSlotIdx, 1))
+                    if (onChanged) onChanged();
+            }
+            else if (id == 8)
+            {
+                if (onReplacePicker) onReplacePicker();
+            }
+            else if (id == 9)
+            {
+                safePlug->deleteFromParent();
+                edit.restartPlayback();
+                if (onChanged) onChanged();
+            }
+        });
+    }
+
     /** Launches the Search Plug-ins popover targeting Stereo Out (Master Bus Audio FX)! */
     inline void showMasterPluginSlotMenu (juce::Component* targetButton,
                                           te::Edit& edit,
                                           te::ExternalPlugin* existingInSlot,
                                           std::function<void ()> onChanged)
     {
+        if (PluginPickerPopover::shouldToggleCloseFor (targetButton))
+            return;
+
         auto content = std::make_unique<PluginPickerPopover> (
             edit, nullptr, SlotKind::AudioFx, existingInSlot,
             nullptr,
             std::move (onChanged));
+        content->anchorButtonRef = targetButton;
 
         auto anchor = targetButton != nullptr ? targetButton->getScreenBounds()
                                               : juce::Rectangle<int> (200, 200, 40, 24);

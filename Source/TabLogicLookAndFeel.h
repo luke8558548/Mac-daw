@@ -97,12 +97,68 @@ namespace TabLogicTheme
         g.fillRoundedRectangle (bounds, radius);
     }
 
+    /** Resolves a cohesive studio palette index (0..9) from a track's icon key or name, or -1 if generic. */
+    inline int autoTrackColourIndex (const juce::String& iconKey, const juce::String& trackName)
+    {
+        const auto ik = iconKey.toLowerCase();
+        if (ik.isNotEmpty() && ik != "auto")
+        {
+            if (ik == "drums" || ik == "kick" || ik == "snare" || ik == "hihat" || ik == "drummachine") return 1; // Analog Amber
+            if (ik == "percussion")                                                                      return 9; // Olive Mint
+            if (ik == "bass" || ik == "upright_bass" || ik == "synth_bass")                              return 8; // Cerulean Sky
+            if (ik == "acoustic_guitar" || ik == "electric_guitar" || ik == "guitar_amp" || ik == "ukulele") return 4; // Terracotta Coral
+            if (ik == "piano" || ik == "electric_piano" || ik == "organ")                                return 5; // Vintage Gold
+            if (ik == "synth" || ik == "pad")                                                            return 3; // Studio Orchid
+            if (ik == "vocal_mic" || ik == "stage_mic" || ik == "choir" || ik == "podcast")              return 7; // Rose Quartz
+            if (ik == "strings" || ik == "cello" || ik == "brass" || ik == "sax" || ik == "woodwind")    return 2; // Botanical Emerald
+            if (ik == "fx" || ik == "reverb" || ik == "delay" || ik == "bus" || ik == "stack")           return 6; // Studio Teal
+            if (ik == "waveform" || ik == "stereo_wave" || ik == "midi")                                 return 0; // Luminous Cyan
+        }
+
+        const auto nm = trackName.toLowerCase();
+        if (nm.isNotEmpty())
+        {
+            if (nm.contains ("perc") || nm.contains ("conga") || nm.contains ("shaker") || nm.contains ("tamb"))
+                return 9;
+            if (nm.contains ("drum") || nm.contains ("kick") || nm.contains ("snare") || nm.contains ("hihat")
+                || nm.contains ("hi-hat") || nm.contains ("cymbal") || nm.contains ("808") || nm.contains ("kit") || nm.contains ("tom"))
+                return 1;
+            if (nm.contains ("bass") || nm.contains ("sub"))
+                return 8;
+            if (nm.contains ("guitar") || nm.contains ("gtr") || nm.contains ("acoustic") || nm.contains ("amp")
+                || nm.contains ("banjo") || nm.contains ("ukulele"))
+                return 4;
+            if (nm.contains ("vocal") || nm.contains ("vox") || nm.contains ("choir") || nm.contains ("bgv")
+                || nm.contains ("mic") || nm.contains ("speech") || nm.contains ("podcast"))
+                return 7;
+            if (nm.contains ("pad") || nm.contains ("synth") || nm.contains ("shimmer") || nm.contains ("arp")
+                || nm.contains ("serum") || nm.contains ("omnisphere") || nm.contains ("lead"))
+                return 3;
+            if (nm.contains ("piano") || nm.contains ("grand") || nm.contains ("keyscape") || nm.contains ("rhodes")
+                || nm.contains ("wurli") || nm.contains ("organ") || nm.contains ("b3") || nm.contains ("keys"))
+                return 5;
+            if (nm.contains ("string") || nm.contains ("violin") || nm.contains ("cello") || nm.contains ("brass")
+                || nm.contains ("trumpet") || nm.contains ("horn") || nm.contains ("sax") || nm.contains ("flute"))
+                return 2;
+            if (nm.contains ("reverb") || nm.contains ("verb") || nm.contains ("delay") || nm.contains ("echo")
+                || nm.contains ("sfx") || nm.contains ("riser"))
+                return 6;
+        }
+        return -1;
+    }
+
     template <typename TrackType>
     inline juce::Colour colourForTrack (const TrackType& track, int fallbackIndex)
     {
         const int customIdx = static_cast<int> (track.state.getProperty ("tabLogicColour", -1));
         if (customIdx >= 0)
             return trackColour (customIdx);
+
+        const int autoIdx = autoTrackColourIndex (track.state.getProperty ("trackIcon", "").toString(),
+                                                  track.getName());
+        if (autoIdx >= 0)
+            return trackColour (autoIdx);
+
         return trackColour (fallbackIndex);
     }
 

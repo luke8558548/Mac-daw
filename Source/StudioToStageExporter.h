@@ -6,6 +6,7 @@
 #include "GlobalChordTrack.h"
 #include "LiveStageRigSerializer.h"
 #include "TrackSends.h"
+#include "TrackIcons.h"
 
 #include <vector>
 
@@ -106,6 +107,7 @@ namespace StudioToStageExporter
                 auto* le = layersEl->createNewChildElement ("Layer");
                 le->setAttribute ("index", layerSlot);
                 le->setAttribute ("name", tr->getName());
+                le->setAttribute ("icon", ProsodyTrackIcons::infoFor (ProsodyTrackIcons::resolveIconForTrack (*tr)).key);
                 le->setAttribute ("volumeDb", tr->getVolumePlugin() != nullptr ? tr->getVolumePlugin()->getVolumeDb() : 0.0f);
                 le->setAttribute ("fxBus", ! isPadOrBass);
                 le->setAttribute ("fxDly", ! isPadOrBass && ! low.contains ("ep") && ! low.contains ("rhodes"));

@@ -2,6 +2,7 @@
 #include "TabLogicLookAndFeel.h"
 #include "EqWindow.h"
 #include "TrackSends.h"
+#include "TrackIcons.h"
 #include "ArrangementMarkers.h"
 
 #include <juce_cryptography/juce_cryptography.h>
@@ -385,7 +386,8 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
     {
         auto* track = tracks[i];
         const auto trackId = sanitiseFileName (track->getName()).toLowerCase();
-        const auto colourHex = "#" + TabLogicTheme::trackColour (i).toDisplayString (false).toLowerCase();
+        const auto colourHex = "#" + TabLogicTheme::colourForTrack (*track, i).toDisplayString (false).toLowerCase();
+        const juce::String iconKey = ProsodyTrackIcons::infoFor (ProsodyTrackIcons::resolveIconForTrack (*track)).key;
 
         // 1. Save Mac-only plugin metadata & opaque state
         juce::Array<juce::var> pluginRefs;
@@ -521,6 +523,7 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
         pTrack->setProperty ("name", track->getName());
         pTrack->setProperty ("kind", kind);
         pTrack->setProperty ("colour", colourHex);
+        pTrack->setProperty ("icon", iconKey);
         pTrack->setProperty ("instrument", instrumentVal);
         pTrack->setProperty ("gainDb", gainDb);
         pTrack->setProperty ("volume", volumeLinear);
@@ -542,6 +545,7 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
         mTrack->setProperty ("name", track->getName());
         mTrack->setProperty ("kind", kind);
         mTrack->setProperty ("colour", colourHex);
+        mTrack->setProperty ("icon", iconKey);
         mTrack->setProperty ("volume", volumeLinear);
         mTrack->setProperty ("pan", pan);
         mTrack->setProperty ("mute", track->isMuted (false));

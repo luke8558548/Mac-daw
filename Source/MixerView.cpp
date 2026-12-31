@@ -2,6 +2,9 @@
 #include "TabLogicLookAndFeel.h"
 #include "ProQ4CurveReader.h"
 #include "AudioTakesAndFades.h"
+#include "TrackIcons.h"
+#include "ProStudioDsp.h"
+#include "ChannelStripPresets.h"
 
 #include <cmath>
 
@@ -26,7 +29,7 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     nameLabel.setText (isAuxBus ? ("AUX " + juce::String (auxBusIdx + 1) + ": " + t.getName())
                                 : t.getName(),
                        juce::dontSendNotification);
-    nameLabel.setJustificationType (juce::Justification::centred);
+    nameLabel.setJustificationType (juce::Justification::centredLeft);
     nameLabel.setFont (TabLogicTheme::uiFont (11.0f, true));
     nameLabel.setColour (juce::Label::textColourId, isAuxBus ? accent : TabLogicTheme::kCreamText);
     nameLabel.setColour (juce::Label::outlineWhenEditingColourId, TabLogicTheme::kAmberTape);
@@ -172,6 +175,24 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
                 if (onChange) onChange();
             }
         };
+        slot.onOptionCopyDelta = [this, s] (int delta)
+        {
+            if (TabLogicPluginSlots::duplicateTrackAudioFx (edit, *track, s, delta))
+            {
+                refreshPluginSlots();
+                if (onChange) onChange();
+            }
+        };
+        slot.onRightClickMenu = [this, s, &slot]
+        {
+            if (! isAuxBus && onSelect) onSelect (trackIndex);
+            auto fxs = TabLogicPluginSlots::getTrackAudioFx (*track);
+            auto* existing = (s < fxs.size()) ? fxs[s] : nullptr;
+            TabLogicPluginSlots::showOccupiedSlotContextMenu (
+                &slot, edit, track, TabLogicPluginSlots::SlotKind::AudioFx, s, existing,
+                [&slot] { if (slot.onOpenMenu) slot.onOpenMenu(); },
+                [this] { refreshPluginSlots(); if (onChange) onChange(); });
+        };
         slot.onOpenMenu = [this, s, &slot]
         {
             if (! isAuxBus && onSelect) onSelect (trackIndex);
@@ -206,8 +227,8 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
     };
     addAndMakeVisible (outputRow);
 
-    // Compact 20px Logic Pro inline Pan Wheel!
-    panWheel.setHorizontalBarMode (true);
+    // Consistent Circular Studio Pan Knob (matching Inspector & Grid View!)
+    panWheel.setHorizontalBarMode (false);
     if (auto* vp = t.getVolumePlugin())
         panWheel.setPan (vp->getPan(), false);
     panWheel.onPanChanged = [this] (float p)
@@ -345,6 +366,9 @@ void MixerView::Strip::refreshPluginSlots()
 
 void MixerView::Strip::paint (juce::Graphics& g)
 {
+    if (! isAuxBus && track != nullptr)
+        accent = TabLogicTheme::colourForTrack (*track, trackIndex);
+
     auto b = getLocalBounds().toFloat();
     if (isAuxBus)
     {
@@ -366,6 +390,10 @@ void MixerView::Strip::paint (juce::Graphics& g)
         g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
     }
 
+    if (! iconBounds.isEmpty() && track != nullptr)
+        ProsodyTrackIcons::drawTrackIconBadge (g, ProsodyTrackIcons::resolveIconForTrack (*track),
+                                               iconBounds.toFloat(), accent, false);
+
     if (! eqThumbBounds.isEmpty() && track != nullptr)
         TabLogicProQ4::drawEqThumbnail (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track),
                                         TabLogicPluginSlots::getTrackProQ4 (*track), false);
@@ -379,7 +407,10 @@ void MixerView::Strip::resized()
 {
     auto a = getLocalBounds().reduced (6, 3);
     a.removeFromTop (3);
-    nameLabel.setBounds (a.removeFromTop (14));
+    auto hdrRow = a.removeFromTop (18);
+    iconBounds = hdrRow.removeFromLeft (18);
+    hdrRow.removeFromLeft (3);
+    nameLabel.setBounds (hdrRow);
     a.removeFromTop (2);
 
     if (isAuxBus)
@@ -420,7 +451,7 @@ void MixerView::Strip::resized()
         a.removeFromTop (compactStrip ? 2 : 3);
     }
 
-    // Dynamic Audio FX expansion: show filled FX + 1 empty "+ FX" slot (up to 5, drag-to-reorder!)
+    // Dynamic Audio FX expansion: chunkier 500-series rack-stack slots!
     for (int s = 0; s < 5; ++s)
     {
         auto& slot = fxSlots[static_cast<size_t> (s)];
@@ -428,27 +459,27 @@ void MixerView::Strip::resized()
         slot.setVisible (show);
         if (show)
         {
-            slot.setBounds (a.removeFromTop (compactStrip ? 15 : 16));
-            a.removeFromTop (compactStrip ? 1 : 2);
+            slot.setBounds (a.removeFromTop (19).reduced (4, 0));
+            a.removeFromTop (2);
         }
     }
 
-    // Output Routing pill -> Colour-Coded Bus Send Knobs (2 or 4) -> Pan Wheel directly above Volume Fader!
+    // Output Routing pill -> Colour-Coded Bus Send Knobs (2 or 4) -> Consistent Circular Pan Knob above Tall Fader!
     const bool showSends = ! isAuxBus;
     outputRow.setVisible (showSends);
     busKnobBank.setVisible (showSends);
     if (showSends)
     {
         a.removeFromTop (1);
-        outputRow.setBounds (a.removeFromTop (compactStrip ? 14 : 16));
-        a.removeFromTop (compactStrip ? 2 : 3);
+        outputRow.setBounds (a.removeFromTop (16));
+        a.removeFromTop (3);
         busKnobBank.setBounds (a.removeFromTop (busKnobBank.getPreferredHeight()));
-        a.removeFromTop (compactStrip ? 2 : 3);
+        a.removeFromTop (3);
     }
 
-    // Sleek DarkStudio-style Horizontal Pan Bar right above Volume Fader (frees +16px taller fader travel!)
-    panWheel.setBounds (a.removeFromTop (22));
-    a.removeFromTop (2);
+    // Consistent Circular Studio Pan Knob right above the tall Volume Fader!
+    panWheel.setBounds (a.removeFromTop (36));
+    a.removeFromTop (3);
 
     // Bottom M / S / R / I + dB Readout (ALWAYS visible in both docked & popped-out Mixer!)
     auto btnRow = a.removeFromBottom (compactStrip ? 17 : 20);
@@ -483,6 +514,82 @@ void MixerView::Strip::resized()
 void MixerView::Strip::mouseDown (const juce::MouseEvent& e)
 {
     if (! isAuxBus && onSelect) onSelect (trackIndex);
+
+    if (! iconBounds.isEmpty() && iconBounds.contains (e.getPosition()) && track != nullptr
+        && e.mods.isPopupMenu())
+    {
+        juce::Component::SafePointer<Strip> safeThis (this);
+        ProsodyTrackIcons::showIconPicker (*track, localAreaToGlobal (iconBounds), [safeThis]
+        {
+            if (safeThis == nullptr) return;
+            safeThis->repaint();
+            if (safeThis->onChange) safeThis->onChange();
+        });
+        return;
+    }
+
+    // Right-click anywhere else on a Mixer Strip -> Logic Pro Channel Strip Setting menu!
+    if (e.mods.isPopupMenu() && track != nullptr && ! eqThumbBounds.contains (e.getPosition()))
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("CHANNEL STRIP  (" + track->getName() + ")");
+        m.addItem (1, "Copy Channel Strip Setting");
+        m.addItem (2, "Paste Channel Strip Setting", TabLogicChannelStripPresets::hasClipboard());
+        m.addSeparator();
+        m.addItem (3, "Save Channel Strip Preset As...");
+        m.addItem (4, "Load Channel Strip Preset (.tlcst)...");
+        m.addSeparator();
+        m.addItem (5, "Bypass / Enable All Audio FX");
+        m.addItem (6, "Change Track Icon...");
+
+        juce::Component::SafePointer<Strip> safeThis (this);
+        auto safeTrack = te::AudioTrack::Ptr (track);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, safeTrack] (int id)
+        {
+            if (safeThis == nullptr || safeTrack == nullptr || id == 0) return;
+            if (id == 1)
+            {
+                TabLogicChannelStripPresets::copyTrackToClipboard (*safeTrack);
+            }
+            else if (id == 2)
+            {
+                juce::String msg;
+                TabLogicChannelStripPresets::pasteClipboardToTrack (safeThis->edit, *safeTrack, &msg);
+                safeThis->refreshPluginSlots();
+                if (safeThis->onChange) safeThis->onChange();
+            }
+            else if (id == 3)
+            {
+                TabLogicChannelStripPresets::showSavePresetDialog (*safeTrack, nullptr);
+            }
+            else if (id == 4)
+            {
+                TabLogicChannelStripPresets::showLoadPresetFileChooser (safeThis->edit, *safeTrack, [safeThis] (const juce::String&)
+                {
+                    if (safeThis == nullptr) return;
+                    safeThis->refreshPluginSlots();
+                    if (safeThis->onChange) safeThis->onChange();
+                });
+            }
+            else if (id == 5)
+            {
+                TabLogicPluginSlots::toggleBypassAllAudioFx (*safeTrack);
+                safeThis->refreshPluginSlots();
+                if (safeThis->onChange) safeThis->onChange();
+            }
+            else if (id == 6)
+            {
+                ProsodyTrackIcons::showIconPicker (*safeTrack, safeThis->localAreaToGlobal (safeThis->iconBounds), [safeThis]
+                {
+                    if (safeThis == nullptr) return;
+                    safeThis->repaint();
+                    if (safeThis->onChange) safeThis->onChange();
+                });
+            }
+        });
+        return;
+    }
+
     if (eqThumbBounds.contains (e.getPosition()) && track != nullptr)
     {
         if (e.mods.isAltDown())
@@ -685,6 +792,28 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     dbLabel.setFont (TabLogicTheme::lcdFont (9.5f));
     dbLabel.setColour (juce::Label::textColourId, TabLogicTheme::kLcdText);
     addAndMakeVisible (dbLabel);
+
+    monoBtn.setClickingTogglesState (true);
+    monoBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    monoBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.15f));
+    monoBtn.setTooltip ("Control Room MONO Check (sums L+R to Mono)");
+    monoBtn.onClick = [this]
+    {
+        ProsodyProStudio::setMasterMono (edit, monoBtn.getToggleState());
+        if (onMasterFxChanged) onMasterFxChanged();
+    };
+    addAndMakeVisible (monoBtn);
+
+    dimBtn.setClickingTogglesState (true);
+    dimBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelBg);
+    dimBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2c7aa8));
+    dimBtn.setTooltip ("Control Room DIM (-20 dB monitor attenuation)");
+    dimBtn.onClick = [this]
+    {
+        ProsodyProStudio::setMasterDim (edit, dimBtn.getToggleState());
+        if (onMasterFxChanged) onMasterFxChanged();
+    };
+    addAndMakeVisible (dimBtn);
 }
 
 MixerView::MasterStrip::~MasterStrip()
@@ -712,6 +841,8 @@ void MixerView::MasterStrip::refreshMasterSlots()
     masterAssistBtn.setButtonText (hasOzone ? "Master Assist *" : "Master Assist");
     masterAssistBtn.setColour (juce::TextButton::buttonColourId,
                                hasOzone ? juce::Colour (0xff276e57) : TabLogicTheme::kAmberTape.darker (0.28f));
+    monoBtn.setToggleState (ProsodyProStudio::isMasterMono (edit), juce::dontSendNotification);
+    dimBtn.setToggleState  (ProsodyProStudio::isMasterDim  (edit), juce::dontSendNotification);
     resized();
 }
 
@@ -749,6 +880,12 @@ void MixerView::MasterStrip::resized()
         }
     }
     a.removeFromTop (3);
+    auto crRow = a.removeFromBottom (18);
+    const int crW = (crRow.getWidth() - 4) / 2;
+    monoBtn.setBounds (crRow.removeFromLeft (crW));
+    crRow.removeFromLeft (4);
+    dimBtn.setBounds (crRow);
+    a.removeFromBottom (3);
     dbLabel.setBounds (a.removeFromBottom (14));
     a.removeFromBottom (3);
     meter.setBounds (a.removeFromRight (20).reduced (1, 1));
@@ -984,9 +1121,10 @@ void MixerView::resized()
     const int dividerW = hasAux ? 22 : 0;
     const int totalW = juce::jmax (a.getWidth(), strips.size() * (stripWidthPx + gap) + dividerW);
 
-    // Fit cleanly inside docked height so M/S/R/I + dB readout are ALWAYS visible without vertical scroll!
-    const int minStripH = 264 + maxExtraSlots * 16;
-    const int stripH = juce::jmax (minStripH, a.getHeight() - (totalW > a.getWidth() ? 8 : 0));
+    // Always guarantee tall, pro-grade console fader travel (>= 165px) even in compact docked view!
+    const int minStripH = 448 + maxExtraSlots * 21;
+    const int stripH = juce::jmax (minStripH, a.getHeight() - (totalW > a.getWidth() ? 10 : 0));
+    viewport.setScrollBarsShown (stripH > a.getHeight(), totalW > a.getWidth());
     stripContainer.setSize (totalW, stripH);
 
     int x = 0;

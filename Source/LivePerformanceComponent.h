@@ -18,6 +18,8 @@
 #include "MixerView.h"
 #include "ArrangementMarkers.h"
 #include "TrackSends.h"
+#include "TrackIcons.h"
+#include "ProStudioDsp.h"
 #include "PluginSlotMenu.h"
 #include "LevelMeterBar.h"
 #include "SessionSync.h"
@@ -78,6 +80,7 @@ public:
         engine.getPluginManager().createBuiltInType<LiveKeysLayerFilterPlugin>();
         engine.getPluginManager().createBuiltInType<LiveKeysNordFxPlugin>();
         engine.getPluginManager().createBuiltInType<Stage8BandEqPlugin>();
+        ProsodyProStudio::registerBuiltInPlugins (engine);
         loadSharedScannedPlugins();
         engine.getDeviceManager().deviceManager.addAudioCallback (&droneEngine);
         engine.getDeviceManager().deviceManager.addMidiInputDeviceCallback ({}, this);
@@ -5827,47 +5830,20 @@ private:
                 }
                 else
                 {
-                    // Tailored hardware instrument icon (Keys / Pad Wave / Synth Saw / Sub Cone)
-                    const auto ic = on ? L.accent : TabLogicTheme::kMutedCream.withAlpha (0.45f);
-                    const auto low = L.loadedInstrumentName.toLowerCase();
-                    if (i == 0 || low.contains ("piano") || low.contains ("keyscape") || low.contains ("rhodes"))
+                    // Rich Logic-style ProsodyTrackIcons vector artwork (auto-matched from instrument or layer role!)
+                    ProsodyTrackIcons::IconId layerIcon = ProsodyTrackIcons::IconId::MidiKeys;
+                    if (! ProsodyTrackIcons::matchKeywordToIcon (L.loadedInstrumentName.toLowerCase(), layerIcon)
+                        && ! ProsodyTrackIcons::matchKeywordToIcon (L.title.toLowerCase(), layerIcon))
                     {
-                        auto kb = ib.reduced (4.0f, 5.0f);
-                        g.setColour (ic.withAlpha (0.90f));
-                        g.fillRoundedRectangle (kb, 1.5f);
-                        g.setColour (juce::Colour (0xff101513));
-                        for (int k = 1; k < 5; ++k)
-                            g.drawVerticalLine (static_cast<int> (kb.getX() + kb.getWidth() * static_cast<float> (k) / 5.0f), kb.getY(), kb.getBottom());
-                        for (int k : { 0, 1, 3 })
-                            g.fillRect (kb.getX() + kb.getWidth() * (static_cast<float> (k) + 0.65f) / 5.0f, kb.getY(), kb.getWidth() * 0.13f, kb.getHeight() * 0.58f);
+                        if (i == 0)      layerIcon = ProsodyTrackIcons::IconId::GrandPiano;
+                        else if (i == 1) layerIcon = ProsodyTrackIcons::IconId::Pad;
+                        else if (i == 2) layerIcon = ProsodyTrackIcons::IconId::Synth;
+                        else if (i == 3) layerIcon = ProsodyTrackIcons::IconId::SynthBass;
+                        else             layerIcon = ProsodyTrackIcons::IconId::MidiKeys;
                     }
-                    else if (i == 1 || low.contains ("pad") || low.contains ("string") || low.contains ("omni"))
-                    {
-                        juce::Path w;
-                        w.startNewSubPath (ib.getX() + 4.0f, ib.getCentreY() + 4.0f);
-                        w.cubicTo (ib.getX() + 11.0f, ib.getY() + 3.0f, ib.getRight() - 11.0f, ib.getBottom() - 3.0f, ib.getRight() - 4.0f, ib.getCentreY() - 3.0f);
-                        g.setColour (ic);
-                        g.strokePath (w, juce::PathStrokeType (1.8f));
-                    }
-                    else if (i == 2 || low.contains ("synth") || low.contains ("lead") || low.contains ("prophet"))
-                    {
-                        juce::Path s;
-                        s.startNewSubPath (ib.getX() + 4.0f, ib.getCentreY() + 4.0f);
-                        s.lineTo (ib.getX() + 12.0f, ib.getCentreY() - 5.0f);
-                        s.lineTo (ib.getX() + 12.0f, ib.getCentreY() + 4.0f);
-                        s.lineTo (ib.getX() + 21.0f, ib.getCentreY() - 5.0f);
-                        s.lineTo (ib.getX() + 21.0f, ib.getCentreY() + 4.0f);
-                        s.lineTo (ib.getRight() - 4.0f, ib.getCentreY() - 4.0f);
-                        g.setColour (ic);
-                        g.strokePath (s, juce::PathStrokeType (1.6f));
-                    }
-                    else
-                    {
-                        const float r = juce::jmin (ib.getWidth(), ib.getHeight()) * 0.34f;
-                        g.setColour (ic);
-                        g.drawEllipse (ib.getCentreX() - r, ib.getCentreY() - r, r * 2.0f, r * 2.0f, 1.6f);
-                        g.fillEllipse (ib.getCentreX() - r * 0.36f, ib.getCentreY() - r * 0.36f, r * 0.72f, r * 0.72f);
-                    }
+                    const auto glyphCol = on ? juce::Colour (ProsodyTrackIcons::infoFor (layerIcon).tintArgb)
+                                             : TabLogicTheme::kMutedCream.withAlpha (0.45f);
+                    ProsodyTrackIcons::drawIconGlyph (g, layerIcon, ib.reduced (3.0f), glyphCol);
                 }
                 g.setColour (L.loadedInstrumentName.isNotEmpty() ? L.accent.withAlpha (0.85f) : TabLogicTheme::kWalnutEdge);
                 g.drawRoundedRectangle (ib.reduced (0.5f), 4.0f, 1.0f);

@@ -26,6 +26,7 @@ public:
         int index = 0;
         juce::String name;
         juce::String colourHex = "#46B5D8";
+        juce::String iconKey = "midi";
         bool isMidi = true;
         float volDb = 0.0f;      // -60..+6 dB
         float pan = 0.0f;        // -1..+1
@@ -108,6 +109,7 @@ public:
             to->setProperty ("i", t.index);
             to->setProperty ("name", t.name);
             to->setProperty ("color", t.colourHex);
+            to->setProperty ("icon", t.iconKey);
             to->setProperty ("midi", t.isMidi);
             to->setProperty ("volDb", std::round (t.volDb * 10.0f) * 0.1f);
             to->setProperty ("pan", std::round (t.pan * 100.0f) * 0.01f);
@@ -163,6 +165,7 @@ public:
             to->setProperty ("index", t.index);
             to->setProperty ("name", t.name);
             to->setProperty ("color", t.colourHex);
+            to->setProperty ("icon", t.iconKey);
             to->setProperty ("volDb", std::round (t.volDb * 10.0f) * 0.1f);
             to->setProperty ("pan", std::round (t.pan * 100.0f) * 0.01f);
             to->setProperty ("mute", t.mute);

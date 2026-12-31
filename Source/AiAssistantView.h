@@ -23,6 +23,115 @@
 
 namespace te = tracktion;
 
+/**
+ * Animated Holographic Blue J.A.R.V.I.S. Arc-Reactor Orb:
+ *  - Calm breathing cyan-blue core when idle (click to toggle Floating Jarvis Copilot / AI Studio)
+ *  - Bright spinning concentric holographic arc rings + pulse aura when Jarvis is active or listening!
+ */
+class ProsodyJarvisOrb : public juce::Component,
+                         public juce::SettableTooltipClient,
+                         private juce::Timer
+{
+public:
+    ProsodyJarvisOrb()
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setTooltip ("J.A.R.V.I.S. AI Copilot Orb — Click to open/close Jarvis (glows & spins when active)");
+        startTimerHz (24);
+    }
+
+    ~ProsodyJarvisOrb() override { stopTimer(); }
+
+    void setActive (bool isActive, const juce::String& statusTip = {})
+    {
+        active = isActive;
+        if (statusTip.isNotEmpty())
+            setTooltip ("J.A.R.V.I.S. ACTIVE: " + statusTip);
+        else
+            setTooltip (active ? "J.A.R.V.I.S. ACTIVE — Click to view live steps"
+                               : "J.A.R.V.I.S. AI Copilot — Click to open Voice & Text Copilot (Cmd+/)");
+        repaint();
+    }
+
+    bool isActive() const noexcept { return active; }
+    std::function<void ()> onClick;
+
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hovered = false; repaint(); }
+    void mouseUp    (const juce::MouseEvent& e) override
+    {
+        if (getLocalBounds().contains (e.getPosition()) && onClick)
+            onClick();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat();
+        const float cx = b.getCentreX();
+        const float cy = b.getCentreY();
+        const float r  = juce::jmin (b.getWidth(), b.getHeight()) * 0.44f;
+
+        const float breathe = 0.5f + 0.5f * std::sin (phase * (active ? 3.2f : 1.1f));
+        const juce::Colour coreCyan (0xff4ce8ff);
+        const juce::Colour midBlue  (0xff1496f5);
+        const juce::Colour deepBlue (0xff0b3a66);
+
+        // Outer holographic aura
+        const float haloAlpha = active ? (0.36f + 0.28f * breathe) : (hovered ? 0.28f : (0.14f + 0.08f * breathe));
+        juce::ColourGradient halo (coreCyan.withAlpha (haloAlpha), cx, cy,
+                                   midBlue.withAlpha (0.0f), cx + r * 1.25f, cy, true);
+        g.setGradientFill (halo);
+        g.fillEllipse (cx - r * 1.25f, cy - r * 1.25f, r * 2.5f, r * 2.5f);
+
+        // Dark recessed orb housing
+        g.setColour (deepBlue.darker (0.45f));
+        g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
+
+        // Outer rotating arc segments
+        const float outerR = r * 0.90f;
+        const float a1 = phase * (active ? 2.4f : 0.45f);
+        g.setColour (coreCyan.withAlpha (active ? 0.92f : (hovered ? 0.72f : 0.45f)));
+        for (int k = 0; k < 3; ++k)
+        {
+            const float startA = a1 + static_cast<float> (k) * (juce::MathConstants<float>::twoPi / 3.0f);
+            juce::Path arc;
+            arc.addCentredArc (cx, cy, outerR, outerR, 0.0f, startA, startA + 1.25f, true);
+            g.strokePath (arc, juce::PathStrokeType (active ? 1.8f : 1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // Counter-rotating inner ring
+        const float innerR = r * 0.62f;
+        const float a2 = -phase * (active ? 3.4f : 0.7f);
+        g.setColour (midBlue.brighter (0.35f).withAlpha (active ? 0.95f : 0.55f));
+        for (int k = 0; k < 2; ++k)
+        {
+            const float startA = a2 + static_cast<float> (k) * juce::MathConstants<float>::pi;
+            juce::Path arc;
+            arc.addCentredArc (cx, cy, innerR, innerR, 0.0f, startA, startA + 1.8f, true);
+            g.strokePath (arc, juce::PathStrokeType (active ? 1.5f : 1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // Glowing Arc-Reactor core
+        const float coreR = r * (active ? (0.36f + 0.08f * breathe) : (0.28f + 0.04f * breathe));
+        juce::ColourGradient cg (juce::Colours::white.withAlpha (active ? 0.98f : 0.80f), cx, cy,
+                                 coreCyan.withAlpha (active ? 0.92f : 0.55f), cx + coreR, cy, true);
+        g.setGradientFill (cg);
+        g.fillEllipse (cx - coreR, cy - coreR, coreR * 2.0f, coreR * 2.0f);
+    }
+
+private:
+    void timerCallback() override
+    {
+        phase += active ? 0.14f : 0.05f;
+        if (phase > 628.0f) phase -= 628.0f;
+        repaint();
+    }
+
+    bool active = false;
+    bool hovered = false;
+    float phase = 0.0f;
+};
+
 /** Clean vector microphone icon button for Studio AI & Jarvis Voice input. */
 struct StudioMicIconButton : public juce::Button
 {
@@ -487,16 +596,20 @@ public:
             repaint();
         };
 
-        if (apiKey.isNotEmpty())
+        if (apiKey.isNotEmpty() && ! immediate)
         {
             sendBtn.setEnabled (false);
             notifyStatus ("Jarvis (Gemini 3.8 Flash) planning your request...");
             juce::Component::SafePointer<AiAssistantView> safeThis (this);
+            const auto fallbackClean = clean;
             jarvis.planWithGeminiAsync (clean, selectedTrackIdx, songKeyName, styleBox.getText(), apiKey,
-                                        [safeThis, dispatchPlan] (JarvisStudioAgent::Plan plan) mutable
+                                        [safeThis, dispatchPlan, fallbackClean] (JarvisStudioAgent::Plan plan) mutable
                                         {
                                             if (safeThis == nullptr) return;
                                             safeThis->sendBtn.setEnabled (true);
+                                            if (! plan.isValid())
+                                                plan = safeThis->jarvis.buildPlanFromPrompt (fallbackClean, safeThis->selectedTrackIdx,
+                                                                                             safeThis->songKeyName, safeThis->styleBox.getText());
                                             dispatchPlan (std::move (plan));
                                         });
         }

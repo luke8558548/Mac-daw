@@ -10,6 +10,7 @@
 #include "MelodyneAraIntegration.h"
 #include "StudioProWorkflows.h"
 #include "PluginSlotMenu.h"
+#include "TrackIcons.h"
 
 #include <cmath>
 
@@ -79,12 +80,14 @@ void TimelineView::paint (juce::Graphics& g)
 
     g.setColour (TabLogicTheme::kPanelDark.brighter (0.04f));
     g.fillRect (0.0f, markerY + 1.0f, kHeaderW - 1.0f, kMarkerH - 2.0f);
-    g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.85f));
+    g.setColour (markerEditUnlocked ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberTape.withAlpha (0.82f));
     g.setFont (TabLogicTheme::uiFont (9.2f, true));
-    g.drawText ("MARKERS", 10, static_cast<int> (markerY), static_cast<int> (kHeaderW) - 42,
+    g.drawText (markerEditUnlocked ? "MARKERS (EDIT)" : "MARKERS  v", 10, static_cast<int> (markerY),
+                static_cast<int> (kHeaderW) - (markerEditUnlocked ? 74 : 18),
                 static_cast<int> (kMarkerH), juce::Justification::centredLeft);
 
-    // Crisp 'Bar' / 'Free' Snap Toggle + '+' Add Marker button in the Arrangement Marker header
+    // Show 'Bar'/'Free' & '+' edit controls ONLY when Marker Editing is unlocked via the Global Tracks dropdown!
+    if (markerEditUnlocked)
     {
         const auto snapR = getMarkerSnapBtnBounds();
         g.setColour (markerSnapToBar ? TabLogicTheme::kMenuActive : juce::Colour (0xff275d73));
@@ -731,33 +734,18 @@ void TimelineView::paint (juce::Graphics& g)
             g.drawText ("GRP " + juce::String (editGrp), gbR.toNearestInt(), juce::Justification::centred);
         }
 
-        // Crisp Track Type Icon badge (Piano keys for Software/MIDI, Waveform for Audio)
+        // Logic Pro–style Auto / Custom Track Icon Badge (Right-click icon to pick from 37 icons!)
         const bool isAudioTrack = (track->state.getProperty ("trackKind", "").toString() == "audio");
         {
-            juce::Rectangle<float> iconR (10.0f, y + 7.0f, 16.0f, 14.0f);
-            g.setColour (TabLogicTheme::kForestBg);
-            g.fillRoundedRectangle (iconR, 3.0f);
-            if (isAudioTrack)
-            {
-                g.setColour (tCol);
-                static const float hs[5] = { 4, 9, 11, 7, 4 };
-                for (int k = 0; k < 5; ++k)
-                    g.fillRect (iconR.getX() + 2.5f + static_cast<float> (k) * 2.5f, iconR.getCentreY() - hs[k] * 0.5f, 1.5f, hs[k]);
-            }
-            else
-            {
-                g.setColour (TabLogicTheme::kCreamText.withAlpha (0.85f));
-                g.fillRoundedRectangle (iconR.reduced (2.0f), 1.5f);
-                g.setColour (TabLogicTheme::kForestBg);
-                g.fillRect (iconR.getX() + 5.0f, iconR.getY() + 2.0f, 2.2f, 6.0f);
-                g.fillRect (iconR.getX() + 9.5f, iconR.getY() + 2.0f, 2.2f, 6.0f);
-            }
+            juce::Rectangle<float> iconR (9.0f, y + 5.5f, 20.0f, 20.0f);
+            const auto iconId = ProsodyTrackIcons::resolveIconForTrack (*track);
+            ProsodyTrackIcons::drawTrackIconBadge (g, iconId, iconR, tCol, false);
         }
 
         g.setColour (TabLogicTheme::kCreamText);
         g.setFont (TabLogicTheme::uiFont (12.0f, true));
-        g.drawText (juce::String (i + 1) + "  " + track->getName(), 30, static_cast<int> (y) + 5,
-                    96, 18, juce::Justification::centredLeft, true);
+        g.drawText (juce::String (i + 1) + "  " + track->getName(), 33, static_cast<int> (y) + 5,
+                    93, 18, juce::Justification::centredLeft, true);
 
         // Cubase 14 / Pro Tools Track Versions pill (v1, v2...) right beside the Track Name!
         {
@@ -1035,33 +1023,50 @@ void TimelineView::paint (juce::Graphics& g)
             g.fillEllipse (cx - 1.3f, cy - 1.3f, 2.6f, 2.6f);
         }
 
-        // Authentic Logic Pro Translucent Horizontal Gain Fader WITH Integrated Live Stereo Meter Inside!
-        const float volX = 112.0f;
+        // Upgraded Studio Console Horizontal Volume Fader + Logarithmic Taper + Stereo Peak-Hold Meter + MIDI Activity LED!
+        const float volX = 111.0f;
         const float dbW  = 38.0f;
-        const float volW = juce::jmax (38.0f, kHeaderW - volX - dbW - 8.0f);
-        juce::Rectangle<float> volTrack (volX, btnY + 4.0f, volW, 11.0f);
+        const float volW = juce::jmax (38.0f, kHeaderW - volX - dbW - 7.0f);
+        juce::Rectangle<float> volTrack (volX, btnY + 2.5f, volW, 14.0f);
+        const bool volActive = (dragMode == DragMode::HeaderVolume && draggedTrackIdx == i);
 
-        // Dark translucent recessed pill capsule
-        g.setColour (TabLogicTheme::kForestBg.darker (0.45f).withAlpha (0.86f));
-        g.fillRoundedRectangle (volTrack, 5.5f);
+        // Recessed studio fader well
+        juce::ColourGradient wellGrad (TabLogicTheme::kForestBg.darker (0.55f), volTrack.getX(), volTrack.getY(),
+                                       TabLogicTheme::kForestBg.darker (0.28f), volTrack.getX(), volTrack.getBottom(), false);
+        g.setGradientFill (wellGrad);
+        g.fillRoundedRectangle (volTrack, 4.5f);
 
         double db = 0.0;
         if (auto* vp = track->getVolumePlugin())
             db = vp->getVolumeDb();
-        const float volNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> ((db + 60.0) / 66.0));
-        const float unityNorm = static_cast<float> (60.0 / 66.0);
-        const float thumbX = volTrack.getX() + volNorm * volTrack.getWidth();
+        const float volNorm = headerVolDbToNorm (db);
+        const float unityNorm = headerVolDbToNorm (0.0);
+        const float thumbX = volTrack.getX() + 4.0f + volNorm * (volTrack.getWidth() - 8.0f);
+        const float unityX = volTrack.getX() + 4.0f + unityNorm * (volTrack.getWidth() - 8.0f);
 
-        // Subtle translucent gain fill so volume setting stays legible even when silent
+        // Subtle console gain fill (warm amber accent when dragging, track colour otherwise)
         if (volNorm > 0.01f)
         {
-            juce::ColourGradient vg (tCol.withAlpha (0.20f), volTrack.getX(), volTrack.getY(),
-                                     TabLogicTheme::kAmberTape.withAlpha (0.28f), thumbX, volTrack.getY(), false);
+            const juce::Colour fillRight = volActive ? TabLogicTheme::kAmberTape.withAlpha (0.48f)
+                                                     : (isAudioTrack ? tCol.withAlpha (0.34f)
+                                                                     : juce::Colour (0xff58d4a4).withAlpha (0.34f));
+            juce::ColourGradient vg (tCol.withAlpha (0.16f), volTrack.getX(), volTrack.getY(),
+                                     fillRight, thumbX, volTrack.getY(), false);
             g.setGradientFill (vg);
-            g.fillRoundedRectangle (volTrack.withWidth (juce::jmax (6.0f, thumbX - volTrack.getX())), 5.5f);
+            g.fillRoundedRectangle (volTrack.withWidth (juce::jmax (5.0f, thumbX - volTrack.getX())), 4.5f);
         }
 
-        // Live Stereo Peak Meter glowing RIGHT INSIDE the translucent Logic gain capsule!
+        // Subtle console scale ticks (-24, -12, -6 dB) + bright 0.0 dB unity tick
+        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.14f));
+        for (double markDb : { -24.0, -12.0, -6.0 })
+        {
+            const float mx = volTrack.getX() + 4.0f + headerVolDbToNorm (markDb) * (volTrack.getWidth() - 8.0f);
+            g.drawVerticalLine (static_cast<int> (mx), volTrack.getY() + 2.0f, volTrack.getBottom() - 2.0f);
+        }
+
+        // Live Stereo Peak Meter + Peak-Hold Tick + Clip LED + Software Instrument MIDI Activity LED!
+        bool isClipped = false;
+        float midiPulse = 0.0f;
         if (auto* lm = track->getLevelMeterPlugin())
         {
             auto itM = headerMeters.find (&lm->measurer);
@@ -1069,51 +1074,93 @@ void TimelineView::paint (juce::Graphics& g)
             {
                 const float nL = itM->second.normL;
                 const float nR = itM->second.normR;
-                auto inner = volTrack.reduced (2.0f, 2.2f);
+                const float pkH = itM->second.peakHold;
+                isClipped = itM->second.clipped;
+                midiPulse = itM->second.midiActivity;
+
+                auto inner = volTrack.reduced (2.5f, 3.0f);
                 const float chH = (inner.getHeight() - 1.2f) * 0.5f;
                 auto drawMeterBar = [&g] (juce::Rectangle<float> bar, float norm)
                 {
                     if (norm <= 0.015f) return;
                     const float w = bar.getWidth() * juce::jlimit (0.0f, 1.0f, norm);
                     juce::ColourGradient mg (juce::Colour (0xff39d96b), bar.getX(), bar.getY(),
-                                             norm > 0.90f ? TabLogicTheme::kRecordRed
-                                                          : (norm > 0.74f ? juce::Colour (0xffe8b43e)
+                                             norm > 0.88f ? TabLogicTheme::kRecordRed
+                                                          : (norm > 0.72f ? juce::Colour (0xffe8b43e)
                                                                           : juce::Colour (0xff5ef078)),
                                              bar.getX() + w, bar.getY(), false);
                     g.setGradientFill (mg);
-                    g.fillRoundedRectangle (bar.withWidth (juce::jmax (2.0f, w)), 1.5f);
+                    g.fillRoundedRectangle (bar.withWidth (juce::jmax (2.0f, w)), 1.2f);
                 };
                 drawMeterBar (inner.withHeight (chH), nL);
                 drawMeterBar (inner.withTrimmedTop (chH + 1.2f), nR);
+
+                // Crisp Peak-Hold tick
+                if (pkH > 0.04f)
+                {
+                    const float pkX = inner.getX() + inner.getWidth() * juce::jlimit (0.0f, 1.0f, pkH);
+                    g.setColour (pkH > 0.88f ? TabLogicTheme::kRecordRed : TabLogicTheme::kCreamText.withAlpha (0.80f));
+                    g.fillRect (pkX - 0.75f, inner.getY(), 1.5f, inner.getHeight());
+                }
             }
         }
 
-        // Subtle 0 dB unity hairline tick + crisp glass rim
-        const float unityX = volTrack.getX() + unityNorm * volTrack.getWidth();
-        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.34f));
+        // 0.0 dB Unity hairline tick + crisp glass rim
+        const bool atUnity = (std::abs (db) < 0.15);
+        g.setColour (atUnity ? TabLogicTheme::kAmberTape.withAlpha (0.88f) : TabLogicTheme::kCreamText.withAlpha (0.38f));
         g.drawVerticalLine (static_cast<int> (unityX), volTrack.getY() + 1.0f, volTrack.getBottom() - 1.0f);
-        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.18f));
-        g.drawRoundedRectangle (volTrack, 5.5f, 0.85f);
+        g.setColour (volActive ? TabLogicTheme::kAmberTape.withAlpha (0.72f)
+                               : (isClipped ? TabLogicTheme::kRecordRed.withAlpha (0.78f)
+                                            : TabLogicTheme::kCreamText.withAlpha (0.20f)));
+        g.drawRoundedRectangle (volTrack, 4.5f, volActive ? 1.1f : 0.85f);
 
-        // Logic-style Translucent Frosted Circular Thumb Knob (lets the live meter shine through!)
-        const float knobD = 12.5f;
-        juce::Rectangle<float> knob (thumbX - knobD * 0.5f, volTrack.getCentreY() - knobD * 0.5f, knobD, knobD);
-        g.setColour (juce::Colours::black.withAlpha (0.36f));
-        g.fillEllipse (knob.translated (0.0f, 1.0f));
-        juce::ColourGradient kg (juce::Colours::white.withAlpha (0.62f), knob.getX(), knob.getY(),
-                                 TabLogicTheme::kHeaderBg.brighter (0.18f).withAlpha (0.58f), knob.getX(), knob.getBottom(), false);
-        g.setGradientFill (kg);
-        g.fillEllipse (knob);
-        g.setColour (TabLogicTheme::kCreamText.withAlpha (0.85f));
-        g.drawEllipse (knob, 1.0f);
+        // Red Clip LED at right edge of capsule when peaking > 0 dB
+        if (isClipped)
+        {
+            g.setColour (TabLogicTheme::kRecordRed);
+            g.fillEllipse (volTrack.getRight() - 5.0f, volTrack.getCentreY() - 2.2f, 4.4f, 4.4f);
+        }
+
+        // Software Instrument MIDI Activity LED (glows emerald-cyan when MIDI notes trigger the instrument!)
+        if (! isAudioTrack)
+        {
+            const juce::Rectangle<float> led (volTrack.getX() + 2.5f, volTrack.getY() - 4.5f, 4.5f, 3.2f);
+            g.setColour (midiPulse > 0.05f
+                ? juce::Colour (0xff4ef5a8).withAlpha (0.35f + 0.65f * midiPulse)
+                : TabLogicTheme::kCreamText.withAlpha (0.14f));
+            g.fillRoundedRectangle (led, 1.4f);
+        }
+
+        // Logic Pro–style Translucent Frosted Glass Console Fader Cap (live stereo meter shines right through!)
+        const float capW = 10.0f;
+        const float capH = 16.0f;
+        juce::Rectangle<float> cap (thumbX - capW * 0.5f, volTrack.getCentreY() - capH * 0.5f, capW, capH);
+        g.setColour (juce::Colours::black.withAlpha (0.28f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.0f), 3.0f);
+        juce::ColourGradient capGrad (volActive ? TabLogicTheme::kCreamText.withAlpha (0.64f)
+                                                : juce::Colours::white.withAlpha (0.44f),
+                                      cap.getX(), cap.getY(),
+                                      volActive ? TabLogicTheme::kAmberTape.withAlpha (0.46f)
+                                                : TabLogicTheme::kHeaderBg.brighter (0.28f).withAlpha (0.28f),
+                                      cap.getX(), cap.getBottom(), false);
+        g.setGradientFill (capGrad);
+        g.fillRoundedRectangle (cap, 3.0f);
+        g.setColour (volActive ? TabLogicTheme::kAmberTape.withAlpha (0.95f)
+                               : TabLogicTheme::kCreamText.withAlpha (0.78f));
+        g.drawRoundedRectangle (cap, 3.0f, 0.95f);
+        // Center unity notch (glows amber when at 0.0 dB unity or actively dragging)
+        g.setColour ((atUnity || volActive) ? TabLogicTheme::kAmberTape.withAlpha (0.95f)
+                                            : juce::Colours::white.withAlpha (0.72f));
+        g.fillRect (cap.getCentreX() - 0.7f, cap.getY() + 2.8f, 1.4f, cap.getHeight() - 5.6f);
 
         // Crisp live dB count right beside slider (prevent ugly "-0.0dB"!)
         if (std::abs (db) < 0.05) db = 0.0;
         const juce::String dbTxt = (db <= -59.5) ? "-inf"
                                                  : ((db > 0.05 ? "+" : "") + juce::String (db, 1));
-        g.setColour (db > 0.05 ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText);
+        g.setColour (volActive ? TabLogicTheme::kCreamText
+                               : (db > 0.05 ? TabLogicTheme::kAmberTape : TabLogicTheme::kLcdText));
         g.setFont (TabLogicTheme::lcdFont (9.0f));
-        g.drawText (dbTxt + "dB", static_cast<int> (volTrack.getRight()) + 4, static_cast<int> (btnY),
+        g.drawText (dbTxt + "dB", static_cast<int> (volTrack.getRight()) + 3, static_cast<int> (btnY),
                     static_cast<int> (dbW), static_cast<int> (btnH), juce::Justification::centredRight);
 
         g.setColour (TabLogicTheme::kGridSub);

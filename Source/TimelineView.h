@@ -83,6 +83,7 @@ public:
     void setSnapToGrid (bool enabled);
     void pushLiveRecordPeak (float peak01) noexcept;
     void pushLiveMidiEvent (int midiNote, bool isNoteOn, int velocity);
+    te::Clip* getSelectedClip() const noexcept { return selectedClip; }
     void selectClip (te::Clip* clip) { selectedClip = clip; if (onClipSelected) onClipSelected (clip); repaint(); }
     bool setCycleToSelectedClip();
     int  getCachedWaveformBinsForFile (const juce::File& file);
@@ -203,6 +204,7 @@ private:
     bool applyGridToolAt (GridTool tool, const juce::MouseEvent& e, float gridX, float gridW, float tracksY);
     void commitInlineRename (bool applyChange);
     void showTrackHeaderContextMenu (int trackIdx);
+    void showGlobalTracksMenu (juce::Rectangle<int> anchorScreen);
 
     void timerCallback() override;
     void scrollBarMoved (juce::ScrollBar* sb, double newRangeStart) override;
@@ -237,6 +239,7 @@ private:
     bool showAutomation = false;
     bool showFlexView = false;
     bool showTempoTrack = false;
+    bool markerEditUnlocked = false;
     bool showSigTrack = false;
     bool showChordTrack = false;
     bool showInlineIoColumns = false;
@@ -344,7 +347,20 @@ private:
         std::unique_ptr<te::LevelMeasurer::Client> client;
         float normL = 0.0f;
         float normR = 0.0f;
+        float peakHold = 0.0f;
+        int   peakHoldTicks = 0;
+        bool  clipped = false;
+        float midiActivity = 0.0f;
     };
+
+    /** Console logarithmic dB taper for Grid View volume sliders (0.0 dB sits at 76%). */
+    static float headerVolDbToNorm (double db) noexcept
+    {
+        if (db <= -60.0) return 0.0f;
+        if (db <= 0.0)
+            return 0.76f * std::pow (static_cast<float> ((db + 60.0) / 60.0), 1.75f);
+        return juce::jlimit (0.76f, 1.0f, 0.76f + 0.24f * static_cast<float> (db / 6.0));
+    }
 
     juce::TextButton    addTrackBtn      { "+" };
     LogicDropdownButton editMenuBtn      { "Edit" };
