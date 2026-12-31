@@ -1459,12 +1459,20 @@ void InspectorView::refreshFromEdit()
 void InspectorView::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    g.setColour (TabLogicTheme::kPanelBg);
+    juce::ColourGradient bg (TabLogicTheme::kPanelBg.brighter (0.02f), b.getX(), b.getY(),
+                             TabLogicTheme::kPanelDark, b.getX(), b.getBottom(), false);
+    g.setGradientFill (bg);
     g.fillRoundedRectangle (b, 8.0f);
 
     auto* topTrack = getSelectedTrack();
     const auto topCol = topTrack != nullptr ? TabLogicTheme::colourForTrack (*topTrack, selectedTrackIdx)
                                             : TabLogicTheme::trackColour (selectedTrackIdx);
+    // Soft ambient track-colour wash matching the Mixer channel strips
+    juce::ColourGradient topGlow (topCol.withAlpha (0.14f), b.getX(), b.getY() + 3.0f,
+                                  topCol.withAlpha (0.0f),  b.getX(), b.getY() + 72.0f, false);
+    g.setGradientFill (topGlow);
+    g.fillRoundedRectangle (b.withHeight (juce::jmin (74.0f, b.getHeight())), 8.0f);
+
     g.setColour (topCol);
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
 

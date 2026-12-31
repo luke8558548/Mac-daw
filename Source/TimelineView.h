@@ -44,6 +44,7 @@ public:
     double getSongLengthBars() const;
     double getSongLengthSeconds() const;
     void setTrackHeight (float h);
+    float getTrackHeight() const noexcept { return trackHeight; }
     void setScrollSeconds (double sec);
     double getScrollSeconds() const noexcept { return scrollSec; }
     void toggleAutomation();
@@ -105,6 +106,7 @@ public:
     void paint (juce::Graphics& g) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
@@ -140,7 +142,7 @@ public:
 private:
     enum class DragMode { None, ScrubPlayhead, MarqueeSelect, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
                           MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake, SlideCompBoundary,
-                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, ClipGainLine, ReorderTrack, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, ClipGainLine, ReorderTrack, ResizeTrackHeight, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeDisclosure, TakeBadge, TakeBounceBtn, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
@@ -491,6 +493,9 @@ private:
     int   reorderTrackSrcIdx = -1;
     int   reorderTrackDstIdx = -1;
     float reorderTrackStartY = 0.0f;
+    int   hoveredTrackIdx = -1;
+    float resizeTrackStartY = 0.0f;
+    float resizeTrackOrigH  = 68.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

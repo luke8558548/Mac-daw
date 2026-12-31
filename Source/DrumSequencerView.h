@@ -249,7 +249,7 @@ private:
     {
         if (y < gridBounds.getY() || y >= gridBounds.getBottom()) return -1;
         const float rowH = static_cast<float> (gridBounds.getHeight()) / static_cast<float> (kNumLanes);
-        return juce::jlimit (0, kNumLanes - 1, static_cast<int> ((y - gridBounds.getY()) / rowH));
+        return juce::jlimit (0, kNumLanes - 1, static_cast<int> (static_cast<float> (y - gridBounds.getY()) / rowH));
     }
 
     bool hitTestStep (juce::Point<int> pt, int& outR, int& outC) const
@@ -258,8 +258,8 @@ private:
         if (! gridBounds.contains (pt) || pt.x < gridBounds.getX() + labelW) return false;
         const float rowH = static_cast<float> (gridBounds.getHeight()) / static_cast<float> (kNumLanes);
         const float stepW = static_cast<float> (gridBounds.getWidth() - labelW) / static_cast<float> (kNumSteps);
-        outR = juce::jlimit (0, kNumLanes - 1, static_cast<int> ((pt.y - gridBounds.getY()) / rowH));
-        outC = juce::jlimit (0, kNumSteps - 1, static_cast<int> ((pt.x - (gridBounds.getX() + labelW)) / stepW));
+        outR = juce::jlimit (0, kNumLanes - 1, static_cast<int> (static_cast<float> (pt.y - gridBounds.getY()) / rowH));
+        outC = juce::jlimit (0, kNumSteps - 1, static_cast<int> (static_cast<float> (pt.x - (gridBounds.getX() + labelW)) / stepW));
         return true;
     }
 

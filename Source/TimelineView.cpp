@@ -3371,15 +3371,32 @@ void TimelineView::mouseMove (const juce::MouseEvent& e)
     {
         auto tracks = TrackSendsState::getMusicalTracks (edit);
         const int ti = trackIndexAtY (e.position.y, tracks);
+        if (ti != hoveredTrackIdx)
+        {
+            hoveredTrackIdx = ti;
+            repaint();
+        }
         if (ti >= 0 && ti < tracks.size())
         {
             const float rowY = getTrackRowY (ti, tracks);
-            if (getHeaderPanKnobBounds (rowY).expanded (3.0f).contains (e.position))
+            const float stackHdrH = getTrackStackHeaderH (*tracks[ti]);
+            const float hdrLocalY = e.position.y - (rowY + stackHdrH);
+            if (std::abs (hdrLocalY - trackHeight) <= 4.5f)
+            {
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                return;
+            }
+            if (getHeaderPanKnobBounds (rowY + stackHdrH).expanded (3.0f).contains (e.position))
             {
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
                 return;
             }
         }
+    }
+    else if (hoveredTrackIdx != -1)
+    {
+        hoveredTrackIdx = -1;
+        repaint();
     }
     if (e.position.x >= gridX && e.position.y >= tracksY)
     {
@@ -3826,6 +3843,15 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 return;
             }
             localY -= stackHdrH;
+
+            // Logic Pro Direct Track-Header Bottom-Edge Vertical Resize Drag!
+            if (std::abs (localY - trackHeight) <= 4.5f)
+            {
+                resizeTrackStartY = e.position.y;
+                resizeTrackOrigH  = trackHeight;
+                dragMode = DragMode::ResizeTrackHeight;
+                return;
+            }
 
             // 1-Click Track-Header Take Folder Expand/Collapse pill ('v 3 Takes' / '> 3 Takes')
             if (localY >= 20.0f && localY <= 39.0f && e.position.x >= 94.0f && e.position.x <= 162.0f)
@@ -4415,6 +4441,11 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     const float gridW = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
     const double secPerBeat = 60.0 / getBpm();
 
+    if (dragMode == DragMode::ResizeTrackHeight)
+    {
+        setTrackHeight (juce::jlimit (58.0f, 180.0f, resizeTrackOrigH + (e.position.y - resizeTrackStartY)));
+        return;
+    }
     if (dragMode == DragMode::ScrubPlayhead)
     {
         edit.getTransport().setPosition (te::TimePosition::fromSeconds (xToTime (e.position.x, gridX, gridW)));
@@ -4763,8 +4794,22 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
+void TimelineView::mouseExit (const juce::MouseEvent&)
+{
+    if (hoveredTrackIdx != -1)
+    {
+        hoveredTrackIdx = -1;
+        repaint();
+    }
+}
+
 void TimelineView::mouseUp (const juce::MouseEvent&)
 {
+    if (dragMode == DragMode::ResizeTrackHeight)
+    {
+        dragMode = DragMode::None;
+        return;
+    }
     if (dragMode == DragMode::ReorderTrack && reorderTrackSrcIdx >= 0)
     {
         const int src = reorderTrackSrcIdx;

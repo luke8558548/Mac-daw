@@ -708,9 +708,16 @@ void TimelineView::paint (juce::Graphics& g)
             g.fillRect (0.0f, insY - 1.5f, bounds.getWidth(), 3.0f);
         }
 
-        // Track header background
-        g.setColour (isSel ? TabLogicTheme::kHeaderBg.brighter (0.08f) : TabLogicTheme::kPanelBg);
+        // Track header background (Logic 11 calm hierarchy: subtle hover tint + soft track-colour ambient wash)
+        const bool isHov = (i == hoveredTrackIdx);
+        g.setColour (isSel ? TabLogicTheme::kHeaderBg.brighter (0.09f)
+                           : (isHov ? TabLogicTheme::kPanelBg.brighter (0.045f) : TabLogicTheme::kPanelBg));
         g.fillRect (0.0f, y, kHeaderW - 1.0f, trackHeight - 1.0f);
+
+        juce::ColourGradient hdrWash (tCol.withAlpha (isSel ? 0.14f : (isHov ? 0.10f : 0.06f)), 4.0f, y,
+                                      tCol.withAlpha (0.0f), 54.0f, y, false);
+        g.setGradientFill (hdrWash);
+        g.fillRect (4.0f, y, 50.0f, trackHeight - 1.0f);
 
         g.setColour (isSel ? TabLogicTheme::kAmberTape : tCol);
         g.fillRect (0.0f, y, isSel ? 5.0f : 4.0f, trackHeight - 1.0f);
@@ -968,19 +975,23 @@ void TimelineView::paint (juce::Graphics& g)
             g.drawText (anyFlexOn ? "FLEX ON" : "FLEX", flxR.toNearestInt(), juce::Justification::centred);
         }
 
-        // Compact M / S / R / I (Input Monitor) / * (Freeze CPU Saver) + horizontal volume bar
+        // Compact M / S / R / I (Input Monitor) / * (Freeze CPU Saver) — calm Logic hierarchy (inactive pills dim until hovered/selected!)
         const float btnY = y + 41.0f;
         const float btnH = 19.0f;
         const float btnW = 18.0f;
+        const bool revealInactive = (isSel || isHov);
 
-        auto drawMiniBtn = [&g] (float bx, float by, float bw, float bh, const char* txt, bool active, juce::Colour onCol)
+        auto drawMiniBtn = [&g, revealInactive] (float bx, float by, float bw, float bh, const char* txt, bool active, juce::Colour onCol)
         {
             juce::Rectangle<float> r (bx, by, bw, bh);
-            g.setColour (active ? onCol : TabLogicTheme::kPanelDark);
+            g.setColour (active ? onCol : TabLogicTheme::kPanelDark.withAlpha (revealInactive ? 0.92f : 0.56f));
             g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (TabLogicTheme::kCreamText.withAlpha (active ? 0.95f : 0.45f));
+            g.setColour (active ? TabLogicTheme::kCreamText.withAlpha (0.96f)
+                                : TabLogicTheme::kCreamText.withAlpha (revealInactive ? 0.44f : 0.24f));
             g.drawRoundedRectangle (r, 3.0f, 0.8f);
             g.setFont (TabLogicTheme::uiFont (9.0f, true));
+            g.setColour (active ? TabLogicTheme::kCreamText
+                                : TabLogicTheme::kCreamText.withAlpha (revealInactive ? 0.68f : 0.36f));
             g.drawText (txt, r.toNearestInt(), juce::Justification::centred);
         };
 
@@ -1199,35 +1210,38 @@ void TimelineView::paint (juce::Graphics& g)
             juce::Rectangle<float> r (rx, y + 5.0f, rw, trackHeight - 10.0f);
             const bool isClipSel = (clip == draggedClip || clip == selectedClip || selectedClips.count (clip) > 0);
 
-            // Clean Logic Pro Region Body: rich saturated color bed + subtle darker header strip!
-            g.setColour (juce::Colours::black.withAlpha (clip == draggedClip ? 0.45f : 0.24f));
-            g.fillRoundedRectangle (r.translated (0.0f, clip == draggedClip ? 3.0f : 1.2f), 5.0f);
+            // Flagship Logic 11 Satin Region Card: soft elevation shadow + satin body + crisp top specular rim
+            g.setColour (juce::Colours::black.withAlpha (clip == draggedClip ? 0.48f : (isClipSel ? 0.34f : 0.24f)));
+            g.fillRoundedRectangle (r.translated (0.0f, clip == draggedClip ? 3.2f : 1.5f), 5.5f);
 
-            juce::ColourGradient bodyGrad (clipCol.darker (isFrozenStem ? 0.30f : 0.44f).withAlpha (isClipSel ? 0.96f : 0.90f), r.getX(), r.getY() + 16.0f,
-                                           clipCol.darker (isFrozenStem ? 0.42f : 0.56f).withAlpha (isClipSel ? 0.98f : 0.92f), r.getX(), r.getBottom(), false);
+            juce::ColourGradient bodyGrad (clipCol.darker (isFrozenStem ? 0.24f : 0.38f).withAlpha (isClipSel ? 0.97f : 0.91f), r.getX(), r.getY() + 14.0f,
+                                           clipCol.darker (isFrozenStem ? 0.40f : 0.56f).withAlpha (isClipSel ? 0.99f : 0.94f), r.getX(), r.getBottom(), false);
             g.setGradientFill (bodyGrad);
-            g.fillRoundedRectangle (r, 5.0f);
+            g.fillRoundedRectangle (r, 5.5f);
 
             const bool hasTakeDisc = (dynamic_cast<te::WaveAudioClip*> (clip) != nullptr
                                       && dynamic_cast<te::WaveAudioClip*> (clip)->hasAnyTakes()
                                       && dynamic_cast<te::WaveAudioClip*> (clip)->getNumTakes (false) > 1);
             const float hdrH = hasTakeDisc ? 26.0f : 16.0f;
 
-            // Vibrant saturated top header bar (spacious 26px on Take Folders so Disclosure & Take Dropdown are unmistakable!)
+            // Vibrant satin top header bar (spacious 26px on Take Folders so Disclosure & Take Dropdown are unmistakable!)
             auto titleStrip = r.withHeight (hdrH);
             {
                 juce::Graphics::ScopedSaveState hdrSs (g);
                 g.reduceClipRegion (titleStrip.toNearestInt());
-                juce::ColourGradient hdrGrad (clipCol.brighter (0.14f), r.getX(), r.getY(),
-                                              clipCol.darker (0.08f),   r.getX(), r.getY() + hdrH, false);
+                juce::ColourGradient hdrGrad (clipCol.brighter (0.18f), r.getX(), r.getY(),
+                                              clipCol.darker (0.06f),   r.getX(), r.getY() + hdrH, false);
                 g.setGradientFill (hdrGrad);
                 g.fillRoundedRectangle (r, 5.5f);
             }
-            // Crisp specular top bevel + hairline under header
-            g.setColour (juce::Colours::white.withAlpha (isFrozenStem ? 0.42f : 0.26f));
+            // Crisp 1px top specular highlight + hairline under header + clean card border
+            g.setColour (juce::Colours::white.withAlpha (isFrozenStem ? 0.46f : (isClipSel ? 0.38f : 0.26f)));
             g.drawHorizontalLine (static_cast<int> (r.getY() + 1.0f), r.getX() + 4.0f, r.getRight() - 4.0f);
             g.setColour (juce::Colours::black.withAlpha (0.28f));
             g.drawHorizontalLine (static_cast<int> (r.getY() + hdrH), r.getX() + 1.0f, r.getRight() - 1.0f);
+            g.setColour (isClipSel ? TabLogicTheme::kCreamText.withAlpha (0.82f)
+                                   : clipCol.brighter (0.16f).withAlpha (0.42f));
+            g.drawRoundedRectangle (r.reduced (0.4f), 5.5f, isClipSel ? 1.35f : 0.85f);
 
             const bool brightHdr = (clipCol.getPerceivedBrightness() > 0.54f);
             g.setColour (brightHdr ? TabLogicTheme::kForestBg.darker (0.60f) : TabLogicTheme::kCreamText);
@@ -2353,18 +2367,35 @@ void TimelineView::paint (juce::Graphics& g)
     g.setColour (TabLogicTheme::kWalnutRail.withAlpha (0.88f));
     g.drawVerticalLine (static_cast<int> (gridX - 1.0f), kToolBarH, bounds.getHeight());
 
-    // Amber tape thread playhead
+    // Flagship Logic 11 Razor-Sharp Playhead Needle + Inverted-Pentagon Cap
     const double playSec = transport.getPosition().inSeconds();
     const float px = timeToX (playSec, gridX, gridW);
     if (px >= gridX && px <= bounds.getWidth())
     {
-        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.25f));
-        g.fillRect (px - 2.0f, rulerY, 4.0f, bounds.getHeight() - rulerY);
-        g.setColour (TabLogicTheme::kAmberTape);
-        g.drawVerticalLine (static_cast<int> (px), rulerY, bounds.getHeight());
+        // Soft ambient glow halo behind needle
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.18f));
+        g.fillRect (px - 2.0f, rulerY + 6.0f, 4.0f, bounds.getHeight() - rulerY - 6.0f);
+        // Razor-sharp 1px luminous needle
+        g.setColour (TabLogicTheme::kLcdText);
+        g.fillRect (px - 0.5f, rulerY + 6.0f, 1.25f, bounds.getHeight() - rulerY - 6.0f);
+
+        // Inverted-pentagon Logic 11 Playhead Cap (machined top bevel + pointed tip)
         juce::Path cap;
-        cap.addTriangle (px - 6.0f, rulerY, px + 6.0f, rulerY, px, rulerY + 10.0f);
+        cap.startNewSubPath (px - 6.0f, rulerY);
+        cap.lineTo (px + 6.0f, rulerY);
+        cap.lineTo (px + 6.0f, rulerY + 6.0f);
+        cap.lineTo (px,        rulerY + 12.0f);
+        cap.lineTo (px - 6.0f, rulerY + 6.0f);
+        cap.closeSubPath();
+
+        juce::ColourGradient capGrad (TabLogicTheme::kLcdText, px, rulerY,
+                                      TabLogicTheme::kAmberTape, px, rulerY + 12.0f, false);
+        g.setGradientFill (capGrad);
         g.fillPath (cap);
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.strokePath (cap, juce::PathStrokeType (0.9f));
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.drawHorizontalLine (static_cast<int> (rulerY + 1.0f), px - 4.5f, px + 4.5f);
     }
 
     TabLogicTheme::drawConsoleCardFrame (g, bounds, 8.0f);

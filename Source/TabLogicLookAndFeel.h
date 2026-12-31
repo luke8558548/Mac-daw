@@ -531,9 +531,11 @@ public:
                 }
             }
 
-            // Recessed fader slot
-            g.setColour (juce::Colour (0xff0a0d0b));
-            g.fillRoundedRectangle (cx - trackW * 0.5f, topY, trackW, trackH, 2.0f);
+            // Recessed fader slot with subtle machined rim shadow
+            g.setColour (juce::Colour (0xff070a08));
+            g.fillRoundedRectangle (cx - trackW * 0.5f, topY, trackW, trackH, 2.2f);
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+            g.drawRoundedRectangle (cx - trackW * 0.5f - 0.5f, topY - 0.5f, trackW + 1.0f, trackH + 1.0f, 2.4f, 0.7f);
 
             // Pixel-exact alignment between fader cap hairline and calibrated dB scale marks
             const float curProp = static_cast<float> (slider.valueToProportionOfLength (slider.getValue()));
@@ -541,45 +543,58 @@ public:
             juce::ignoreUnused (sliderPos);
 
             // Active amber/emerald glow below thumb
-            juce::ColourGradient fillGrad (TabLogicTheme::kAmberTape.withAlpha (0.85f), cx, clampedPos,
-                                           TabLogicTheme::kForestAccent.withAlpha (0.55f), cx, botY, false);
+            juce::ColourGradient fillGrad (TabLogicTheme::kAmberTape.withAlpha (0.88f), cx, clampedPos,
+                                           TabLogicTheme::kForestAccent.withAlpha (0.58f), cx, botY, false);
             g.setGradientFill (fillGrad);
             g.fillRoundedRectangle (cx - trackW * 0.5f + 0.8f, clampedPos, trackW - 1.6f, botY - clampedPos, 1.5f);
 
-            // Sculpted 3D Logic Pro machined fader cap with cast shadow & concave center grip
-            const float capW = juce::jmin (26.0f, faderAreaW - 6.0f);
+            // Sculpted 3D Hardware Console Fader Cap (Brushed Aluminum + Concave Finger Scoop + Milled Ridges)
+            const float capW = juce::jmin (27.0f, faderAreaW - 5.0f);
             juce::Rectangle<float> cap (cx - capW * 0.5f, clampedPos - capH * 0.5f, capW, capH);
 
-            // Cast drop shadow on the well
-            g.setColour (juce::Colours::black.withAlpha (0.48f));
-            g.fillRoundedRectangle (cap.translated (0.0f, 2.5f), 3.5f);
+            // Multi-layered soft cast drop shadow on the console plate
+            g.setColour (juce::Colours::black.withAlpha (0.52f));
+            g.fillRoundedRectangle (cap.translated (0.0f, 3.0f).expanded (0.5f, 0.5f), 4.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.28f));
+            g.fillRoundedRectangle (cap.translated (0.0f, 1.4f), 3.5f);
 
-            // Machined metallic-walnut gradient (top slope -> concave dark middle -> bottom slope)
-            juce::ColourGradient capGrad (TabLogicTheme::kHeaderBg.brighter (0.34f), cap.getX(), cap.getY(),
-                                          TabLogicTheme::kPanelDark.darker (0.15f), cap.getX(), cap.getBottom(), false);
-            capGrad.addColour (0.32, TabLogicTheme::kPanelBg);
-            capGrad.addColour (0.50, TabLogicTheme::kForestBg.brighter (0.04f));
-            capGrad.addColour (0.68, TabLogicTheme::kHeaderBg.brighter (0.16f));
+            // Brushed metallic-walnut 3D concave scoop gradient (bright top bevel -> deep finger dip -> raised bottom lip)
+            juce::ColourGradient capGrad (juce::Colour (0xff4d5552), cap.getX(), cap.getY(),
+                                          juce::Colour (0xff191d1b), cap.getX(), cap.getBottom(), false);
+            capGrad.addColour (0.14, juce::Colour (0xff3a423e));
+            capGrad.addColour (0.42, juce::Colour (0xff202623));
+            capGrad.addColour (0.58, juce::Colour (0xff1c211f));
+            capGrad.addColour (0.82, juce::Colour (0xff343c39));
             g.setGradientFill (capGrad);
-            g.fillRoundedRectangle (cap, 3.0f);
+            g.fillRoundedRectangle (cap, 3.2f);
 
-            // Top specular highlight + outer edge
-            g.setColour (juce::Colours::white.withAlpha (0.20f));
-            g.drawHorizontalLine (static_cast<int> (cap.getY() + 1.0f), cap.getX() + 2.0f, cap.getRight() - 2.0f);
-            g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.72f));
-            g.drawRoundedRectangle (cap, 3.0f, 0.9f);
+            // Subtle milled horizontal grip grooves above & below center hairline
+            g.setColour (juce::Colours::black.withAlpha (0.38f));
+            g.drawHorizontalLine (juce::roundToInt (cap.getY() + 4.5f), cap.getX() + 3.0f, cap.getRight() - 3.0f);
+            g.drawHorizontalLine (juce::roundToInt (cap.getBottom() - 5.0f), cap.getX() + 3.0f, cap.getRight() - 3.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.14f));
+            g.drawHorizontalLine (juce::roundToInt (cap.getY() + 5.5f), cap.getX() + 3.0f, cap.getRight() - 3.0f);
+            g.drawHorizontalLine (juce::roundToInt (cap.getBottom() - 4.0f), cap.getX() + 3.0f, cap.getRight() - 3.0f);
+
+            // Crisp top specular highlight + chamfered metallic border
+            g.setColour (juce::Colours::white.withAlpha (0.32f));
+            g.drawHorizontalLine (static_cast<int> (cap.getY() + 1.0f), cap.getX() + 2.5f, cap.getRight() - 2.5f);
+            g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.68f));
+            g.drawRoundedRectangle (cap, 3.2f, 0.9f);
 
             // Tactile gold halo flash when a ProsodyVolumeSlider snaps onto 0.0 dB unity detent!
             const float unityPulse = static_cast<float> (slider.getProperties().getWithDefault ("prosodyUnityPulse", 0.0));
             if (unityPulse > 0.01f)
             {
-                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.42f * unityPulse));
+                g.setColour (TabLogicTheme::kLcdText.withAlpha (0.45f * unityPulse));
                 g.drawRoundedRectangle (cap.expanded (2.5f + (1.0f - unityPulse) * 4.0f), 4.5f, 1.6f);
             }
 
-            // Crisp glowing amber/cream center hairline
+            // Crisp glowing center unity hairline (white-amber contrast for instant dB reading)
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            g.fillRect (cap.getX() + 2.0f, cap.getCentreY() - 1.4f, cap.getWidth() - 4.0f, 2.8f);
             g.setColour (unityPulse > 0.05f ? TabLogicTheme::kLcdText : TabLogicTheme::kCreamText);
-            g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.8f, cap.getWidth() - 6.0f, 1.6f);
+            g.fillRect (cap.getX() + 2.5f, cap.getCentreY() - 0.75f, cap.getWidth() - 5.0f, 1.5f);
             return;
         }
 

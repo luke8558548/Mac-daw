@@ -1786,14 +1786,20 @@ void PianoRollView::paint (juce::Graphics& g)
             const bool isBlack = (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10);
             const bool inScale = isNoteInSelectedScale (n);
 
-            // Grid row background shading (subtle black-key vs in-scale shading like Logic Pro)
+            // Grid row background shading (alternating octave tint + black-key vs in-scale shading like Logic Pro 11)
+            const bool altOctave = (((n / 12) % 2) == 0);
             if (isBlack)
-                g.setColour (TabLogicTheme::kPanelDark.withAlpha (0.55f));
+                g.setColour (TabLogicTheme::kPanelDark.withAlpha (altOctave ? 0.58f : 0.48f));
             else if (shadeScale && inScale)
-                g.setColour (TabLogicTheme::kForestAccent.withAlpha (0.07f));
+                g.setColour (TabLogicTheme::kForestAccent.withAlpha (altOctave ? 0.09f : 0.06f));
             else
-                g.setColour (TabLogicTheme::kForestBg);
+                g.setColour (altOctave ? TabLogicTheme::kForestBg.brighter (0.035f) : TabLogicTheme::kForestBg);
             g.fillRect (grid.getX(), y, grid.getWidth(), rowHeightPx);
+            if (pc == 0)
+            {
+                g.setColour (TabLogicTheme::kCreamText.withAlpha (0.14f));
+                g.drawHorizontalLine (juce::roundToInt (y + rowHeightPx - 0.5f), grid.getX(), grid.getRight());
+            }
 
             // Clean Logic Pro Realistic Piano Keyboard Column (crisp ivory + inset ebony keys + clean C-octave labels!)
             const bool hovered = (n == hoveredKeyNote);
@@ -2168,13 +2174,15 @@ void PianoRollView::paint (juce::Graphics& g)
                 const bool hi = (n == draggedNote || n == selectedNote || selectedNotes.count (n) > 0);
                 const auto stemCol = logicVelocityColour (n->getVelocity());
 
-                // Logic Pro velocity-coloured lollipop stem + glowing dot head!
-                g.setColour (stemCol.withAlpha (n->isMute() ? 0.10f : (hi ? 0.36f : 0.22f)));
+                // Logic Pro 11 velocity-coloured rounded lollipop stem + crisp dot head!
+                g.setColour (stemCol.withAlpha (n->isMute() ? 0.10f : (hi ? 0.42f : 0.22f)));
                 g.fillEllipse (nx - 4.0f, barY - 5.5f, 11.0f, 11.0f);
-                g.setColour (stemCol.withAlpha (n->isMute() ? 0.35f : 0.90f));
-                g.fillRect (nx + 0.5f, barY, 2.0f, barH);
-                g.setColour (hi ? TabLogicTheme::kCreamText : stemCol.brighter (0.25f));
-                g.fillEllipse (nx - 1.75f, barY - 3.25f, 6.5f, 6.5f);
+                g.setColour (stemCol.withAlpha (n->isMute() ? 0.35f : 0.92f));
+                g.fillRoundedRectangle (nx + 0.3f, barY, 2.4f, barH, 1.2f);
+                g.setColour (hi ? TabLogicTheme::kCreamText : stemCol.brighter (0.28f));
+                g.fillEllipse (nx - 2.0f, barY - 3.5f, 7.0f, 7.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.35f));
+                g.fillEllipse (nx - 0.7f, barY - 2.3f, 2.4f, 2.4f);
             }
 
             // Logic Pro Line-Draw Velocity Ramp Guide Line!

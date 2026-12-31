@@ -377,20 +377,35 @@ void MixerView::Strip::paint (juce::Graphics& g)
     auto b = getLocalBounds().toFloat();
     if (isAuxBus)
     {
-        // Visually distinct Aux Bus Chassis (deep slate-indigo + bright Bus header rail!)
+        // Visually distinct Aux Bus Chassis (deep slate-indigo + bright Bus header rail + soft ambient wash!)
         juce::ColourGradient bg (juce::Colour (0xff1d2430), b.getX(), b.getY(),
-                                 juce::Colour (0xff131822), b.getX(), b.getBottom(), false);
+                                 juce::Colour (0xff121720), b.getX(), b.getBottom(), false);
         g.setGradientFill (bg);
         g.fillRoundedRectangle (b, 7.0f);
-        g.setColour (accent.withAlpha (0.90f));
+
+        juce::ColourGradient auxGlow (accent.withAlpha (0.18f), b.getX(), b.getY() + 4.0f,
+                                      accent.withAlpha (0.0f),  b.getX(), b.getY() + 72.0f, false);
+        g.setGradientFill (auxGlow);
+        g.fillRoundedRectangle (b.withHeight (juce::jmin (74.0f, b.getHeight())), 7.0f);
+
+        g.setColour (accent.withAlpha (0.92f));
         g.fillRoundedRectangle (b.removeFromTop (6.0f), 2.5f);
-        g.setColour (accent.withAlpha (0.14f));
-        g.fillRect (b.getX() + 1.0f, 6.0f, b.getWidth() - 2.0f, 34.0f);
     }
     else
     {
-        g.setColour (isSelected ? TabLogicTheme::kHeaderBg.brighter (0.04f) : TabLogicTheme::kPanelBg);
+        juce::ColourGradient bg (isSelected ? TabLogicTheme::kHeaderBg.brighter (0.06f) : TabLogicTheme::kPanelBg.brighter (0.02f),
+                                 b.getX(), b.getY(),
+                                 isSelected ? TabLogicTheme::kPanelBg : TabLogicTheme::kPanelDark,
+                                 b.getX(), b.getBottom(), false);
+        g.setGradientFill (bg);
         g.fillRoundedRectangle (b, 7.0f);
+
+        // Soft studio track-colour ambient glow washing gently down from the top colour rail
+        juce::ColourGradient glow (accent.withAlpha (isSelected ? 0.17f : 0.11f), b.getX(), b.getY() + 3.0f,
+                                   accent.withAlpha (0.0f),                      b.getX(), b.getY() + 76.0f, false);
+        g.setGradientFill (glow);
+        g.fillRoundedRectangle (b.withHeight (juce::jmin (78.0f, b.getHeight())), 7.0f);
+
         g.setColour (accent);
         g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
     }

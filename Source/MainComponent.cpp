@@ -4601,8 +4601,27 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
         if (activeBottomPane == BottomPane::PianoRoll)
             return pianoRollView->keyPressed (key);
-        if (key.getKeyCode() == juce::KeyPress::rightKey) { timelineView->setVisibleBars (8.0);  return true; }
-        if (key.getKeyCode() == juce::KeyPress::leftKey)  { timelineView->setVisibleBars (16.0); return true; }
+        // Logic Pro 11 Smooth Keyboard Zoom: Cmd+Left/Right (Horizontal) & Cmd+Up/Down (Vertical Track Height)
+        if (key.getKeyCode() == juce::KeyPress::rightKey)
+        {
+            timelineView->setVisibleBars (juce::jlimit (1.0, 128.0, timelineView->getVisibleBars() * 0.78));
+            return true;
+        }
+        if (key.getKeyCode() == juce::KeyPress::leftKey)
+        {
+            timelineView->setVisibleBars (juce::jlimit (1.0, 128.0, timelineView->getVisibleBars() * 1.28));
+            return true;
+        }
+        if (key.getKeyCode() == juce::KeyPress::downKey)
+        {
+            timelineView->setTrackHeight (timelineView->getTrackHeight() + 12.0f);
+            return true;
+        }
+        if (key.getKeyCode() == juce::KeyPress::upKey)
+        {
+            timelineView->setTrackHeight (timelineView->getTrackHeight() - 12.0f);
+            return true;
+        }
     }
 
     // Forward Option+Up/Down (semitone/octave transpose) directly to Piano Roll!
@@ -4884,19 +4903,30 @@ void MainComponent::paint (juce::Graphics& g)
     drawTray (transportTrayBounds);
     drawTray (focusTrayBounds);
 
-    // 3-Zone Studio Hardware LCD Module (Warm Option 1 Amber-Bronze Vacuum-Fluorescent Bezel!)
+    // Flagship Logic 11 Smoked-Glass 3-Zone Studio Hardware LCD Module
     if (! lcdBounds.isEmpty())
     {
         auto lb = lcdBounds.toFloat();
-        juce::ColourGradient lcdGrad (juce::Colour (0xff15120d), lb.getX(), lb.getY(),
-                                      juce::Colour (0xff1f1911), lb.getX(), lb.getBottom(), false);
+        // Outer recessed well shadow
+        g.setColour (juce::Colours::black.withAlpha (0.42f));
+        g.fillRoundedRectangle (lb.expanded (1.0f, 1.0f), 7.5f);
+
+        juce::ColourGradient lcdGrad (juce::Colour (0xff100e0b), lb.getX(), lb.getY(),
+                                      juce::Colour (0xff1c1711), lb.getX(), lb.getBottom(), false);
+        lcdGrad.addColour (0.48, juce::Colour (0xff15120d));
         g.setGradientFill (lcdGrad);
         g.fillRoundedRectangle (lb, 6.5f);
 
-        // Recessed walnut-bronze bezel + subtle warm inner top sheen
-        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.10f));
+        // Subtle smoked-glass top half reflection sheen
+        juce::ColourGradient glassSheen (juce::Colours::white.withAlpha (0.065f), lb.getX(), lb.getY(),
+                                         juce::Colours::transparentWhite, lb.getX(), lb.getCentreY(), false);
+        g.setGradientFill (glassSheen);
+        g.fillRoundedRectangle (lb.withHeight (lb.getHeight() * 0.50f), 6.5f);
+
+        // Recessed walnut-bronze bezel + crisp inner top rim
+        g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.16f));
         g.drawHorizontalLine (static_cast<int> (lb.getY() + 1.5f), lb.getX() + 6.0f, lb.getRight() - 6.0f);
-        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutRail.brighter (0.14f));
+        g.setColour (musicalTypingEnabled ? TabLogicTheme::kAmberTape : TabLogicTheme::kWalnutRail.brighter (0.18f));
         g.drawRoundedRectangle (lb.reduced (0.5f), 6.5f, musicalTypingEnabled ? 1.6f : 1.15f);
 
         const double bpm = getBpm();
@@ -4984,19 +5014,20 @@ void MainComponent::paint (juce::Graphics& g)
         g.drawText (musicalTypingEnabled ? "Cmd+K" : currentMusicalKey,
                     keyZone.withTrimmedTop (23), juce::Justification::centred, true);
 
-        // Option 1 Live Segmented Phosphor CPU Load Meter tucked cleanly beside the LCD when width permits
-        const int cpuX = lcdBounds.getRight() + 12;
-        const int cpuLimit = tunerCard.getX() - 10;
-        if (cpuLimit - cpuX >= 36)
+        // Live Segmented Phosphor CPU Load Meter + Percentage tucked cleanly beside the LCD
+        const int cpuX = lcdBounds.getRight() + 10;
+        const int cpuLimit = tunerCard.getX() - 8;
+        if (cpuLimit - cpuX >= 32)
         {
             const float cpuFrac = juce::jlimit (0.0f, 1.0f,
                 static_cast<float> (engine.getDeviceManager().deviceManager.getCpuUsage()));
-            juce::Rectangle<float> cpuBox (static_cast<float> (cpuX), static_cast<float> (lcdBounds.getY() + 3),
-                                           28.0f, static_cast<float> (lcdBounds.getHeight() - 6));
-            g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
-            g.fillRoundedRectangle (cpuBox, 4.0f);
-            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.65f));
-            g.drawRoundedRectangle (cpuBox, 4.0f, 0.8f);
+            const int cpuPct = juce::jlimit (0, 99, juce::roundToInt (cpuFrac * 100.0f));
+            juce::Rectangle<float> cpuBox (static_cast<float> (cpuX), static_cast<float> (lcdBounds.getY() + 2),
+                                           30.0f, static_cast<float> (lcdBounds.getHeight() - 4));
+            g.setColour (juce::Colour (0xff110f0c));
+            g.fillRoundedRectangle (cpuBox, 4.5f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.72f));
+            g.drawRoundedRectangle (cpuBox, 4.5f, 0.85f);
 
             const int segs = 5;
             const int lit = juce::jmax (1, juce::roundToInt (cpuFrac * static_cast<float> (segs)));
@@ -5010,9 +5041,9 @@ void MainComponent::paint (juce::Graphics& g)
                 g.setColour (s < lit ? sc : sc.withAlpha (0.14f));
                 g.fillRoundedRectangle (cpuBox.getX() + 4.0f, sy, segW, 2.4f, 0.8f);
             }
-            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.72f));
+            g.setColour (cpuPct >= 75 ? TabLogicTheme::kRecordRed : TabLogicTheme::kMutedCream.withAlpha (0.82f));
             g.setFont (TabLogicTheme::lcdFont (7.0f));
-            g.drawText ("CPU", cpuBox.withTrimmedTop (22.0f).toNearestInt(), juce::Justification::centred);
+            g.drawText (juce::String (cpuPct) + "%", cpuBox.withTrimmedTop (22.0f).toNearestInt(), juce::Justification::centred);
 
             // Live Stereo Master Output Mini-Meter (L / R) right next to CPU when width permits!
             const int outX = cpuX + 34;
