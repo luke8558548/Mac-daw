@@ -2054,7 +2054,7 @@ private:
     juce::TextButton quickFadeBtn  { "Fade" };
 
     juce::TextButton normBtn  { "Normalize" };
-    juce::TextButton stripBtn { "Strip Sil" };
+    juce::TextButton stripBtn { "Strip Silence" };
     juce::TextButton revBtn      { "Reverse" };
     juce::TextButton splitBtn    { "Split" };
     juce::TextButton alignRefBtn { "Align to Ref Track..." };

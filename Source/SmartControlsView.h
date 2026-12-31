@@ -136,23 +136,98 @@ public:
         g.fillRect (0.0f, 0.0f, b.getWidth(), 36.0f);
         TabLogicTheme::drawTapeThread (g, 0.0f, 34.0f, b.getWidth());
 
-        // Subtle console deck tray around the 8 knobs + live 60fps glowing knob activity halos!
+        // Hardware Console Faceplate Deck (Logic Pro Smart Controls inspired brushed-metal dual modules!)
         auto deck = b.withTrimmedTop (42.0f).reduced (10.0f, 8.0f);
-        g.setColour (TabLogicTheme::kPanelDark);
+        juce::ColourGradient deckGrad (TabLogicTheme::kPanelBg.darker (0.14f), deck.getX(), deck.getY(),
+                                       TabLogicTheme::kPanelDark.darker (0.18f), deck.getX(), deck.getBottom(), false);
+        g.setGradientFill (deckGrad);
         g.fillRoundedRectangle (deck, 8.0f);
         g.setColour (TabLogicTheme::kWalnutEdge);
         g.drawRoundedRectangle (deck, 8.0f, 1.0f);
 
+        // Two tactile grouped console bays: Left (Mix & Space / Macro 1-4) & Right (4-Band Tone / Macro 5-8)
+        auto inner = deck.reduced (10.0f, 8.0f);
+        const float halfW = (inner.getWidth() - 10.0f) * 0.5f;
+        auto leftBay  = inner.withWidth (halfW);
+        auto rightBay = inner.withTrimmedLeft (halfW + 10.0f);
+
+        auto drawModuleBay = [&g] (juce::Rectangle<float> r, const juce::String& hdr, juce::Colour accent)
+        {
+            g.setColour (juce::Colour (0xff121815));
+            g.fillRoundedRectangle (r, 6.5f);
+            g.setColour (accent.withAlpha (0.42f));
+            g.fillRoundedRectangle (r.withHeight (3.0f), 1.5f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.68f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 6.5f, 0.9f);
+
+            g.setColour (accent.withAlpha (0.90f));
+            g.setFont (TabLogicTheme::uiFont (8.8f, true));
+            g.drawText (hdr, r.reduced (10.0f, 6.0f).withHeight (13.0f).toNearestInt(), juce::Justification::centredLeft);
+        };
+
+        const bool isStripMode = (activePlugin == nullptr);
+        drawModuleBay (leftBay,  isStripMode ? "MIX & SPACE" : "MACROS 1 - 4", TabLogicTheme::kAmberTape);
+        drawModuleBay (rightBay, isStripMode ? "4-BAND CONSOLE EQ" : "MACROS 5 - 8", juce::Colour (0xff5cd4f2));
+
+        // Live Inline Mini EQ Curve preview right inside the 4-Band Console EQ bay header!
+        if (isStripMode && rightBay.getWidth() > 220.0f)
+        {
+            auto eqPreview = juce::Rectangle<float> (rightBay.getRight() - 126.0f, rightBay.getY() + 6.0f, 116.0f, 16.0f);
+            g.setColour (juce::Colour (0xff0b100e));
+            g.fillRoundedRectangle (eqPreview, 3.0f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.45f));
+            g.drawRoundedRectangle (eqPreview, 3.0f, 0.7f);
+            const float midY = eqPreview.getCentreY();
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.20f));
+            g.drawHorizontalLine (static_cast<int> (midY), eqPreview.getX() + 2.0f, eqPreview.getRight() - 2.0f);
+
+            const float g0 = (static_cast<float> (cells[4].knob.getValue()) - 0.5f) * 2.0f;
+            const float g1 = (static_cast<float> (cells[5].knob.getValue()) - 0.5f) * 2.0f;
+            const float g2 = (static_cast<float> (cells[6].knob.getValue()) - 0.5f) * 2.0f;
+            const float g3 = (static_cast<float> (cells[7].knob.getValue()) - 0.5f) * 2.0f;
+            juce::Path curve;
+            for (int px = 0; px <= 24; ++px)
+            {
+                const float u = static_cast<float> (px) / 24.0f;
+                const float w0 = std::exp (-std::pow ((u - 0.12f) / 0.22f, 2.0f));
+                const float w1 = std::exp (-std::pow ((u - 0.38f) / 0.20f, 2.0f));
+                const float w2 = std::exp (-std::pow ((u - 0.65f) / 0.20f, 2.0f));
+                const float w3 = std::exp (-std::pow ((u - 0.90f) / 0.22f, 2.0f));
+                const float sum = juce::jlimit (-1.0f, 1.0f, g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3);
+                const float cx = eqPreview.getX() + 3.0f + u * (eqPreview.getWidth() - 6.0f);
+                const float cy = midY - sum * 5.5f;
+                if (px == 0) curve.startNewSubPath (cx, cy);
+                else         curve.lineTo (cx, cy);
+            }
+            g.setColour (juce::Colour (0xff5cd4f2));
+            g.strokePath (curve, juce::PathStrokeType (1.35f));
+        }
+
+        // Calibrated hardware dial ticks + 60fps glowing activity halos around each knob!
         for (int i = 0; i < 8; ++i)
         {
+            auto kb = cells[static_cast<size_t> (i)].knob.getBounds().toFloat();
+            if (kb.isEmpty()) continue;
+            const float cx = kb.getCentreX(), cy = kb.getCentreY();
+            const float rOuter = kb.getWidth() * 0.5f + 5.0f;
+            const float rInner = kb.getWidth() * 0.5f + 1.5f;
+            for (int t = 0; t <= 10; ++t)
+            {
+                const float ang = juce::MathConstants<float>::pi * (0.75f + 1.50f * (static_cast<float> (t) / 10.0f));
+                g.setColour (TabLogicTheme::kMutedCream.withAlpha (t == 5 ? 0.55f : 0.24f));
+                g.drawLine (cx + std::cos (ang) * rInner, cy + std::sin (ang) * rInner,
+                            cx + std::cos (ang) * rOuter, cy + std::sin (ang) * rOuter,
+                            t == 5 ? 1.4f : 0.9f);
+            }
+
             const float glow = cells[static_cast<size_t> (i)].activityGlow;
             if (glow > 0.02f)
             {
-                auto kb = cells[static_cast<size_t> (i)].knob.getBounds().toFloat().expanded (4.0f);
+                auto halo = kb.expanded (4.0f);
                 g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.28f * glow));
-                g.fillEllipse (kb);
+                g.fillEllipse (halo);
                 g.setColour (TabLogicTheme::kLcdText.withAlpha (0.60f * glow));
-                g.drawEllipse (kb, 1.4f);
+                g.drawEllipse (halo, 1.4f);
             }
         }
     }
@@ -168,18 +243,27 @@ public:
         if (activePlugin != nullptr)
             openGuiBtn.setBounds (bar.removeFromLeft (112));
 
-        auto deck = a.reduced (20, 18);
-        const int cols = 8;
-        const int cellW = juce::jmax (64, deck.getWidth() / cols);
-        for (int i = 0; i < 8; ++i)
+        auto inner = a.reduced (20, 16);
+        const int halfW = (inner.getWidth() - 10) / 2;
+        auto leftBay  = inner.removeFromLeft (halfW).reduced (8, 8).withTrimmedTop (18);
+        inner.removeFromLeft (10);
+        auto rightBay = inner.reduced (8, 8).withTrimmedTop (18);
+
+        auto layoutBay = [this] (juce::Rectangle<int> bay, int startIdx)
         {
-            auto cellArea = deck.removeFromLeft (cellW).reduced (6, 4);
-            auto& cell = cells[static_cast<size_t> (i)];
-            cell.nameLabel.setBounds (cellArea.removeFromTop (18));
-            cell.valueLabel.setBounds (cellArea.removeFromBottom (18));
-            const int knobSize = juce::jmin (cellArea.getWidth(), cellArea.getHeight(), 86);
-            cell.knob.setBounds (cellArea.withSizeKeepingCentre (knobSize, knobSize));
-        }
+            const int cw = juce::jmax (56, bay.getWidth() / 4);
+            for (int k = 0; k < 4; ++k)
+            {
+                auto cellArea = bay.removeFromLeft (cw).reduced (6, 2);
+                auto& cell = cells[static_cast<size_t> (startIdx + k)];
+                cell.nameLabel.setBounds (cellArea.removeFromTop (18));
+                cell.valueLabel.setBounds (cellArea.removeFromBottom (18));
+                const int knobSize = juce::jmin (cellArea.getWidth() - 8, cellArea.getHeight() - 8, 78);
+                cell.knob.setBounds (cellArea.withSizeKeepingCentre (knobSize, knobSize));
+            }
+        };
+        layoutBay (leftBay, 0);
+        layoutBay (rightBay, 4);
     }
 
     std::function<void ()> onMixChanged;

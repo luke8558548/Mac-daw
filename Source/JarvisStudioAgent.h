@@ -130,6 +130,18 @@ public:
         juce::String summaryText;
     };
 
+    struct ReferenceMatchReport
+    {
+        bool ok = false;
+        juce::String refName;
+        double refRmsDb = -14.0;
+        double mixRmsDb = -18.0;
+        double refStereoWidth = 0.35;
+        std::array<double, 5> bandDeltaDb { 0.0, 0.0, 0.0, 0.0, 0.0 }; // Sub, LowMid, Mid, Presence, Air
+        juce::String summaryText;
+        Plan matchPlan;
+    };
+
     struct TrackUndoEntry
     {
         int trackIndex = -1;
@@ -1268,6 +1280,207 @@ public:
             {
                 if (! alive->load()) return;
                 if (callback) callback (std::move (diagRep));
+            });
+        }).detach();
+    }
+
+    // =========================================================================
+    // JARVIS REFERENCE TRACK TONE MATCH (5-BAND SPECTRAL + WIDTH + LOUDNESS!)
+    // =========================================================================
+    struct FiveBandProfile
+    {
+        bool valid = false;
+        double rmsDb = -60.0;
+        double stereoWidth = 0.0;
+        std::array<double, 5> bandShareDb { 0.0, 0.0, 0.0, 0.0, 0.0 };
+    };
+
+    static FiveBandProfile measureFiveBandAudio (const juce::File& file, juce::AudioFormatManager& fm, float gainLin = 1.0f)
+    {
+        FiveBandProfile out;
+        if (! file.existsAsFile()) return out;
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
+        if (r == nullptr || r->lengthInSamples < 512) return out;
+
+        const double sr = r->sampleRate > 8000.0 ? r->sampleRate : 44100.0;
+        const int maxS = static_cast<int> (juce::jmin<int64_t> (r->lengthInSamples, static_cast<int64_t> (sr * 25.0)));
+        const int nCh = juce::jmin (2, static_cast<int> (r->numChannels));
+        juce::AudioBuffer<float> buf (nCh, maxS);
+        r->read (&buf, 0, maxS, 0, true, nCh > 1);
+
+        auto coeff = [sr] (float hz) { return 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * hz / static_cast<float> (sr)); };
+        const float a110 = coeff (110.0f), a400 = coeff (400.0f), a1800 = coeff (1800.0f), a5500 = coeff (5500.0f);
+        float l110 = 0.0f, l400 = 0.0f, l1800 = 0.0f, l5500 = 0.0f;
+        std::array<double, 5> e { 1e-12, 1e-12, 1e-12, 1e-12, 1e-12 };
+        double sumSq = 0.0, midSq = 1e-12, sideSq = 0.0;
+
+        const float* pL = buf.getReadPointer (0);
+        const float* pR = (nCh > 1) ? buf.getReadPointer (1) : pL;
+        for (int i = 0; i < maxS; ++i)
+        {
+            const float xl = pL[i] * gainLin;
+            const float xr = pR[i] * gainLin;
+            const float m  = 0.5f * (xl + xr);
+            const float s  = 0.5f * (xl - xr);
+            sumSq  += static_cast<double> (m) * m;
+            midSq  += static_cast<double> (m) * m;
+            sideSq += static_cast<double> (s) * s;
+
+            l110  += a110  * (m - l110);
+            l400  += a400  * (m - l400);
+            l1800 += a1800 * (m - l1800);
+            l5500 += a5500 * (m - l5500);
+            const float b0 = l110;
+            const float b1 = l400  - l110;
+            const float b2 = l1800 - l400;
+            const float b3 = l5500 - l1800;
+            const float b4 = m     - l5500;
+            e[0] += static_cast<double> (b0) * b0;
+            e[1] += static_cast<double> (b1) * b1;
+            e[2] += static_cast<double> (b2) * b2;
+            e[3] += static_cast<double> (b3) * b3;
+            e[4] += static_cast<double> (b4) * b4;
+        }
+        out.valid = true;
+        out.rmsDb = juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (1e-12, sumSq / static_cast<double> (maxS))), -60.0);
+        out.stereoWidth = juce::jlimit (0.0, 1.0, std::sqrt (sideSq / midSq));
+        const double tot = juce::jmax (1e-12, e[0] + e[1] + e[2] + e[3] + e[4]);
+        for (int b = 0; b < 5; ++b)
+            out.bandShareDb[static_cast<size_t> (b)] = 10.0 * std::log10 (juce::jmax (1e-9, e[static_cast<size_t> (b)] / tot));
+        return out;
+    }
+
+    static ReferenceMatchReport computeReferenceMatch (const juce::File& refFile,
+                                                       const std::vector<TrackDiagInput>& sessionInputs,
+                                                       const juce::String& styleName)
+    {
+        ReferenceMatchReport rep;
+        rep.refName = refFile.getFileNameWithoutExtension();
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        const auto refProf = measureFiveBandAudio (refFile, fm, 1.0f);
+        if (! refProf.valid)
+        {
+            rep.summaryText = "Could not read reference audio file '" + refFile.getFileName() + "'.";
+            return rep;
+        }
+
+        // Compute average 5-band profile across session audio stems
+        std::array<double, 5> mixBands { 0.0, 0.0, 0.0, 0.0, 0.0 };
+        double mixLinPow = 0.0;
+        int audioCnt = 0;
+        std::vector<int> allTrackIdxs;
+        for (const auto& in : sessionInputs)
+        {
+            allTrackIdxs.push_back (in.trackIndex);
+            if (! in.audioFile.existsAsFile()) continue;
+            const auto sp = measureFiveBandAudio (in.audioFile, fm, juce::Decibels::decibelsToGain (in.faderDb));
+            if (sp.valid)
+            {
+                for (int b = 0; b < 5; ++b) mixBands[static_cast<size_t> (b)] += sp.bandShareDb[static_cast<size_t> (b)];
+                const double g = juce::Decibels::decibelsToGain (sp.rmsDb);
+                mixLinPow += g * g;
+                ++audioCnt;
+            }
+        }
+        if (audioCnt > 0)
+        {
+            for (int b = 0; b < 5; ++b) mixBands[static_cast<size_t> (b)] /= static_cast<double> (audioCnt);
+            rep.mixRmsDb = juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (1e-12, mixLinPow)), -60.0);
+        }
+        else
+        {
+            mixBands = { -8.0, -7.0, -6.5, -10.0, -14.0 };
+            rep.mixRmsDb = -18.0;
+        }
+
+        rep.refRmsDb = refProf.rmsDb;
+        rep.refStereoWidth = refProf.stereoWidth;
+        for (int b = 0; b < 5; ++b)
+            rep.bandDeltaDb[static_cast<size_t> (b)] = juce::jlimit (-4.5, 4.5, (refProf.bandShareDb[static_cast<size_t> (b)] - mixBands[static_cast<size_t> (b)]) * 0.45);
+
+        // Build executable Reference Tone Match plan!
+        rep.matchPlan.prompt = "Match Reference: " + rep.refName;
+        Step eqStep;
+        eqStep.kind = StepKind::ShapeTrackEqAndFx;
+        eqStep.targetTrackIndices = allTrackIdxs;
+        eqStep.eqState = RevampEqState::makeDefault();
+        eqStep.eqState.enabled = true;
+        eqStep.eqState.bands[1].enabled = true; eqStep.eqState.bands[1].frequencyHz = 95.0;   eqStep.eqState.bands[1].gainDb = rep.bandDeltaDb[0];
+        eqStep.eqState.bands[2].enabled = true; eqStep.eqState.bands[2].frequencyHz = 260.0;  eqStep.eqState.bands[2].gainDb = rep.bandDeltaDb[1];
+        eqStep.eqState.bands[3].enabled = true; eqStep.eqState.bands[3].frequencyHz = 1100.0; eqStep.eqState.bands[3].gainDb = rep.bandDeltaDb[2];
+        eqStep.eqState.bands[4].enabled = true; eqStep.eqState.bands[4].frequencyHz = 3400.0; eqStep.eqState.bands[4].gainDb = rep.bandDeltaDb[3];
+        eqStep.eqState.bands[5].enabled = true; eqStep.eqState.bands[5].frequencyHz = 10000.0; eqStep.eqState.bands[5].gainDb = rep.bandDeltaDb[4];
+        eqStep.hasEq = true;
+        eqStep.title = "Apply Reference Tone Curve (" + rep.refName + ")";
+        eqStep.detail = "5-band spectral match (clamped safely within +/-4.5 dB)";
+        rep.matchPlan.steps.push_back (std::move (eqStep));
+
+        Step mastStep;
+        mastStep.kind = StepKind::AutoMasterSession;
+        mastStep.styleName = styleName;
+        mastStep.title = "Prep Master Headroom & Ozone 12 (" + juce::String (rep.refRmsDb, 1) + " dB Ref Target)";
+        mastStep.detail = "Match loudness envelope cleanly with Ozone 12";
+        rep.matchPlan.steps.push_back (std::move (mastStep));
+        rep.matchPlan.summary = "Reference Tone Match: " + rep.refName + " (5-Band EQ + Master Prep)";
+
+        static const char* kBN[5] = { "Sub", "Low-Mid", "Mid", "Presence", "Air" };
+        juce::StringArray deltas;
+        for (int b = 0; b < 5; ++b)
+            deltas.add (juce::String (kBN[b]) + " " + (rep.bandDeltaDb[static_cast<size_t> (b)] >= 0 ? "+" : "")
+                        + juce::String (rep.bandDeltaDb[static_cast<size_t> (b)], 1) + "dB");
+
+        rep.ok = true;
+        rep.summaryText = "Reference Match ('" + rep.refName + "'): Ref RMS " + juce::String (rep.refRmsDb, 1)
+                        + " dB (Width " + juce::String (juce::roundToInt (rep.refStereoWidth * 100.0)) + "%) vs Your Mix "
+                        + juce::String (rep.mixRmsDb, 1) + " dB.\nTone Match Curve: " + deltas.joinIntoString (" | ")
+                        + "\nClick 'Run Plan' to apply (1-click Undo ready!).";
+        return rep;
+    }
+
+    ReferenceMatchReport analyzeReferenceTrackSync (const juce::File& refFile, const juce::String& styleName) const
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        std::vector<TrackDiagInput> inputs;
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            if (tracks[i]->isMuted (false)) continue;
+            TrackDiagInput in;
+            in.trackIndex = i; in.name = tracks[i]->getName(); in.role = inferTrackRole (*tracks[i]);
+            in.faderDb = tracks[i]->getVolumePlugin() != nullptr ? tracks[i]->getVolumePlugin()->getVolumeDb() : 0.0f;
+            for (auto* c : tracks[i]->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    { in.audioFile = wc->getCurrentSourceFile().existsAsFile() ? wc->getCurrentSourceFile() : wc->getOriginalFile(); break; }
+            inputs.push_back (std::move (in));
+        }
+        return computeReferenceMatch (refFile, inputs, styleName);
+    }
+
+    void analyzeReferenceTrackAsync (const juce::File& refFile, const juce::String& styleName,
+                                     std::function<void (ReferenceMatchReport)> callback)
+    {
+        auto tracks = TrackSendsState::getMusicalTracks (edit);
+        std::vector<TrackDiagInput> inputs;
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            if (tracks[i]->isMuted (false)) continue;
+            TrackDiagInput in;
+            in.trackIndex = i; in.name = tracks[i]->getName(); in.role = inferTrackRole (*tracks[i]);
+            in.faderDb = tracks[i]->getVolumePlugin() != nullptr ? tracks[i]->getVolumePlugin()->getVolumeDb() : 0.0f;
+            for (auto* c : tracks[i]->getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    { in.audioFile = wc->getCurrentSourceFile().existsAsFile() ? wc->getCurrentSourceFile() : wc->getOriginalFile(); break; }
+            inputs.push_back (std::move (in));
+        }
+        auto alive = aliveFlag;
+        std::thread ([alive, refFile, refInputs = std::move (inputs), styleName, callback] ()
+        {
+            auto rep = computeReferenceMatch (refFile, refInputs, styleName);
+            juce::MessageManager::callAsync ([alive, matchRep = std::move (rep), callback] () mutable
+            {
+                if (! alive->load()) return;
+                if (callback) callback (std::move (matchRep));
             });
         }).detach();
     }

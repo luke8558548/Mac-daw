@@ -749,14 +749,22 @@ public:
         auto* t = getSelectedTrack();
         auto* c = (t != nullptr) ? TabLogicMidiControl::getTrackController (*t) : nullptr;
 
-        // Draw Velocity Curve preview graph inside Left Card
+        // Draw Velocity Curve preview graph inside Left Card with crisp calibration gridlines
         if (! curvePreviewRect.isEmpty())
         {
             auto r = curvePreviewRect.toFloat();
             g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
             g.fillRoundedRectangle (r, 4.0f);
-            g.setColour (TabLogicTheme::kGridSub);
-            g.drawLine (r.getX(), r.getBottom(), r.getRight(), r.getY(), 0.8f); // linear ref diagonal
+            g.setColour (TabLogicTheme::kGridSub.withAlpha (0.55f));
+            for (int k = 1; k < 4; ++k)
+            {
+                const float gx = r.getX() + r.getWidth()  * (static_cast<float> (k) / 4.0f);
+                const float gy = r.getY() + r.getHeight() * (static_cast<float> (k) / 4.0f);
+                g.drawVerticalLine   (static_cast<int> (gx), r.getY(), r.getBottom());
+                g.drawHorizontalLine (static_cast<int> (gy), r.getX(), r.getRight());
+            }
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.24f));
+            g.drawLine (r.getX(), r.getBottom(), r.getRight(), r.getY(), 0.9f); // linear ref diagonal
 
             const int curve  = c != nullptr ? c->velCurveVal.get()  : 0;
             const int offset = c != nullptr ? c->velOffsetVal.get() : 0;
@@ -770,8 +778,12 @@ public:
                 if (s == 0) p.startNewSubPath (x, y);
                 else p.lineTo (x, y);
             }
-            g.setColour (juce::Colour (0xffb56ef5));
+            g.setColour (TabLogicTheme::kAmberTape);
             g.strokePath (p, juce::PathStrokeType (2.0f));
+            g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.55f));
+            g.setFont (TabLogicTheme::lcdFont (7.6f));
+            g.drawText ("OUT", r.reduced (4, 2).withHeight (10).toNearestInt(), juce::Justification::centredLeft);
+            g.drawText ("IN",  r.reduced (4, 2).removeFromBottom (10).toNearestInt(), juce::Justification::centredRight);
             g.setColour (TabLogicTheme::kWalnutEdge);
             g.drawRoundedRectangle (r, 4.0f, 0.8f);
         }

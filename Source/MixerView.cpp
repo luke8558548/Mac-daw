@@ -376,10 +376,10 @@ void MixerView::Strip::paint (juce::Graphics& g)
 
 void MixerView::Strip::resized()
 {
-    auto a = getLocalBounds().reduced (6, 5);
-    a.removeFromTop (4);
-    nameLabel.setBounds (a.removeFromTop (14));
+    auto a = getLocalBounds().reduced (6, 3);
     a.removeFromTop (3);
+    nameLabel.setBounds (a.removeFromTop (14));
+    a.removeFromTop (2);
 
     if (isAuxBus)
     {
@@ -392,7 +392,7 @@ void MixerView::Strip::resized()
         auxInputBadge.setVisible (false);
     }
 
-    if (getHeight() >= 310)
+    if (getHeight() >= 355)
     {
         eqThumbBounds = a.removeFromTop (19);
         a.removeFromTop (3);
@@ -446,11 +446,11 @@ void MixerView::Strip::resized()
     }
 
     // Centered Logic Pro Pan Knob sitting right ABOVE the Volume Fader!
-    panWheel.setBounds (a.removeFromTop (compactStrip ? 32 : 42));
-    a.removeFromTop (compactStrip ? 1 : 2);
+    panWheel.setBounds (a.removeFromTop (compactStrip ? 26 : 40));
+    a.removeFromTop (1);
 
-    // Bottom M / S / R / I + dB Readout
-    auto btnRow = a.removeFromBottom (compactStrip ? 18 : 20);
+    // Bottom M / S / R / I + dB Readout (ALWAYS visible in both docked & popped-out Mixer!)
+    auto btnRow = a.removeFromBottom (compactStrip ? 17 : 20);
     if (isAuxBus)
     {
         const int bw = (btnRow.getWidth() - 4) / 2;
@@ -460,13 +460,13 @@ void MixerView::Strip::resized()
     }
     else
     {
-        const int bw = (btnRow.getWidth() - 9) / 4;
+        const int bw = (btnRow.getWidth() - 6) / 4;
         muteBtn.setBounds (btnRow.removeFromLeft (bw));
-        btnRow.removeFromLeft (3);
+        btnRow.removeFromLeft (2);
         soloBtn.setBounds (btnRow.removeFromLeft (bw));
-        btnRow.removeFromLeft (3);
+        btnRow.removeFromLeft (2);
         armBtn.setBounds (btnRow.removeFromLeft (bw));
-        btnRow.removeFromLeft (3);
+        btnRow.removeFromLeft (2);
         monBtn.setBounds (btnRow);
     }
 
@@ -475,7 +475,7 @@ void MixerView::Strip::resized()
     a.removeFromBottom (2);
 
     // Generous, tall Volume Fader + Peak-Hold/Clip Stereo Meter!
-    meter.setBounds (a.removeFromRight (16).reduced (1, 2));
+    meter.setBounds (a.removeFromRight (16).reduced (1, 1));
     fader.setBounds (a);
 }
 
@@ -747,11 +747,10 @@ void MixerView::MasterStrip::resized()
             a.removeFromTop (2);
         }
     }
-    a.removeFromTop (4);
-    a.removeFromBottom (22);
-    dbLabel.setBounds (a.removeFromBottom (13));
-    a.removeFromBottom (2);
-    meter.setBounds (a.removeFromRight (18).reduced (1, 2));
+    a.removeFromTop (3);
+    dbLabel.setBounds (a.removeFromBottom (14));
+    a.removeFromBottom (3);
+    meter.setBounds (a.removeFromRight (20).reduced (1, 1));
     fader.setBounds (a);
 }
 
@@ -984,8 +983,8 @@ void MixerView::resized()
     const int dividerW = hasAux ? 22 : 0;
     const int totalW = juce::jmax (a.getWidth(), strips.size() * (stripWidthPx + gap) + dividerW);
 
-    // Guarantee tall, comfortable Logic Pro Volume Faders (>= 135 px fader travel always!)
-    const int minStripH = 348 + maxExtraSlots * 18;
+    // Fit cleanly inside docked height so M/S/R/I + dB readout are ALWAYS visible without vertical scroll!
+    const int minStripH = 264 + maxExtraSlots * 16;
     const int stripH = juce::jmax (minStripH, a.getHeight() - (totalW > a.getWidth() ? 8 : 0));
     stripContainer.setSize (totalW, stripH);
 

@@ -3223,6 +3223,65 @@ namespace TabLogicSelfTest
                                                                      + ", diag=" + juce::String (diagOk ? 1 : 0)
                                                                      + ", prFinish=" + juce::String (prFinishOk ? 1 : 0)
                                                                      + ", remote8L=" + juce::String (remOk ? 1 : 0));
+
+                                                            // 5L. World-Class Suite: Global Chord Track Auto-Detect, Jarvis Reference Tone Match, 1-Click Studio->Stage Export & Mono-Phase Watchdog!
+                                                            {
+                                                                // 1) Global Chord Track auto-detect from Gmaj7 MIDI clip
+                                                                const int nChords = GlobalChordTrack::autoDetectChordsFromMidiTracks (*jEdit);
+                                                                const auto chordList = GlobalChordTrack::loadFromEdit (*jEdit);
+                                                                const bool chordTrackOk = (nChords >= 1 && ! chordList.empty() && chordList[0].symbol == "Gmaj7"
+                                                                                           && GlobalChordTrack::formatChordChartForStage (*jEdit).contains ("Gmaj7"));
+
+                                                                // 2) Jarvis Reference Track Tone Match (bright stereo ref vs session stems)
+                                                                const auto refWav = tmpDir.getChildFile ("ref_commercial.wav");
+                                                                {
+                                                                    juce::AudioBuffer<float> rb (2, 44100);
+                                                                    for (int s = 0; s < 44100; ++s)
+                                                                    {
+                                                                        const float t = static_cast<float> (s) / 44100.0f;
+                                                                        const float base = 0.28f * std::sin (2.0f * juce::MathConstants<float>::pi * 80.0f * t)
+                                                                                         + 0.24f * std::sin (2.0f * juce::MathConstants<float>::pi * 3500.0f * t)
+                                                                                         + 0.20f * std::sin (2.0f * juce::MathConstants<float>::pi * 9000.0f * t);
+                                                                        rb.setSample (0, s, base);
+                                                                        rb.setSample (1, s, base * 0.85f);
+                                                                    }
+                                                                    juce::WavAudioFormat wfr;
+                                                                    std::unique_ptr<juce::OutputStream> osr (refWav.createOutputStream());
+                                                                    if (osr != nullptr)
+                                                                        if (auto wrr = wfr.createWriterFor (osr, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (2).withBitsPerSample (16)))
+                                                                            wrr->writeFromAudioSampleBuffer (rb, 0, 44100);
+                                                                }
+                                                                const auto refMatch = jAi.getJarvisAgent().analyzeReferenceTrackSync (refWav, "Modern Worship / Anthem");
+                                                                const bool refMatchOk = (refMatch.ok && refMatch.matchPlan.steps.size() == 2 && refMatch.matchPlan.steps[0].hasEq);
+
+                                                                // 3) 1-Click Studio-to-Stage Export (stage_song.xml + chord chart + stems!)
+                                                                const auto stageOutRoot = tmpDir.getChildFile ("StageSets_Test");
+                                                                const auto expRes = StudioToStageExporter::exportEditToStagePackage (*jEdit, "Sunday Test Song", "G major", stageOutRoot);
+                                                                const auto songXml = expRes.stageSongDir.getChildFile ("stage_song.xml").loadFileAsString();
+                                                                const bool stageExpOk = (expRes.ok && expRes.stemCount >= 2
+                                                                                         && songXml.contains ("Gmaj7")
+                                                                                         && songXml.contains ("StageLayers"));
+
+                                                                // 4) Live Mix Watchdog: verify inverted-phase L/R triggers negative correlation (< -0.5)
+                                                                ProsodyMasterAnalyzerEngine wdEng;
+                                                                wdEng.prepare (44100.0);
+                                                                std::vector<float> pL (2048), pR (2048);
+                                                                for (int i = 0; i < 2048; ++i)
+                                                                {
+                                                                    const float v = 0.5f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (i) / 44100.0f);
+                                                                    pL[static_cast<size_t> (i)] = v;
+                                                                    pR[static_cast<size_t> (i)] = -v;
+                                                                }
+                                                                wdEng.processBlock (pL.data(), pR.data(), 2048);
+                                                                const bool watchdogOk = (wdEng.getCorrelation() < -0.5f);
+
+                                                                r.check (chordTrackOk && refMatchOk && stageExpOk && watchdogOk,
+                                                                         "World-Class Suite: Global Chord Track, Jarvis Ref Match, 1-Click Studio->Stage & Mono-Phase Watchdog",
+                                                                         "chords=" + juce::String (chordTrackOk ? 1 : 0)
+                                                                         + ", refMatch=" + juce::String (refMatchOk ? 1 : 0)
+                                                                         + ", stageExp=" + juce::String (stageExpOk ? 1 : 0)
+                                                                         + ", watchdog=" + juce::String (watchdogOk ? 1 : 0));
+                                                            }
                                                         }
                                                     }
                                                 }

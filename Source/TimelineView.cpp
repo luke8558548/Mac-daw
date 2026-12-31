@@ -1,4 +1,5 @@
 #include "TimelineView.h"
+#include "GlobalChordTrack.h"
 #include "TabLogicLookAndFeel.h"
 #include "ArrangementMarkers.h"
 #include "TrackSends.h"
@@ -609,6 +610,75 @@ void TimelineView::toggleSignatureTrack()
 {
     showSigTrack = ! showSigTrack;
     repaint();
+}
+
+void TimelineView::toggleChordTrack()
+{
+    showChordTrack = ! showChordTrack;
+    repaint();
+}
+
+int TimelineView::autoDetectGlobalChords()
+{
+    const int n = GlobalChordTrack::autoDetectChordsFromMidiTracks (edit);
+    if (! showChordTrack) showChordTrack = true;
+    repaint();
+    if (onStatusMessage)
+        onStatusMessage (n > 0 ? ("Global Chord Track: Auto-detected " + juce::String (n) + " bar chord(s)!")
+                               : "No MIDI chords found yet - click any bar on the Chord Track to add chords.");
+    return n;
+}
+
+void TimelineView::showChordContextMenu (int bar)
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("CHORD AT BAR " + juce::String (bar) + "  (" + chordTrackKey + ")");
+    const auto diatonic = GlobalChordTrack::diatonicChordsForKey (chordTrackKey);
+    for (int i = 0; i < diatonic.size(); ++i)
+        m.addItem (100 + i, diatonic[i]);
+    m.addSeparator();
+    m.addItem (200, "Add Custom Chord...");
+    m.addItem (201, "Auto-Detect Chords from MIDI");
+    m.addSeparator();
+    m.addItem (202, "Clear Chord at Bar " + juce::String (bar));
+
+    juce::Component::SafePointer<TimelineView> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis, bar, diatonic] (int id)
+    {
+        if (safeThis == nullptr || id == 0) return;
+        if (id >= 100 && id < 100 + diatonic.size())
+        {
+            GlobalChordTrack::setChordAtBar (safeThis->edit, bar, diatonic[id - 100]);
+            safeThis->repaint();
+        }
+        else if (id == 201)
+        {
+            safeThis->autoDetectGlobalChords();
+        }
+        else if (id == 202)
+        {
+            GlobalChordTrack::setChordAtBar (safeThis->edit, bar, {});
+            safeThis->repaint();
+        }
+        else if (id == 200)
+        {
+            auto* aw = new juce::AlertWindow ("Set Chord (Bar " + juce::String (bar) + ")",
+                                              "Enter a chord symbol (e.g. G, D/F#, Em7, Cadd9):",
+                                              juce::MessageBoxIconType::NoIcon);
+            aw->addTextEditor ("ch", "G", "Chord:");
+            aw->addButton ("Set", 1, juce::KeyPress (juce::KeyPress::returnKey));
+            aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, safeThis, bar] (int res)
+            {
+                if (res == 1 && safeThis != nullptr)
+                {
+                    GlobalChordTrack::setChordAtBar (safeThis->edit, bar, aw->getTextEditorContents ("ch").trim());
+                    safeThis->repaint();
+                }
+                delete aw;
+            }), false);
+        }
+    });
 }
 
 void TimelineView::addTimeSigAtPlayhead (int numerator, int denominator)
@@ -3008,6 +3078,7 @@ void TimelineView::showViewLocalMenu()
     m.addItem (4, "Show Flex Time & Rhythm   Cmd+F", true, showFlexView);
     m.addItem (5, "Show Global Tempo Track   G", true, showTempoTrack);
     m.addItem (10, "Show Global Time Signature Track", true, showSigTrack);
+    m.addItem (11, "Show Global Chord Track", true, showChordTrack);
     m.addItem (6, "Snap to Grid   Cmd+Shift+G", true, snapToGrid);
     m.addSeparator();
     m.addItem (7, "Zoom to 8 Bars");
@@ -3024,6 +3095,7 @@ void TimelineView::showViewLocalMenu()
         else if (id == 4) safeThis->toggleFlexView();
         else if (id == 5) safeThis->toggleTempoTrack();
         else if (id == 10) safeThis->toggleSignatureTrack();
+        else if (id == 11) safeThis->toggleChordTrack();
         else if (id == 6) safeThis->setSnapToGrid (! safeThis->snapToGrid);
         else if (id == 7) safeThis->setVisibleBars (8.0);
         else if (id == 8) safeThis->setVisibleBars (16.0);
@@ -3315,6 +3387,30 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                 if (e.position.x >= sx - 4.0f && e.position.x <= sx + 38.0f) { hitSig = si; break; }
             }
             showSignatureContextMenu (clickBeat, hitSig);
+            return;
+        }
+        return;
+    }
+
+    // 0b. Global Chord Track lane clicks (Auto-Detect button, '+' button, or bar click -> diatonic chord picker!)
+    if (showChordTrack && e.position.y >= getChordLaneY() && e.position.y < getChordLaneY() + kChordLaneH)
+    {
+        if (getAutoChordBtnBounds().expanded (2.0f).contains (e.position))
+        {
+            autoDetectGlobalChords();
+            return;
+        }
+        if (getAddChordBtnBounds().expanded (2.0f).contains (e.position))
+        {
+            const double playB = edit.tempoSequence.toBeats (edit.getTransport().getPosition()).inBeats();
+            showChordContextMenu (juce::jmax (1, static_cast<int> (std::floor (playB / 4.0)) + 1));
+            return;
+        }
+        if (e.position.x >= gridX)
+        {
+            const double clickSec  = xToTime (e.position.x, gridX, gridW);
+            const double clickBeat = edit.tempoSequence.toBeats (te::TimePosition::fromSeconds (clickSec)).inBeats();
+            showChordContextMenu (juce::jmax (1, static_cast<int> (std::floor (clickBeat / 4.0)) + 1));
             return;
         }
         return;

@@ -383,6 +383,21 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible (quickAiBtn);
 
+    mixWatchdogBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    mixWatchdogBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kPlayBtnTop);
+    mixWatchdogBtn.setTooltip ("Live Mix Watchdog (Church PA Mono-Safety & Clip Guard): green = clean, amber = phase issue, red = clip. Click to inspect!");
+    mixWatchdogBtn.onClick = [this]
+    {
+        if (mixWatchdogBtn.getButtonText().contains ("OK"))
+            setBottomPane (BottomPane::Mastering);
+        else
+        {
+            setBottomPane (BottomPane::AiStudio);
+            if (aiAssistantView) aiAssistantView->startMixDiagnosis();
+        }
+    };
+    addAndMakeVisible (mixWatchdogBtn);
+
     jarvisStatusBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a3e4d));
     jarvisStatusBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8ae2ff));
     jarvisStatusBtn.setTooltip ("Jarvis Hands-Free Agent status - click to open Jarvis panel, monitor steps, or Undo");
@@ -1642,11 +1657,14 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kFileSendToLive:
         {
             onSaveAndSync();
-            // Export real Studio VST3/AU instrument states (Keyscape, Pads, Leads) straight into the Stage package!
+            // Export full Stage Song Package (Tempo, Key, Sections, Global Chord Chart, up to 8 Keys VST3/AU Layers w/ FX/DLY/REV, and Stems!)
+            const auto stageRes = StudioToStageExporter::exportEditToStagePackage (*edit, currentSongName, currentMusicalKey);
             const auto pkgDir = syncRootDir.getChildFile (SessionSync::sanitiseFileName (currentSongName) + ".lukedaw");
             pkgDir.createDirectory();
             if (auto stageXml = LiveStageRigSerializer::captureStudioInstrumentsForStage (*edit))
                 stageXml->writeTo (pkgDir.getChildFile ("stage_rig_preset.xml"));
+            if (stageRes.summary.isNotEmpty())
+                syncStatusLabel.setText (stageRes.summary, juce::dontSendNotification);
 
             auto appBundle = juce::File::getSpecialLocation (juce::File::currentApplicationFile)
                                  .getParentDirectory().getChildFile ("Prosody Stage.app");
@@ -2427,6 +2445,10 @@ void MainComponent::openCommandPalette()
         { "Rack: Keyscape Grand Studio",            "Rack",      [this] { menuItemSelected (kTrackRackBase + 7, 2); } },
         { "Rack: Mastering SSL Glue + Ozone 12",    "Rack",      [this] { menuItemSelected (kTrackRackBase + 12, 2); } },
         { "Send Song to Prosody Stage (Live App)",  "Stage",     [this] { menuItemSelected (kFileSendToLive, 0); } },
+        { "Toggle Global Chord Track",              "View",      [this] { if (timelineView) timelineView->toggleChordTrack(); } },
+        { "Auto-Detect Global Chords from MIDI",    "MIDI",      [this] { if (timelineView) timelineView->autoDetectGlobalChords(); } },
+        { "Jarvis: Listen & Diagnose My Mix",       "AI",        [this] { setBottomPane (BottomPane::AiStudio); if (aiAssistantView) aiAssistantView->startMixDiagnosis(); } },
+        { "Jarvis: Match Reference Track Tone...",  "AI",        [this] { setBottomPane (BottomPane::AiStudio); if (aiAssistantView) aiAssistantView->pickAndMatchReferenceTrack(); } },
         { "Save & Sync (.lukedaw Package)",         "File",      [this] { onSaveAndSync(); } },
         { "Collect All & Save (Consolidate Audio)", "File",      [this] { onCollectAllAndSave(); } },
         { "Auto-Remap Inputs (Ch 1-8) to Active Rig","Hardware", [this] { menuItemSelected (kFileRemapInputs, 0); } },
@@ -2599,6 +2621,35 @@ void MainComponent::timerCallback()
         const float rawR = masterMeterClient.getAndClearAudioLevel (1).dB;
         masterMeterDbL = juce::jlimit (-60.0f, 6.0f, juce::jmax (rawL, masterMeterDbL - 2.6f));
         masterMeterDbR = juce::jlimit (-60.0f, 6.0f, juce::jmax (rawR, masterMeterDbR - 2.6f));
+    }
+
+    // Live Mix Watchdog (Church PA Mono-Safety & True-Peak Clip Guardrail)
+    if (masteringSuiteView != nullptr)
+    {
+        if (auto* an = masteringSuiteView->getOrCreateAnalyzer())
+        {
+            const float tpDb = an->analyzer.getTruePeakDb();
+            const float corr = an->analyzer.getCorrelation();
+            const float curPk = juce::jmax (masterMeterDbL, masterMeterDbR);
+            if (tpDb > -0.3f)
+            {
+                mixWatchdogBtn.setButtonText ("CLIP " + juce::String (tpDb, 1) + "dB");
+                mixWatchdogBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kRecordRed.darker (0.15f));
+                mixWatchdogBtn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+            }
+            else if (curPk > -38.0f && corr < 0.0f)
+            {
+                mixWatchdogBtn.setButtonText ("MONO PHASE!");
+                mixWatchdogBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.28f));
+                mixWatchdogBtn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+            }
+            else
+            {
+                mixWatchdogBtn.setButtonText ("MIX OK");
+                mixWatchdogBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+                mixWatchdogBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kPlayBtnTop);
+            }
+        }
     }
 
     if (! lcdBounds.isEmpty())
@@ -3997,6 +4048,8 @@ void MainComponent::showKeySignatureMenu()
                 safeThis->audioEditorView->setSongKey (safeThis->currentMusicalKey);
             if (safeThis->aiAssistantView != nullptr)
                 safeThis->aiAssistantView->setSongKey (safeThis->currentMusicalKey);
+            if (safeThis->timelineView != nullptr)
+                safeThis->timelineView->setSongKeyForChords (safeThis->currentMusicalKey);
             safeThis->repaint (safeThis->lcdBounds);
         });
 }
@@ -4658,6 +4711,8 @@ void MainComponent::resized()
     cmdPaletteBtn.setBounds (footer.removeFromRight (156).reduced (0, 1));
     footer.removeFromRight (6);
     quickAiBtn.setBounds (footer.removeFromRight (114).reduced (0, 1));
+    footer.removeFromRight (6);
+    mixWatchdogBtn.setBounds (footer.removeFromRight (88).reduced (0, 1));
     footer.removeFromRight (6);
     if (jarvisStatusBtn.isVisible())
     {

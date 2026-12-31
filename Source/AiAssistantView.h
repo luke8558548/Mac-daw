@@ -180,6 +180,11 @@ public:
         openMetersBtn.onClick = [this] { if (onOpenMasteringMeters) onOpenMasteringMeters(); };
         addChildComponent (openMetersBtn);
 
+        matchRefBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+        matchRefBtn.setTooltip ("Pick any commercial reference track (WAV/MP3/AIFF/M4A) and match its 5-band spectral tone & loudness!");
+        matchRefBtn.onClick = [this] { pickAndMatchReferenceTrack(); };
+        addChildComponent (matchRefBtn);
+
         // =====================================================================
         // TAB 3: JARVIS HANDS-FREE AGENT CONTROLS
         // =====================================================================
@@ -377,6 +382,7 @@ public:
         ozoneAbBtn.setVisible (isMaster);
         trimBtn.setVisible (isMaster);
         openMetersBtn.setVisible (isMaster);
+        matchRefBtn.setVisible (isMaster);
 
         modeBgBtn.setVisible (isJarvis);
         modeWatchBtn.setVisible (isJarvis);
@@ -446,6 +452,11 @@ public:
             startMixDiagnosis();
             return;
         }
+        if (low.contains ("match ref") || low.contains ("reference match") || low.contains ("match tone to"))
+        {
+            pickAndMatchReferenceTrack();
+            return;
+        }
 
         addChatMessage (true, clean);
         const auto apiKey = loadGeminiApiKey();
@@ -493,6 +504,39 @@ public:
         {
             dispatchPlan (jarvis.buildPlanFromPrompt (clean, selectedTrackIdx, songKeyName, styleBox.getText()));
         }
+    }
+
+    void pickAndMatchReferenceTrack()
+    {
+        refChooser = std::make_unique<juce::FileChooser> (
+            "Choose Reference Track for Jarvis Tone Match",
+            juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+            "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a");
+        juce::Component::SafePointer<AiAssistantView> safeThis (this);
+        refChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                 [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr) return;
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            if (safeThis->activeTab != AiTab::Jarvis)
+                safeThis->setActiveTab (AiTab::Jarvis);
+            safeThis->addChatMessage (true, "Match mix tone to reference: " + f.getFileName());
+            safeThis->notifyStatus ("Jarvis measuring 5-band spectral tone & width of '" + f.getFileName() + "'...");
+            safeThis->jarvis.analyzeReferenceTrackAsync (f, safeThis->styleBox.getText(),
+                [safeThis] (JarvisStudioAgent::ReferenceMatchReport rep) mutable
+                {
+                    if (safeThis == nullptr) return;
+                    safeThis->addChatMessage (false, rep.summaryText, "REF MATCH");
+                    if (rep.ok && rep.matchPlan.isValid())
+                    {
+                        safeThis->pendingPlan = std::move (rep.matchPlan);
+                        safeThis->applyBtn.setEnabled (true);
+                        safeThis->notifyStatus ("Reference Match ready - click 'Run Plan' to apply!");
+                    }
+                    safeThis->repaint();
+                });
+        });
     }
 
     void startMixDiagnosis()
@@ -624,7 +668,11 @@ public:
             trimBtn.setBounds (row2);
 
             auto rc = rightCardBounds.reduced (14, 14);
-            openMetersBtn.setBounds (rc.removeFromBottom (30));
+            auto botRow = rc.removeFromBottom (30);
+            const int rw = (botRow.getWidth() - 8) / 2;
+            matchRefBtn.setBounds (botRow.removeFromLeft (rw));
+            botRow.removeFromLeft (8);
+            openMetersBtn.setBounds (botRow);
         }
         else
         {
@@ -1206,7 +1254,9 @@ private:
     juce::TextButton ozoneBtn         { "Auto-Master w/ Ozone 12" };
     juce::TextButton ozoneAbBtn       { "A/B Compare" };
     juce::TextButton trimBtn          { "Trim -6 dB Headroom" };
+    juce::TextButton matchRefBtn      { "Match Ref Track..." };
     juce::TextButton openMetersBtn    { "Open Full LUFS / RTA Meters" };
+    std::unique_ptr<juce::FileChooser> refChooser;
 
     // Jarvis Tab Controls
     juce::TextButton modeBgBtn        { "Background" };

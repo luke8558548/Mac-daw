@@ -110,6 +110,10 @@ public:
     void toggleSignatureTrack();
     bool isSignatureTrackVisible() const noexcept { return showSigTrack; }
     void addTimeSigAtPlayhead (int numerator = 6, int denominator = 8);
+    void toggleChordTrack();
+    bool isChordTrackVisible() const noexcept { return showChordTrack; }
+    void setSongKeyForChords (const juce::String& k) { chordTrackKey = k.isNotEmpty() ? k : "G major"; }
+    int  autoDetectGlobalChords();
 
     bool reverseClip (te::Clip& clip);
     std::function<void (int trackIdx)> onTrackSelected;
@@ -148,7 +152,17 @@ private:
     float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
     float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
     float getSigLaneY()    const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH + (showTempoTrack ? kTempoLaneH : 0.0f); }
-    float getTracksY()     const noexcept { return getSigLaneY() + (showSigTrack ? kSigLaneH : 0.0f); }
+    float getChordLaneY()  const noexcept { return getSigLaneY() + (showSigTrack ? kSigLaneH : 0.0f); }
+    float getTracksY()     const noexcept { return getChordLaneY() + (showChordTrack ? kChordLaneH : 0.0f); }
+    juce::Rectangle<float> getAutoChordBtnBounds() const noexcept
+    {
+        return { kHeaderW - 72.0f, getChordLaneY() + 3.0f, 42.0f, kChordLaneH - 6.0f };
+    }
+    juce::Rectangle<float> getAddChordBtnBounds() const noexcept
+    {
+        return { kHeaderW - 26.0f, getChordLaneY() + 3.0f, 18.0f, kChordLaneH - 6.0f };
+    }
+    void showChordContextMenu (int bar);
     juce::Rectangle<float> getAddSigBtnBounds() const noexcept
     {
         return { kHeaderW - 26.0f, getSigLaneY() + 3.0f, 18.0f, kSigLaneH - 6.0f };
@@ -221,6 +235,8 @@ private:
     bool showFlexView = false;
     bool showTempoTrack = false;
     bool showSigTrack = false;
+    bool showChordTrack = false;
+    juce::String chordTrackKey = "G major";
     bool snapToGrid = true;
     bool noOverlapDrag = true;
     AutomationParam autoParam = AutomationParam::Volume;
@@ -231,6 +247,7 @@ private:
     static constexpr float kMarkerH     = 22.0f;
     static constexpr float kTempoLaneH  = 54.0f;
     static constexpr float kSigLaneH    = 22.0f;
+    static constexpr float kChordLaneH  = 22.0f;
     static constexpr float kHeaderW     = 258.0f;
 
     GridTool leftTool  = GridTool::Pointer;

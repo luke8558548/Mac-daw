@@ -552,19 +552,21 @@ public:
 
                 if (thumbX > leftX + 1.0f)
                 {
-                    g.setColour (juce::Colour (0xff499be8).withAlpha (0.88f));
+                    juce::ColourGradient sGrad (TabLogicTheme::kAmberEdge.withAlpha (0.86f), leftX, cy,
+                                                TabLogicTheme::kAmberTape.withAlpha (0.96f), thumbX, cy, false);
+                    g.setGradientFill (sGrad);
                     g.fillRoundedRectangle (leftX, cy - grooveH * 0.5f, thumbX - leftX, grooveH, 2.0f);
                 }
 
                 juce::Rectangle<float> knob (thumbX - knobD * 0.5f, cy - knobD * 0.5f, knobD, knobD);
-                g.setColour (juce::Colours::black.withAlpha (0.42f));
+                g.setColour (juce::Colours::black.withAlpha (0.48f));
                 g.fillEllipse (knob.translated (0.0f, 1.0f));
-                juce::ColourGradient kg (juce::Colour (0xfff0eee8), knob.getX(), knob.getY(),
-                                         juce::Colour (0xffc2bfb6), knob.getX(), knob.getBottom(), false);
+                juce::ColourGradient kg (TabLogicTheme::kCreamText, knob.getX(), knob.getY(),
+                                         TabLogicTheme::kMutedCream.darker (0.18f), knob.getX(), knob.getBottom(), false);
                 g.setGradientFill (kg);
                 g.fillEllipse (knob);
-                g.setColour (slider.isMouseOverOrDragging() ? TabLogicTheme::kLcdText : juce::Colours::white.withAlpha (0.45f));
-                g.drawEllipse (knob, 0.85f);
+                g.setColour (slider.isMouseOverOrDragging() ? TabLogicTheme::kLcdText : TabLogicTheme::kAmberEdge.withAlpha (0.72f));
+                g.drawEllipse (knob, 0.9f);
                 return;
             }
 

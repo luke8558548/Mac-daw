@@ -1,4 +1,5 @@
 #include "TimelineView.h"
+#include "GlobalChordTrack.h"
 #include "TabLogicLookAndFeel.h"
 #include "ArrangementMarkers.h"
 #include "TrackSends.h"
@@ -481,6 +482,65 @@ void TimelineView::paint (juce::Graphics& g)
 
         g.setColour (TabLogicTheme::kWalnutEdge);
         g.drawHorizontalLine (static_cast<int> (sy + kSigLaneH - 1.0f), 0.0f, bounds.getWidth());
+    }
+
+    // Collapsible Logic Pro 11 Global Chord Track (Auto-Detect MIDI chords + bar-aligned amber pills!)
+    if (showChordTrack)
+    {
+        const float cy = getChordLaneY();
+        const juce::Colour chAmber = TabLogicTheme::kAmberTape;
+
+        g.setColour (TabLogicTheme::kPanelDark.brighter (0.02f));
+        g.fillRect (0.0f, cy, kHeaderW - 1.0f, kChordLaneH);
+        g.setColour (chAmber);
+        g.fillRect (0.0f, cy, 4.0f, kChordLaneH);
+        g.setColour (chAmber.brighter (0.18f));
+        g.setFont (TabLogicTheme::uiFont (9.2f, true));
+        g.drawText ("CHORDS", 10, static_cast<int> (cy), 100, static_cast<int> (kChordLaneH), juce::Justification::centredLeft);
+
+        const auto autoR = getAutoChordBtnBounds();
+        g.setColour (TabLogicTheme::kForestAccent.darker (0.18f));
+        g.fillRoundedRectangle (autoR, 3.5f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::uiFont (8.2f, true));
+        g.drawText ("Auto", autoR.toNearestInt(), juce::Justification::centred);
+
+        const auto addChR = getAddChordBtnBounds();
+        g.setColour (chAmber.darker (0.28f));
+        g.fillRoundedRectangle (addChR, 3.5f);
+        g.setColour (TabLogicTheme::kCreamText);
+        g.setFont (TabLogicTheme::uiFont (11.0f, true));
+        g.drawText ("+", addChR.toNearestInt(), juce::Justification::centred);
+
+        g.setColour (juce::Colour (0xff171510));
+        g.fillRect (gridX, cy, gridW, kChordLaneH);
+
+        const auto chords = GlobalChordTrack::loadFromEdit (edit);
+        for (size_t ci = 0; ci < chords.size(); ++ci)
+        {
+            const auto& ev = chords[ci];
+            const double startBeat = static_cast<double> (ev.bar - 1) * 4.0 + ev.beatOffset;
+            const double nextBeat  = (ci + 1 < chords.size())
+                ? (static_cast<double> (chords[ci + 1].bar - 1) * 4.0 + chords[ci + 1].beatOffset)
+                : (startBeat + 4.0);
+            const float x1 = timeToX (edit.tempoSequence.toTime (te::BeatPosition::fromBeats (startBeat)).inSeconds(), gridX, gridW);
+            const float x2 = timeToX (edit.tempoSequence.toTime (te::BeatPosition::fromBeats (nextBeat)).inSeconds(), gridX, gridW);
+            if (x2 < gridX || x1 > gridX + gridW) continue;
+
+            const float px = juce::jmax (gridX + 1.0f, x1);
+            const float pw = juce::jmax (28.0f, juce::jmin (gridX + gridW - px - 1.0f, x2 - px - 2.0f));
+            juce::Rectangle<float> pill (px, cy + 2.5f, pw, kChordLaneH - 5.0f);
+            g.setColour (chAmber.darker (0.58f).withAlpha (0.94f));
+            g.fillRoundedRectangle (pill, 3.5f);
+            g.setColour (chAmber.withAlpha (0.85f));
+            g.drawRoundedRectangle (pill, 3.5f, 0.9f);
+            g.setColour (TabLogicTheme::kCreamText);
+            g.setFont (TabLogicTheme::uiFont (9.6f, true));
+            g.drawText (ev.symbol, pill.reduced (4.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        }
+
+        g.setColour (TabLogicTheme::kWalnutEdge);
+        g.drawHorizontalLine (static_cast<int> (cy + kChordLaneH - 1.0f), 0.0f, bounds.getWidth());
     }
 
     // Track rows & Logic Pro headers + MIDI/Audio Regions + Expandable Take Folder Lanes (vertically scrollable!)

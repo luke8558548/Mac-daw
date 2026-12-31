@@ -541,17 +541,20 @@ public:
         };
         addAndMakeVisible (resetBtn);
 
-        ozoneBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+        ozoneBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kHeaderBg);
+        ozoneBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff7fdcf5));
         ozoneBtn.setTooltip ("Open or insert iZotope Ozone 12 on the Stereo Out Master Bus");
         ozoneBtn.onClick = [this] { if (onOpenOzone) onOpenOzone(); };
         addAndMakeVisible (ozoneBtn);
 
-        aiMasterBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3c2e63));
+        aiMasterBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kHeaderBg);
+        aiMasterBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kCreamText);
         aiMasterBtn.setTooltip ("Open AI Mix & Mastering Assistant Chat (ask for tailored advice, headroom trim & Ozone setup)");
         aiMasterBtn.onClick = [this] { if (onOpenAiMaster) onOpenAiMaster(); };
         addAndMakeVisible (aiMasterBtn);
 
-        refAbBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.25f));
+        refAbBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kHeaderBg);
+        refAbBtn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kAmberTape);
         refAbBtn.setTooltip ("Toggle Reference Track A/B (bypasses Master chain)");
         refAbBtn.onClick = [this] { if (onToggleRefAb) onToggleRefAb(); };
         addAndMakeVisible (refAbBtn);

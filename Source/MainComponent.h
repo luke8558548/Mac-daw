@@ -16,6 +16,7 @@
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 #include "AiAssistantView.h"
+#include "StudioToStageExporter.h"
 #include "AudioEditorView.h"
 #include "MasteringSuiteView.h"
 #include "LiveStageRigSerializer.h"
@@ -449,6 +450,7 @@ private:
     juce::Label syncStatusLabel;
     juce::TextButton cmdPaletteBtn   { "Cmd+Shift+P  Quick Actions" };
     juce::TextButton quickAiBtn      { "AI Voice  Cmd+/" };
+    juce::TextButton mixWatchdogBtn  { "MIX OK" };
     juce::TextButton jarvisStatusBtn { "Jarvis Ready" };
     std::unique_ptr<StudioQuickCopilotBar> quickCopilotBar;
     juce::Label shortcutHintLabel;
