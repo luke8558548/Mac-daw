@@ -6,6 +6,7 @@
 #include "LogicPluginMapperDialog.h"
 #include "TrackIcons.h"
 #include "ProStudioDsp.h"
+#include "ProLogicBeaters.h"
 
 #include <cmath>
 
@@ -796,6 +797,9 @@ void InspectorView::openSettingPresetMenu()
     m.addItem (100, "Save Channel Strip Preset As...");
     m.addItem (101, "Load Channel Strip Preset (.tlcst)...");
     m.addItem (108, "Bypass / Enable All Audio FX on Track");
+    m.addItem (109, ProsodyAutoGainBypass::isMatchedBypassActive (*t)
+                        ? "Loudness-Matched FX A/B: BYPASSED (Restore FX)"
+                        : "Loudness-Matched FX A/B (Auto-Gain Compensated)");
     m.addSeparator();
     if (! extractedLogic.empty())
     {
@@ -945,6 +949,13 @@ void InspectorView::openSettingPresetMenu()
             if (safeThis->onMixChanged) safeThis->onMixChanged();
             if (safeThis->onStatusMessage)
                 safeThis->onStatusMessage (tr->getName() + (nowOn ? ": All Audio FX Enabled" : ": All Audio FX Bypassed"));
+        }
+        else if (id == 109)
+        {
+            const auto msg = ProsodyAutoGainBypass::toggleLoudnessMatchedFxAB (*tr);
+            safeThis->refreshFromEdit();
+            if (safeThis->onMixChanged) safeThis->onMixChanged();
+            if (safeThis->onStatusMessage) safeThis->onStatusMessage (msg);
         }
         else if (id == 103)
         {

@@ -1668,6 +1668,33 @@ void TimelineView::paint (juce::Graphics& g)
                     g.drawText ("ARA", ab.toNearestInt(), juce::Justification::centred);
                 }
 
+                // Pro Tools / Studio One–style Interactive Inline Clip Gain Line (drag vertically to scale waveform live!)
+                if (! showAutomation && ! showFlexView && body.getWidth() > 36.0f && body.getHeight() > 22.0f)
+                {
+                    const float gDb = juce::jlimit (-24.0f, 12.0f, wc->getGainDB());
+                    const float gNorm = (gDb + 24.0f) / 36.0f; // 0 = -24dB (bottom), 0.667 = 0dB, 1 = +12dB (top)
+                    const float gainY = body.getBottom() - 4.0f - gNorm * (body.getHeight() - 8.0f);
+                    const bool isGainDrag = (dragMode == DragMode::ClipGainLine && draggedClip == clip);
+                    const bool isClipSel = (clip == selectedClip);
+                    const bool nonZeroGain = (std::abs (gDb) > 0.05f);
+
+                    g.setColour (isGainDrag ? TabLogicTheme::kLcdText
+                                            : (nonZeroGain ? TabLogicTheme::kAmberTape.withAlpha (0.78f)
+                                                           : TabLogicTheme::kCreamText.withAlpha (isClipSel ? 0.42f : 0.18f)));
+                    g.drawHorizontalLine (static_cast<int> (gainY), body.getX() + 3.0f, body.getRight() - 3.0f);
+
+                    // Crisp center grab handle pill on the inline clip gain line
+                    if (isClipSel || nonZeroGain || isGainDrag)
+                    {
+                        const float hx = body.getCentreX();
+                        juce::Rectangle<float> handle (hx - 9.0f, gainY - 2.5f, 18.0f, 5.0f);
+                        g.setColour (isGainDrag ? TabLogicTheme::kAmberTape : TabLogicTheme::kForestBg.withAlpha (0.85f));
+                        g.fillRoundedRectangle (handle, 2.5f);
+                        g.setColour (isGainDrag ? TabLogicTheme::kCreamText : TabLogicTheme::kAmberTape.withAlpha (0.85f));
+                        g.drawRoundedRectangle (handle, 2.5f, 0.9f);
+                    }
+                }
+
                 // Pro Tools–style Clip Gain badge when non-zero!
                 if (std::abs (wc->getGainDB()) > 0.05f && body.getWidth() > 46.0f)
                 {

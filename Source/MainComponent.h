@@ -16,6 +16,7 @@
 #include "TunerCard.h"
 #include "TabLogicUIBehaviour.h"
 #include "AiAssistantView.h"
+#include "SampleBrowserView.h"
 #include "StudioToStageExporter.h"
 #include "AudioEditorView.h"
 #include "MasteringSuiteView.h"
@@ -438,6 +439,7 @@ private:
     juce::TextButton focusMasterBtn { "Master" };
     juce::TextButton lowLatencyBtn  { "LL" };
     juce::TextButton refAbBtn       { "Ref A/B" };
+    juce::TextButton samplesBtn     { "Samples" };
     int activeFocusMode = 0; // 0=Write, 1=Mix, 2=Master
     TunerCard tunerCard;
     juce::TextButton saveSyncBtn { "Sync" };
@@ -488,6 +490,8 @@ private:
     std::unique_ptr<PluginHostView>     pluginHostView;
     std::unique_ptr<MasteringSuiteView> masteringSuiteView;
     std::unique_ptr<AiAssistantView>    aiAssistantView;
+    std::unique_ptr<SampleBrowserView>  sampleBrowserView;
+    bool sampleBrowserVisible = false;
     std::unique_ptr<StudioWelcomeOverlay> welcomeOverlay;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     std::vector<juce::File>            cachedRecentSessions;

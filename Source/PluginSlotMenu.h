@@ -44,6 +44,7 @@ namespace TabLogicPluginSlots
         int  dragStartY = 0;
         int  dragStartX = 0;
         bool didDragReorder = false;
+        bool didCrossTrackDrag = false;
         bool dragCopyMode = false;
         bool draggingMix = false;
         float mixStartNorm = 1.0f;
@@ -55,6 +56,7 @@ namespace TabLogicPluginSlots
         std::function<void ()> onRightClickMenu;
         std::function<void (int deltaSteps)> onReorderDelta;
         std::function<void (int deltaSteps)> onOptionCopyDelta;
+        std::function<void (juce::Point<int> screenPos, bool copyMode)> onExternalDrop;
 
         /** LUNA-style inline Wet/Dry Mix binding: auto-detects the plugin's Mix/Dry-Wet parameter! */
         void bindMixPlugin (te::Plugin* p)
@@ -432,8 +434,18 @@ namespace TabLogicPluginSlots
                 g.fillRoundedRectangle (b, 4.0f);
             }
 
+            if (didCrossTrackDrag)
+            {
+                const juce::Colour col = dragCopyMode ? juce::Colour (0xff4ef5a8) : juce::Colour (0xff5cd4f2);
+                g.setColour (col.withAlpha (0.22f));
+                g.fillRoundedRectangle (b, 4.0f);
+                g.setColour (col);
+                g.drawRoundedRectangle (b, 4.0f, 1.5f);
+                g.setFont (TabLogicTheme::lcdFont (7.8f));
+                g.drawText (dragCopyMode ? "COPY -> TRACK" : "MOVE -> TRACK", b.toNearestInt(), juce::Justification::centred);
+            }
             // Drag-to-reorder / Option+Drag-to-copy visual indicator on Audio FX slots!
-            if (didDragReorder && dragDeltaSteps != 0)
+            else if (didDragReorder && dragDeltaSteps != 0)
             {
                 const juce::Colour col = dragCopyMode ? juce::Colour (0xff4ef5a8) : TabLogicTheme::kAmberTape;
                 g.setColour (col.withAlpha (0.20f));
@@ -478,6 +490,7 @@ namespace TabLogicPluginSlots
             dragStartX = e.x;
             dragDeltaSteps = 0;
             didDragReorder = false;
+            didCrossTrackDrag = false;
             dragCopyMode = e.mods.isAltDown();
             draggingMix = false;
             if (mixParam != nullptr)
@@ -497,6 +510,21 @@ namespace TabLogicPluginSlots
                     mixParam->setNormalisedParameter (next, juce::sendNotificationSync);
                     repaint();
                     return;
+                }
+                if (onExternalDrop != nullptr && ! draggingMix
+                    && (e.x < -12 || e.x > getWidth() + 12))
+                {
+                    didCrossTrackDrag = true;
+                    didDragReorder = false;
+                    dragCopyMode = e.mods.isAltDown();
+                    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+                    repaint();
+                    return;
+                }
+                if (didCrossTrackDrag)
+                {
+                    didCrossTrackDrag = false;
+                    repaint();
                 }
                 if (! draggingMix && (onReorderDelta != nullptr || onOptionCopyDelta != nullptr) && std::abs (dy) >= 6)
                 {
@@ -520,6 +548,17 @@ namespace TabLogicPluginSlots
             {
                 draggingMix = false;
                 repaint();
+                return;
+            }
+            if (didCrossTrackDrag && onExternalDrop != nullptr)
+            {
+                const bool copy = dragCopyMode;
+                didCrossTrackDrag = false;
+                didDragReorder = false;
+                dragCopyMode = false;
+                dragDeltaSteps = 0;
+                repaint();
+                onExternalDrop (localPointToGlobal (e.getPosition()), copy);
                 return;
             }
             if (didDragReorder && dragDeltaSteps != 0)
@@ -1449,19 +1488,6 @@ namespace TabLogicPluginSlots
             // Occupied-slot quick action bar
             if (existing != nullptr)
             {
-                openGuiBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent);
-                openGuiBtn.onClick = [this]
-                {
-                    if (existing != nullptr)
-                    {
-                        existing->showWindowExplicitly();
-                        if (existing->windowState != nullptr && existing->windowState->pluginWindow != nullptr)
-                            existing->windowState->pluginWindow->toFront (true);
-                    }
-                    dismissPopover();
-                };
-                addAndMakeVisible (openGuiBtn);
-
                 bypassBtn.setButtonText (existing->isEnabled() ? "Bypass" : "Enable");
                 bypassBtn.onClick = [this]
                 {
@@ -1735,9 +1761,7 @@ namespace TabLogicPluginSlots
                         act.removeFromRight (4);
                     }
                 }
-                const int bw = (act.getWidth() - 8) / 3;
-                openGuiBtn.setBounds (act.removeFromLeft (bw));
-                act.removeFromLeft (4);
+                const int bw = (act.getWidth() - 4) / 2;
                 bypassBtn.setBounds  (act.removeFromLeft (bw));
                 act.removeFromLeft (4);
                 removeBtn.setBounds  (act);
@@ -2406,7 +2430,6 @@ namespace TabLogicPluginSlots
         juce::TextButton fmtAuBtn   { "AU" };
         juce::TextButton fmtAllBtn  { "All" };
 
-        juce::TextButton openGuiBtn   { "Open GUI" };
         juce::TextButton bypassBtn    { "Bypass" };
         juce::TextButton removeBtn    { "No Plug-in" };
         juce::TextButton moveUpBtn    { "Up" };
@@ -2666,7 +2689,6 @@ namespace TabLogicPluginSlots
 
         juce::PopupMenu m;
         m.addSectionHeader (existing->getName());
-        m.addItem (1, "Open Plug-in Window");
         m.addItem (2, existing->isEnabled() ? "Bypass Plug-in   (Opt+Click)" : "Enable Plug-in   (Opt+Click)");
         m.addSeparator();
         m.addItem (3, "Copy Plug-in Setting");
@@ -2689,11 +2711,7 @@ namespace TabLogicPluginSlots
                          [&edit, safePlug, safeTrack, fxSlotIdx, onReplacePicker, onChanged] (int id)
         {
             if (id == 0 || safePlug == nullptr) return;
-            if (id == 1)
-            {
-                showPluginGuiWhenReady (safePlug);
-            }
-            else if (id == 2)
+            if (id == 2)
             {
                 safePlug->setEnabled (! safePlug->isEnabled());
                 if (onChanged) onChanged();

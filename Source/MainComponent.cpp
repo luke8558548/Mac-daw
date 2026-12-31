@@ -16,6 +16,7 @@
 #include "StudioProWorkflows.h"
 #include "TrackIcons.h"
 #include "ProStudioDsp.h"
+#include "ProLogicBeaters.h"
 
 #include <array>
 #include <cmath>
@@ -93,6 +94,8 @@ namespace
         kTrackSetupCueMix,
         kTrackToggleMono,
         kTrackToggleDim,
+        kViewToggleSamples,
+        kViewSpectralClash,
         kTrackVersionNewEmpty,
         kTrackVersionDuplicate,
         kTrackModDuck,
@@ -359,6 +362,18 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible (refAbBtn);
 
+    samplesBtn.setClickingTogglesState (true);
+    samplesBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+    samplesBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kMenuActive);
+    samplesBtn.setTooltip ("Show / Hide Samples & Loops Browser (auto-scans ~/Music/Samples, Luke Drums, Splice & Favorites)");
+    samplesBtn.onClick = [this]
+    {
+        sampleBrowserVisible = samplesBtn.getToggleState();
+        if (sampleBrowserView) sampleBrowserView->setVisible (sampleBrowserVisible);
+        resized();
+    };
+    addAndMakeVisible (samplesBtn);
+
     addAndMakeVisible (tunerCard);
 
     saveSyncBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kAmberTape.darker (0.22f));
@@ -499,6 +514,56 @@ MainComponent::MainComponent()
             timelineView->repaint();
         }
     };
+    sampleBrowserView = std::make_unique<SampleBrowserView> (*edit);
+    sampleBrowserView->onRequestClose = [this]
+    {
+        sampleBrowserVisible = false;
+        samplesBtn.setToggleState (false, juce::dontSendNotification);
+        if (sampleBrowserView) sampleBrowserView->setVisible (false);
+        resized();
+    };
+    sampleBrowserView->onInsertSample = [this] (const juce::File& file)
+    {
+        if (edit == nullptr || ! file.existsAsFile()) return;
+        auto tracks = TrackSendsState::getMusicalTracks (*edit);
+        te::AudioTrack* targetTrack = nullptr;
+        if (selectedTrackIdx >= 0 && selectedTrackIdx < tracks.size()
+            && TabLogicPluginSlots::isAudioTrack (*tracks[selectedTrackIdx]))
+        {
+            targetTrack = tracks[selectedTrackIdx];
+        }
+        else
+        {
+            NewTrackSpec spec;
+            spec.kind = NewTrackSpec::Kind::Audio;
+            spec.count = 1;
+            spec.namePrefix = file.getFileNameWithoutExtension().substring (0, 18);
+            const int newIdx = TabLogicTrackFactory::createTracks (*edit, spec);
+            tracks = TrackSendsState::getMusicalTracks (*edit);
+            if (newIdx >= 0 && newIdx < tracks.size())
+            {
+                targetTrack = tracks[newIdx];
+                selectTrack (newIdx);
+            }
+        }
+        if (targetTrack == nullptr) return;
+
+        const double playSec = edit->getTransport().getPosition().inSeconds();
+        const te::AudioFile af (edit->engine, file);
+        const double lenSec = juce::jmax (0.25, af.getLength());
+        const te::ClipPosition pos { { te::TimePosition::fromSeconds (playSec), te::TimePosition::fromSeconds (playSec + lenSec) }, {} };
+        if (auto clip = targetTrack->insertWaveClip (file.getFileNameWithoutExtension(), file, pos, false))
+        {
+            timelineView->selectClip (clip.get());
+            syncStatusLabel.setText ("Dropped '" + file.getFileName() + "' onto '" + targetTrack->getName() + "' at " + juce::String (playSec, 2) + "s",
+                                     juce::dontSendNotification);
+            inspectorView->refreshFromEdit();
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            timelineView->repaint();
+        }
+    };
+    addChildComponent (*sampleBrowserView);
+
     addChildComponent (*quickCopilotBar);
 
     shortcutHintLabel.setText ("Space: Play | R: Rec | Shift+R: Capture MIDI | Cmd+2: Mixer Win | Cmd+K: Keys",
@@ -1563,6 +1628,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackSetupCueMix,        "Setup Artist Cue / Headphone Mix (Pre-Fader Bus 3)");
         m.addItem (kTrackToggleMono,         "Control Room: MONO Check",             true, ProsodyProStudio::isMasterMono (*edit));
         m.addItem (kTrackToggleDim,          "Control Room: DIM (-20 dB)",           true, ProsodyProStudio::isMasterDim (*edit));
+        m.addItem (kViewToggleSamples,       "Show Samples & Loops Browser",         true, sampleBrowserVisible);
+        m.addItem (kViewSpectralClash,       "Spectral Clash Overlay (Track A vs Track B)...");
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
         m.addSectionHeader ("ARRANGEMENT & OVERLAYS");
@@ -2048,6 +2115,26 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             inspectorView->refreshFromEdit();
             if (mixerView) mixerView->rebuildStrips();
             syncStatusLabel.setText (next ? "Control Room: DIM ON (-20 dB)" : "Control Room: DIM OFF", juce::dontSendNotification);
+            break;
+        }
+        case kViewToggleSamples:
+        {
+            sampleBrowserVisible = ! sampleBrowserVisible;
+            samplesBtn.setToggleState (sampleBrowserVisible, juce::dontSendNotification);
+            if (sampleBrowserView) sampleBrowserView->setVisible (sampleBrowserVisible);
+            resized();
+            break;
+        }
+        case kViewSpectralClash:
+        {
+            const int trackA = selectedTrackIdx;
+            const int trackB = (selectedTrackIdx == 0) ? 1 : 0;
+            ProsodySpectralClash::showSpectralClashDialog (this, *edit, trackA, trackB, [this]
+            {
+                inspectorView->refreshFromEdit();
+                if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+                timelineView->repaint();
+            });
             break;
         }
         case kViewShortcuts:           ProsodyShortcutsOverlay::showShortcutsDialog (this); break;
@@ -2605,6 +2692,11 @@ void MainComponent::openCommandPalette()
         { "Setup Artist Cue / Headphone Mix",       "Mix",       [this] { menuItemSelected (kTrackSetupCueMix, 4); } },
         { "Studio Session & Track Notes...",        "File",      [this] { menuItemSelected (kFileStudioNotes, 0); } },
         { "Audio Pool & Unused Media Cleanup...",   "File",      [this] { menuItemSelected (kFileAudioPool, 0); } },
+        { "Toggle Samples & Loops Browser",         "Samples",   [this] { menuItemSelected (kViewToggleSamples, 4); } },
+        { "Spectral Clash Overlay (Track A vs B)...", "Mix",     [this] { menuItemSelected (kViewSpectralClash, 4); } },
+        { "Mix Snapshot A (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 0), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
+        { "Mix Snapshot B (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 1), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
+        { "Mix Snapshot C (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 2), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
         { "Keyboard Shortcuts Cheat Sheet...",      "Help",      [this] { ProsodyShortcutsOverlay::showShortcutsDialog (this); } },
         { "Toggle Global Time Signature Track",     "View",      [this] { menuItemSelected (kViewToggleSigTrack, 4); } },
         { "Audio / MIDI Device Settings...",        "Settings",  [this] { if (pluginHostView) pluginHostView->openAudioSettings(); } },
@@ -4864,6 +4956,8 @@ void MainComponent::resized()
     // 2. Right clean utilities (Focus Modes: Write | Mix | Master + LL + Ref A/B + Tuner + Sync)
     saveSyncBtn.setBounds (header.removeFromRight (compact ? 50 : 58).reduced (0, 4));
     header.removeFromRight (5);
+    samplesBtn.setBounds (header.removeFromRight (compact ? 56 : 64).reduced (0, 4));
+    header.removeFromRight (5);
     refAbBtn.setBounds (header.removeFromRight (compact ? 50 : 56).reduced (0, 4));
     header.removeFromRight (5);
     lowLatencyBtn.setBounds (header.removeFromRight (compact ? 26 : 30).reduced (0, 4));
@@ -4922,6 +5016,12 @@ void MainComponent::resized()
         const int inspW = compact ? 224 : 248;
         inspectorView->setBounds (workspace.removeFromLeft (inspW));
         workspace.removeFromLeft (8);
+    }
+    if (sampleBrowserVisible && sampleBrowserView != nullptr)
+    {
+        const int sbW = compact ? 290 : 340;
+        sampleBrowserView->setBounds (workspace.removeFromRight (sbW));
+        workspace.removeFromRight (8);
     }
 
     if (activeBottomPane == BottomPane::None)

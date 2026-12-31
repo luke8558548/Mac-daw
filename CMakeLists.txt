@@ -53,6 +53,8 @@ target_sources(TabLogicDAW PRIVATE
     Source/TrackSends.h
     Source/TrackIcons.h
     Source/ProStudioDsp.h
+    Source/ProLogicBeaters.h
+    Source/SampleBrowserView.h
     Source/PluginSlotMenu.h
     Source/ArrangementMarkers.h
     Source/SmartControlsView.h
@@ -167,6 +169,8 @@ target_sources(TabLogicLive PRIVATE
     Source/TrackSends.h
     Source/TrackIcons.h
     Source/ProStudioDsp.h
+    Source/ProLogicBeaters.h
+    Source/SampleBrowserView.h
     Source/PluginSlotMenu.h
     Source/MidiFxPlugin.h
     Source/LevelMeterBar.h

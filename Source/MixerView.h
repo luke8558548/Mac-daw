@@ -91,6 +91,7 @@ private:
         std::function<void (int, TabLogicPluginSlots::SlotKind)>  onBrowsePlugins;
         std::function<void ()>                                    onChange;
         std::function<void ()>                                    onRequestRebuild;
+        std::function<void (int fxSlotIdx, juce::Point<int> screenPos, bool copyMode)> onExternalFxDrop;
 
         Strip (te::Edit& e, te::AudioTrack& t, int index);
         ~Strip() override;
@@ -155,7 +156,12 @@ private:
     juce::TextButton filterKeysBtn    { "Keys" };
     juce::TextButton filterDrumsBtn   { "Drums" };
     juce::TextButton filterVocalsBtn  { "Vocals" };
+    juce::TextButton mixSnapABtn      { "Mix A" };
+    juce::TextButton mixSnapBBtn      { "Mix B" };
+    juce::TextButton mixSnapCBtn      { "Mix C" };
     juce::TextButton popOutBtn        { "Pop Out" };
+    void refreshMixSnapshotButtons();
+    void handleCrossTrackFxDrop (te::AudioTrack* srcTrack, int fxSlotIdx, juce::Point<int> screenPos, bool copyMode);
     juce::Viewport viewport;
     juce::Component stripContainer;
     juce::OwnedArray<Strip> strips;

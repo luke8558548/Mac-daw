@@ -133,7 +133,7 @@ public:
 private:
     enum class DragMode { None, ScrubPlayhead, MarqueeSelect, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
                           MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake, SlideCompBoundary,
-                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, ClipGainLine, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeDisclosure, TakeBadge, TakeBounceBtn, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
@@ -478,6 +478,8 @@ private:
     float headerPanOrig = 0.0f;
     float headerVolStartX = 0.0f;
     float headerVolOrigDb = 0.0f;
+    float clipGainDragStartY = 0.0f;
+    float clipGainDragOrigDb = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };

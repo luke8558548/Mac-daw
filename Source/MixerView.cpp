@@ -5,6 +5,7 @@
 #include "TrackIcons.h"
 #include "ProStudioDsp.h"
 #include "ChannelStripPresets.h"
+#include "ProLogicBeaters.h"
 
 #include <cmath>
 
@@ -182,6 +183,10 @@ MixerView::Strip::Strip (te::Edit& e, te::AudioTrack& t, int index)
                 refreshPluginSlots();
                 if (onChange) onChange();
             }
+        };
+        slot.onExternalDrop = [this, s] (juce::Point<int> screenPos, bool copyMode)
+        {
+            if (onExternalFxDrop) onExternalFxDrop (s, screenPos, copyMode);
         };
         slot.onRightClickMenu = [this, s, &slot]
         {
@@ -915,6 +920,28 @@ MixerView::MixerView (te::Edit& editToUse)
     popOutBtn.onClick = [this] { if (onPopOutMixer) onPopOutMixer(); };
     addAndMakeVisible (popOutBtn);
 
+    // Logic-Beating Instant Mix Snapshots (Mix A / B / C): Click to Save/Recall, Shift+Click to Overwrite!
+    auto setupSnapBtn = [this] (juce::TextButton& b, int slotIdx)
+    {
+        b.setTooltip ("Mix Snapshot " + juce::String (ProsodyMixSnapshots::slotLetter (slotIdx))
+                      + ": Click to Save or Recall full console mix; Shift+Click to Overwrite snapshot");
+        b.onClick = [this, slotIdx]
+        {
+            if (juce::ModifierKeys::currentModifiers.isShiftDown())
+                ProsodyMixSnapshots::captureSnapshot (edit, slotIdx);
+            else
+                ProsodyMixSnapshots::recallSnapshot (edit, slotIdx);
+            refreshMixSnapshotButtons();
+            rebuildStrips();
+            if (onMixChanged) onMixChanged();
+        };
+        addAndMakeVisible (b);
+    };
+    setupSnapBtn (mixSnapABtn, 0);
+    setupSnapBtn (mixSnapBBtn, 1);
+    setupSnapBtn (mixSnapCBtn, 2);
+    refreshMixSnapshotButtons();
+
     viewport.setViewedComponent (&stripContainer, false);
     viewport.setScrollBarsShown (true, true);
     viewport.setScrollBarThickness (7);
@@ -1039,6 +1066,10 @@ void MixerView::rebuildStrips()
         s->onBrowsePlugins = [this] (int ti, TabLogicPluginSlots::SlotKind kind) { if (onOpenPluginBrowser) onOpenPluginBrowser (ti, kind); };
         s->onChange = [this] { if (onMixChanged) onMixChanged(); };
         s->onRequestRebuild = [this] { rebuildStrips(); };
+        s->onExternalFxDrop = [this, t] (int fxIdx, juce::Point<int> screenPos, bool copyMode)
+        {
+            handleCrossTrackFxDrop (t, fxIdx, screenPos, copyMode);
+        };
         strips.add (s);
         stripContainer.addAndMakeVisible (s);
     };
@@ -1101,7 +1132,15 @@ void MixerView::resized()
     placeFilter (filterVocalsBtn,  52);
     popOutBtn.setVisible (onPopOutMixer != nullptr);
     if (onPopOutMixer != nullptr)
+    {
         popOutBtn.setBounds (topBar.removeFromRight (74));
+        topBar.removeFromRight (6);
+    }
+    mixSnapCBtn.setBounds (topBar.removeFromRight (46));
+    topBar.removeFromRight (3);
+    mixSnapBBtn.setBounds (topBar.removeFromRight (46));
+    topBar.removeFromRight (3);
+    mixSnapABtn.setBounds (topBar.removeFromRight (46));
 
     a.removeFromTop (2);
     masterStrip->setBounds (a.removeFromRight (118));
@@ -1143,4 +1182,97 @@ void MixerView::resized()
     }
     if (! placedDivider)
         auxDivider->setVisible (false);
+}
+
+void MixerView::refreshMixSnapshotButtons()
+{
+    const int active = ProsodyMixSnapshots::getActiveSlot (edit);
+    juce::TextButton* btns[3] = { &mixSnapABtn, &mixSnapBBtn, &mixSnapCBtn };
+    for (int i = 0; i < 3; ++i)
+    {
+        const bool has = ProsodyMixSnapshots::hasSnapshot (edit, i);
+        const bool isAct = (active == i && has);
+        btns[i]->setButtonText (juce::String ("Mix ") + ProsodyMixSnapshots::slotLetter (i) + (has ? "*" : ""));
+        btns[i]->setColour (juce::TextButton::buttonColourId,
+                            isAct ? TabLogicTheme::kAmberTape.darker (0.28f)
+                                  : (has ? TabLogicTheme::kMenuActive : TabLogicTheme::kPanelDark));
+        btns[i]->setColour (juce::TextButton::textColourOffId,
+                            isAct ? TabLogicTheme::kLcdText : (has ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream));
+    }
+}
+
+void MixerView::handleCrossTrackFxDrop (te::AudioTrack* srcTrack, int fxSlotIdx, juce::Point<int> screenPos, bool copyMode)
+{
+    if (srcTrack == nullptr) return;
+    auto srcFxs = TabLogicPluginSlots::getTrackAudioFx (*srcTrack);
+    if (fxSlotIdx < 0 || fxSlotIdx >= srcFxs.size()) return;
+    auto* srcPlug = srcFxs[fxSlotIdx];
+    if (srcPlug == nullptr) return;
+
+    // Find which Mixer Strip the drop landed on
+    te::AudioTrack* dstTrack = nullptr;
+    for (auto* s : strips)
+    {
+        if (s != nullptr && s->getScreenBounds().contains (screenPos))
+        {
+            dstTrack = s->track;
+            break;
+        }
+    }
+
+    if (dstTrack == srcTrack)
+        return;
+
+    srcPlug->flushPluginStateToValueTree();
+    auto copyTree = srcPlug->state.createCopy();
+    copyTree.removeProperty (te::IDs::id, nullptr);
+
+    // Dropped onto empty Mixer background -> auto-create a dedicated Aux Bus with this plugin & wire a Send!
+    if (dstTrack == nullptr)
+    {
+        const auto existingAux = TrackSendsState::getAuxBusTracks (edit);
+        const int nextBusIdx = juce::jlimit (0, TrackSendsState::kNumBuses - 1, existingAux.size());
+        auto* auxBus = TrackSendsState::ensureAuxBusTrack (edit, nextBusIdx);
+        if (auxBus == nullptr) return;
+        auxBus->setName (srcPlug->getName().substring (0, 14));
+        if (auto newPlug = edit.getPluginCache().createNewPlugin (copyTree))
+        {
+            auxBus->pluginList.insertPlugin (newPlug, 0, nullptr);
+            if (! copyMode)
+                srcPlug->deleteFromParent();
+
+            // Wire first free send slot on srcTrack to the new Aux Bus
+            auto st = TrackSendsState::loadFromTrack (*srcTrack);
+            for (int sl = 0; sl < TrackSendsState::kMaxSendSlots; ++sl)
+            {
+                if (st.slots[static_cast<size_t> (sl)].busIndex < 0)
+                {
+                    st.slots[static_cast<size_t> (sl)].busIndex = nextBusIdx;
+                    st.slots[static_cast<size_t> (sl)].busName = auxBus->getName();
+                    st.slots[static_cast<size_t> (sl)].enabled = true;
+                    st.slots[static_cast<size_t> (sl)].gainDb = -10.0;
+                    break;
+                }
+            }
+            TrackSendsState::saveToTrack (*srcTrack, st);
+            edit.restartPlayback();
+            rebuildStrips();
+            if (onMixChanged) onMixChanged();
+        }
+        return;
+    }
+
+    // Dropped onto another track's strip -> Copy or Move plugin (with exact settings!)
+    if (auto newPlug = edit.getPluginCache().createNewPlugin (copyTree))
+    {
+        auto* vp = dstTrack->getVolumePlugin();
+        const int insertIdx = (vp != nullptr) ? juce::jmax (0, dstTrack->pluginList.indexOf (vp))
+                                              : dstTrack->pluginList.size();
+        dstTrack->pluginList.insertPlugin (newPlug, insertIdx, nullptr);
+        if (! copyMode)
+            srcPlug->deleteFromParent();
+        edit.restartPlayback();
+        rebuildStrips();
+        if (onMixChanged) onMixChanged();
+    }
 }

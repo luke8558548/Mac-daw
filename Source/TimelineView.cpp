@@ -4240,6 +4240,42 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
             }
         }
 
+        // Inline Clip Gain Line drag directly on Audio Region body (Studio One / Pro Tools style!)
+        if (! showFlexView && ! showAutomation && zone == ClipHitZone::Body)
+        {
+            if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+            {
+                auto tracks = TrackSendsState::getMusicalTracks (edit);
+                const float stackH = getTrackStackHeaderH (*tracks[hitTrack]);
+                const float rowY = getTrackRowY (hitTrack, tracks) + stackH;
+                const float bodyTop = rowY + 21.0f;
+                const float bodyBot = rowY + trackHeight - 5.0f;
+                const float bodyH = juce::jmax (12.0f, bodyBot - bodyTop);
+                const float gDb = juce::jlimit (-24.0f, 12.0f, wc->getGainDB());
+                const float gNorm = (gDb + 24.0f) / 36.0f;
+                const float gainY = bodyBot - 4.0f - gNorm * (bodyH - 8.0f);
+
+                if (std::abs (e.position.y - gainY) <= 5.5f)
+                {
+                    if (e.mods.isAltDown())
+                    {
+                        wc->setGainDB (0.0f);
+                        if (onClipSelected) onClipSelected (wc);
+                        if (onMixChanged) onMixChanged();
+                        if (onStatusMessage) onStatusMessage ("Reset Clip Gain on '" + wc->getName() + "' to 0.0 dB");
+                        repaint();
+                        return;
+                    }
+                    draggedClip = wc;
+                    clipGainDragStartY = e.position.y;
+                    clipGainDragOrigDb = wc->getGainDB();
+                    dragMode = DragMode::ClipGainLine;
+                    repaint();
+                    return;
+                }
+            }
+        }
+
         // In Flex View, clicking the lower waveform body of an Audio Clip inserts & drags a Warp Marker!
         if (showFlexView && zone == ClipHitZone::Body && ! e.mods.isAltDown())
         {
@@ -4555,6 +4591,21 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
                 if (getAutoWriteModeForTrack (*tracks[draggedTrackIdx]) > 0 && edit.getTransport().isPlaying() && vp->panParam != nullptr)
                     vp->panParam->getCurve().addPoint (edit.getTransport().getPosition(), vp->panParam->getCurrentValue(), 0.0f, nullptr);
             }
+            if (onMixChanged) onMixChanged();
+            repaint();
+        }
+    }
+    else if (dragMode == DragMode::ClipGainLine && draggedClip != nullptr)
+    {
+        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (draggedClip))
+        {
+            const float dy = clipGainDragStartY - e.position.y;
+            const float sens = e.mods.isShiftDown() ? 0.06f : 0.25f;
+            float nextDb = juce::jlimit (-24.0f, 12.0f, clipGainDragOrigDb + dy * sens);
+            if (! e.mods.isShiftDown() && std::abs (nextDb) < 0.45f)
+                nextDb = 0.0f; // Magnetic 0.0 dB detent!
+            wc->setGainDB (nextDb);
+            if (onClipSelected) onClipSelected (wc);
             if (onMixChanged) onMixChanged();
             repaint();
         }
