@@ -2356,7 +2356,7 @@ void TimelineView::timerCallback()
 
     autoIconBtn.setToggleState (showAutomation, juce::dontSendNotification);
     flexIconBtn.setToggleState (showFlexView, juce::dontSendNotification);
-    globalIconBtn.setToggleState (showTempoTrack || showSigTrack || showChordTrack || markerEditUnlocked, juce::dontSendNotification);
+    globalIconBtn.setToggleState (showMarkerTrack || showTempoTrack || showSigTrack || showChordTrack, juce::dontSendNotification);
     snapIconBtn.setToggleState (snapToGrid, juce::dontSendNotification);
     repaint();
 }
@@ -3493,7 +3493,7 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (markerEditUnlocked && getMarkerSnapBtnBounds().contains (e.position))
+    if (showMarkerTrack && getMarkerSnapBtnBounds().contains (e.position))
     {
         markerSnapToBar = ! markerSnapToBar;
         if (onStatusMessage)
@@ -3502,13 +3502,13 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         repaint();
         return;
     }
-    if (markerEditUnlocked && getAddMarkerBtnBounds().contains (e.position))
+    if (showMarkerTrack && getAddMarkerBtnBounds().contains (e.position))
     {
         addMarkerAtPlayhead();
         return;
     }
-    // Clicking the 'MARKERS v' header opens the Logic-style Global Tracks dropdown (Markers + Tempo + Sig + Chords)!
-    if (e.position.x < kHeaderW && e.position.y >= markerY && e.position.y < getTempoLaneY())
+    // Clicking the 'MARKERS' header opens the Logic-style Global Tracks dropdown (Markers + Tempo + Sig + Chords)!
+    if (showMarkerTrack && e.position.x < kHeaderW && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
         juce::Rectangle<int> hdrR (0, static_cast<int> (markerY), static_cast<int> (kHeaderW), static_cast<int> (kMarkerH));
         showGlobalTracksMenu (localAreaToGlobal (hdrR));
@@ -3560,8 +3560,8 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2.5. Dedicated Arrangement Markers Lane: Click to jump, Alt+Click to loop section, Drag body smoothly, Drag left/right edges to resize!
-    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
+    // 2.5. Dedicated Arrangement Markers Lane (when shown via Global Tracks dropdown!)
+    if (showMarkerTrack && e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
         const double sec = xToTime (e.position.x, gridX, gridW);
         const double secPerBar = 4.0 * (60.0 / getBpm());
@@ -3999,6 +3999,15 @@ void TimelineView::mouseDown (const juce::MouseEvent& e)
                     repaint();
                     return;
                 }
+            }
+            // Drag upper Track Header area vertically to reorder tracks cleanly!
+            if (localY >= 0.0f && localY < 38.0f && e.position.x >= 32.0f && e.position.x < 126.0f && tracks.size() > 1)
+            {
+                reorderTrackSrcIdx = ti;
+                reorderTrackDstIdx = ti;
+                reorderTrackStartY = e.position.y;
+                dragMode = DragMode::ReorderTrack;
+                return;
             }
         }
         return;
@@ -4595,6 +4604,19 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
             repaint();
         }
     }
+    else if (dragMode == DragMode::ReorderTrack && reorderTrackSrcIdx >= 0)
+    {
+        if (std::abs (e.position.y - reorderTrackStartY) >= 8.0f)
+        {
+            auto tracks = TrackSendsState::getMusicalTracks (edit);
+            const int dst = juce::jlimit (0, tracks.size() - 1, trackIndexAtY (e.position.y, tracks));
+            if (dst != reorderTrackDstIdx)
+            {
+                reorderTrackDstIdx = dst;
+                repaint();
+            }
+        }
+    }
     else if (dragMode == DragMode::ClipGainLine && draggedClip != nullptr)
     {
         if (auto* wc = dynamic_cast<te::WaveAudioClip*> (draggedClip))
@@ -4721,6 +4743,35 @@ void TimelineView::mouseDrag (const juce::MouseEvent& e)
 
 void TimelineView::mouseUp (const juce::MouseEvent&)
 {
+    if (dragMode == DragMode::ReorderTrack && reorderTrackSrcIdx >= 0)
+    {
+        const int src = reorderTrackSrcIdx;
+        const int dst = reorderTrackDstIdx;
+        reorderTrackSrcIdx = -1;
+        reorderTrackDstIdx = -1;
+        dragMode = DragMode::None;
+        if (dst >= 0 && dst != src)
+        {
+            auto tracks = TrackSendsState::getMusicalTracks (edit);
+            if (src < tracks.size() && dst < tracks.size())
+            {
+                const int srcChild = edit.state.indexOf (tracks[src]->state);
+                const int dstChild = edit.state.indexOf (tracks[dst]->state);
+                if (srcChild >= 0 && dstChild >= 0 && srcChild != dstChild)
+                {
+                    edit.state.moveChild (srcChild, dstChild, &edit.getUndoManager());
+                    setSelectedTrackIndex (dst);
+                    if (onTrackSelected) onTrackSelected (dst);
+                    if (onMixChanged) onMixChanged();
+                    if (onStatusMessage)
+                        onStatusMessage ("Reordered track '" + tracks[src]->getName() + "' to position " + juce::String (dst + 1));
+                }
+            }
+        }
+        repaint();
+        return;
+    }
+
     if ((dragMode == DragMode::MoveClip || dragMode == DragMode::ResizeClip) && draggedClip != nullptr)
     {
         if (auto* tr = dynamic_cast<te::AudioTrack*> (draggedClip->getTrack()))
@@ -4887,7 +4938,7 @@ void TimelineView::showGlobalTracksMenu (juce::Rectangle<int> anchorScreen)
 {
     juce::PopupMenu m;
     m.addSectionHeader ("GLOBAL TRACKS (MARKERS & TEMPO)");
-    m.addItem (1, "Unlock Arrangement Marker Editing", true, markerEditUnlocked);
+    m.addItem (1, "Show Arrangement Markers Track", true, showMarkerTrack);
     m.addItem (2, "Add Arrangement Marker at Playhead   M");
     m.addItem (3, markerSnapToBar ? "Marker Snap: Bar Lines (Click for Free)"
                                   : "Marker Snap: Free (Click for Bar Lines)");
@@ -4903,14 +4954,15 @@ void TimelineView::showGlobalTracksMenu (juce::Rectangle<int> anchorScreen)
         if (safeThis == nullptr || id == 0) return;
         if (id == 1)
         {
-            safeThis->markerEditUnlocked = ! safeThis->markerEditUnlocked;
+            safeThis->showMarkerTrack = ! safeThis->showMarkerTrack;
+            safeThis->markerEditUnlocked = safeThis->showMarkerTrack;
             if (safeThis->onStatusMessage)
-                safeThis->onStatusMessage (safeThis->markerEditUnlocked
-                    ? "Markers unlocked for editing (drag, resize, double-click, + add)"
-                    : "Markers locked (view & click-to-jump only)");
+                safeThis->onStatusMessage (safeThis->showMarkerTrack
+                    ? "Global Tracks: Arrangement Markers shown"
+                    : "Global Tracks: Arrangement Markers hidden");
             safeThis->repaint();
         }
-        else if (id == 2) safeThis->addMarkerAtPlayhead();
+        else if (id == 2) { safeThis->showMarkerTrack = true; safeThis->markerEditUnlocked = true; safeThis->addMarkerAtPlayhead(); }
         else if (id == 3) { safeThis->markerSnapToBar = ! safeThis->markerSnapToBar; safeThis->repaint(); }
         else if (id == 4) safeThis->toggleTempoTrack();
         else if (id == 5) safeThis->addTempoPointAtPlayhead();
@@ -5099,11 +5151,9 @@ void TimelineView::mouseDoubleClick (const juce::MouseEvent& e)
     const float gridX   = getEffectiveHeaderW();
     const float gridW   = juce::jmax (10.0f, static_cast<float> (getWidth()) - gridX - 4.0f);
 
-    // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar (only when unlocked)!
-    if (e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
+    // Double-click Arrangement Marker -> inline rename; double-click empty marker lane -> add new marker at bar (when Marker lane is open)!
+    if (showMarkerTrack && e.position.x >= gridX && e.position.y >= markerY && e.position.y < getTempoLaneY())
     {
-        if (! markerEditUnlocked)
-            return;
         const int hitMk = findMarkerAt (e.position, gridX, gridW);
         if (hitMk >= 0)
         {
@@ -5311,4 +5361,28 @@ bool TimelineView::keyPressed (const juce::KeyPress& key)
     }
 
     return false;
+}
+
+bool TimelineView::isInterestedInDragSource (const SourceDetails& details)
+{
+    return details.description.toString().startsWith ("PROSODY_SAMPLE:");
+}
+
+void TimelineView::itemDragMove (const SourceDetails& details)
+{
+    const auto path = details.description.toString().fromFirstOccurrenceOf ("PROSODY_SAMPLE:", false, false);
+    if (path.isNotEmpty())
+        fileDragMove (juce::StringArray { path }, details.localPosition.x, details.localPosition.y);
+}
+
+void TimelineView::itemDragExit (const SourceDetails&)
+{
+    fileDragExit ({});
+}
+
+void TimelineView::itemDropped (const SourceDetails& details)
+{
+    const auto path = details.description.toString().fromFirstOccurrenceOf ("PROSODY_SAMPLE:", false, false);
+    if (path.isNotEmpty())
+        filesDropped (juce::StringArray { path }, details.localPosition.x, details.localPosition.y);
 }

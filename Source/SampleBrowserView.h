@@ -130,25 +130,39 @@ public:
         sampleList.setColour (juce::ListBox::outlineColourId, TabLogicTheme::kWalnutEdge);
         addAndMakeVisible (sampleList);
 
-        // Bottom Audition + Drop-on-Track Bar
+        // Bottom Audition + Live Scrubbable Waveform + Tempo-Sync + Drop-on-Track Bar
         autoPlayBtn.setClickingTogglesState (true);
         autoPlayBtn.setToggleState (true, juce::dontSendNotification);
         autoPlayBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kForestAccent);
         autoPlayBtn.setTooltip ("Auto-Audition sample immediately when clicked");
         addAndMakeVisible (autoPlayBtn);
 
+        syncBpmBtn.setClickingTogglesState (true);
+        syncBpmBtn.setToggleState (true, juce::dontSendNotification);
+        syncBpmBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff275d73));
+        syncBpmBtn.setTooltip ("Tempo-Sync Loop Audition: auto-matches loop BPM to your project tempo while previewing");
+        addAndMakeVisible (syncBpmBtn);
+
         stopAuditionBtn.setTooltip ("Stop sample preview");
         stopAuditionBtn.onClick = [this] { stopAudition(); };
         addAndMakeVisible (stopAuditionBtn);
 
         insertBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPlayBtnTop.darker (0.15f));
-        insertBtn.setTooltip ("Drop selected sample onto active track at the Playhead (or Double-click any row)");
+        insertBtn.setTooltip ("Drop selected sample onto active track at the Playhead (or Drag any row onto the Grid!)");
         insertBtn.onClick = [this] { insertSelectedSampleAtPlayhead(); };
         addAndMakeVisible (insertBtn);
 
-        auditionLabel.setFont (TabLogicTheme::lcdFont (9.0f));
+        miniWave.onScrubNorm = [this] (double norm)
+        {
+            const double len = transportSource.getLengthInSeconds();
+            if (len > 0.05)
+                transportSource.setPosition (juce::jlimit (0.0, len - 0.01, norm * len));
+        };
+        addAndMakeVisible (miniWave);
+
+        auditionLabel.setFont (TabLogicTheme::lcdFont (8.6f));
         auditionLabel.setColour (juce::Label::textColourId, TabLogicTheme::kAmberTape);
-        auditionLabel.setText ("Click sample to audition  |  Double-click to drop at playhead", juce::dontSendNotification);
+        auditionLabel.setText ("Click to audition  |  Drag onto Grid or Double-click to drop", juce::dontSendNotification);
         addAndMakeVisible (auditionLabel);
 
         updatePillColours();
@@ -215,13 +229,17 @@ public:
         }
 
         a.removeFromTop (6);
-        auto foot = a.removeFromBottom (44);
+        auto foot = a.removeFromBottom (76);
         auto footBtns = foot.removeFromBottom (24);
-        autoPlayBtn.setBounds (footBtns.removeFromLeft (56));
-        footBtns.removeFromLeft (4);
-        stopAuditionBtn.setBounds (footBtns.removeFromLeft (46));
-        footBtns.removeFromLeft (6);
+        autoPlayBtn.setBounds (footBtns.removeFromLeft (46));
+        footBtns.removeFromLeft (3);
+        syncBpmBtn.setBounds (footBtns.removeFromLeft (46));
+        footBtns.removeFromLeft (3);
+        stopAuditionBtn.setBounds (footBtns.removeFromLeft (42));
+        footBtns.removeFromLeft (5);
         insertBtn.setBounds (footBtns);
+        foot.removeFromBottom (4);
+        miniWave.setBounds (foot.removeFromBottom (28));
         foot.removeFromBottom (2);
         auditionLabel.setBounds (foot);
 
@@ -475,26 +493,60 @@ private:
         }
     }
 
-    void auditionFile (const juce::File& f)
+    void auditionFile (const juce::File& f, int detectedBpm = 0)
     {
         stopAudition();
         if (! f.existsAsFile()) return;
         std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (f));
         if (reader == nullptr) return;
 
+        // Build 64-bin live scrubbable mini waveform preview!
+        {
+            std::array<float, 64> peaks {};
+            const juce::int64 total = reader->lengthInSamples;
+            const int chunk = juce::jlimit (64, 4096, static_cast<int> (total / 64));
+            juce::AudioBuffer<float> tmp (1, chunk);
+            float maxPk = 1.0e-4f;
+            for (int b = 0; b < 64; ++b)
+            {
+                const juce::int64 pos = (total * b) / 64;
+                const int n = static_cast<int> (juce::jmin<juce::int64> (chunk, total - pos));
+                if (n <= 0) break;
+                reader->read (&tmp, 0, n, pos, true, false);
+                const float pk = tmp.getMagnitude (0, 0, n);
+                peaks[static_cast<size_t> (b)] = pk;
+                maxPk = juce::jmax (maxPk, pk);
+            }
+            for (auto& v : peaks) v = juce::jlimit (0.04f, 1.0f, v / maxPk);
+            miniWave.setWaveform (peaks, &transportSource);
+        }
+
         const double sr = reader->sampleRate;
         readerSource = std::make_unique<juce::AudioFormatReaderSource> (reader.release(), true);
         transportSource.setSource (readerSource.get(), 0, nullptr, sr);
         transportSource.setGain (0.85f);
-        sourcePlayer.setSource (&transportSource);
+
+        // Tempo-synced loop audition when Sync BPM is ON and loop has a detected BPM!
+        double ratio = 1.0;
+        juce::String syncNote;
+        if (syncBpmBtn.getToggleState() && detectedBpm > 0)
+        {
+            const double projBpm = juce::jlimit (40.0, 240.0, edit.tempoSequence.getBpmAt ({}));
+            ratio = juce::jlimit (0.5, 2.0, projBpm / static_cast<double> (detectedBpm));
+            syncNote = "  [Synced " + juce::String (detectedBpm) + " -> " + juce::String (juce::roundToInt (projBpm)) + " BPM]";
+        }
+        resampleSource = std::make_unique<juce::ResamplingAudioSource> (&transportSource, false, 2);
+        resampleSource->setResamplingRatio (ratio);
+        sourcePlayer.setSource (resampleSource.get());
         edit.engine.getDeviceManager().deviceManager.addAudioCallback (&sourcePlayer);
         auditionCallbackActive = true;
         transportSource.start();
-        auditionLabel.setText ("Playing: " + f.getFileName(), juce::dontSendNotification);
+        auditionLabel.setText (f.getFileName() + syncNote, juce::dontSendNotification);
     }
 
     void stopAudition()
     {
+        miniWave.clearTransport();
         transportSource.stop();
         transportSource.setSource (nullptr);
         sourcePlayer.setSource (nullptr);
@@ -503,6 +555,7 @@ private:
             edit.engine.getDeviceManager().deviceManager.removeAudioCallback (&sourcePlayer);
             auditionCallbackActive = false;
         }
+        resampleSource.reset();
         readerSource.reset();
     }
 
@@ -604,7 +657,16 @@ private:
                 return;
             }
             if (owner.autoPlayBtn.getToggleState())
-                owner.auditionFile (s.file);
+                owner.auditionFile (s.file, s.bpm);
+        }
+
+        juce::var getDragSourceDescription (const juce::SparseSet<int>& selectedRows) override
+        {
+            if (selectedRows.isEmpty()) return {};
+            const int row = selectedRows[0];
+            if (row < 0 || row >= static_cast<int> (owner.filteredIndices.size())) return {};
+            const auto& s = owner.allSamples[static_cast<size_t> (owner.filteredIndices[static_cast<size_t> (row)])];
+            return "PROSODY_SAMPLE:" + s.file.getFullPathName();
         }
 
         void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override
@@ -616,10 +678,76 @@ private:
         }
     };
 
+    struct MiniWaveformBar : public juce::Component, private juce::Timer
+    {
+        MiniWaveformBar() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+        ~MiniWaveformBar() override { stopTimer(); }
+
+        void setWaveform (const std::array<float, 64>& p, juce::AudioTransportSource* ts)
+        {
+            peaks = p; hasWave = true; transport = ts;
+            startTimerHz (24);
+            repaint();
+        }
+        void clearTransport() { transport = nullptr; stopTimer(); repaint(); }
+
+        std::function<void (double norm)> onScrubNorm;
+
+        void mouseDown (const juce::MouseEvent& e) override { scrubAt (e.x); }
+        void mouseDrag (const juce::MouseEvent& e) override { scrubAt (e.x); }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto b = getLocalBounds().toFloat();
+            g.setColour (TabLogicTheme::kForestBg.darker (0.28f));
+            g.fillRoundedRectangle (b, 4.0f);
+            g.setColour (TabLogicTheme::kWalnutEdge.withAlpha (0.7f));
+            g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 0.8f);
+            if (! hasWave) return;
+
+            auto inner = b.reduced (4.0f, 3.0f);
+            const float bw = inner.getWidth() / 64.0f;
+            float playNorm = -1.0f;
+            if (transport != nullptr && transport->getLengthInSeconds() > 0.05)
+                playNorm = static_cast<float> (transport->getCurrentPosition() / transport->getLengthInSeconds());
+
+            for (int i = 0; i < 64; ++i)
+            {
+                const float h = juce::jmax (2.0f, peaks[static_cast<size_t> (i)] * inner.getHeight());
+                const float x = inner.getX() + static_cast<float> (i) * bw;
+                const bool played = (playNorm >= 0.0f && (static_cast<float> (i) / 64.0f) <= playNorm);
+                g.setColour (played ? TabLogicTheme::kAmberTape : juce::Colour (0xff46b5d8).withAlpha (0.78f));
+                g.fillRoundedRectangle (x, inner.getCentreY() - h * 0.5f, juce::jmax (1.2f, bw - 0.8f), h, 0.8f);
+            }
+            if (playNorm >= 0.0f && playNorm <= 1.0f)
+            {
+                const float px = inner.getX() + playNorm * inner.getWidth();
+                g.setColour (juce::Colours::white);
+                g.fillRect (px - 0.75f, inner.getY(), 1.5f, inner.getHeight());
+            }
+        }
+
+    private:
+        void scrubAt (int x)
+        {
+            if (onScrubNorm && getWidth() > 8)
+                onScrubNorm (juce::jlimit (0.0, 1.0, static_cast<double> (x - 4) / static_cast<double> (getWidth() - 8)));
+        }
+        void timerCallback() override
+        {
+            if (transport == nullptr || ! transport->isPlaying()) { stopTimer(); }
+            repaint();
+        }
+        std::array<float, 64> peaks {};
+        bool hasWave = false;
+        juce::AudioTransportSource* transport = nullptr;
+    };
+
     te::Edit& edit;
     juce::AudioFormatManager formatManager;
     juce::AudioSourcePlayer sourcePlayer;
     juce::AudioTransportSource transportSource;
+    std::unique_ptr<juce::ResamplingAudioSource> resampleSource;
     std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
     bool auditionCallbackActive = false;
 
@@ -647,8 +775,10 @@ private:
     juce::ListBox packList   { "Packs", nullptr };
     juce::ListBox sampleList { "Samples", nullptr };
     juce::TextButton autoPlayBtn     { "Auto" };
+    juce::TextButton syncBpmBtn      { "Sync" };
     juce::TextButton stopAuditionBtn { "Stop" };
     juce::TextButton insertBtn       { "+ Drop at Playhead" };
+    MiniWaveformBar  miniWave;
     std::unique_ptr<juce::FileChooser> folderChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SampleBrowserView)

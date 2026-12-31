@@ -32,6 +32,7 @@ namespace te = tracktion;
 
 class MainComponent : public juce::Component,
                       public juce::MenuBarModel,
+                      public juce::DragAndDropContainer,
                       private juce::AudioIODeviceCallback,
                       private juce::MidiInputCallback,
                       private juce::ValueTree::Listener,
@@ -365,6 +366,8 @@ private:
     void openDetachedMixerWindow();
     void handleMasteringAssistantAction (int actionId);
     void openCommandPalette();
+    void openQuickTrackJump();
+    void saveAsStudioTemplate();
     void showStudioRemoteInfoDialog();
     void publishStudioRemoteSnapshot();
     void handleStudioRemoteCommand (const StudioRemoteServer::ParsedCommand& pc);

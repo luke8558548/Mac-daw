@@ -48,6 +48,7 @@ namespace
         kFileSendToLive,
         kFileStudioNotes,
         kFileAudioPool,
+        kFileSaveTemplate,
         kFileRevealSync,
         kFileAudioSettings,
         kFileRigAuto,
@@ -96,6 +97,7 @@ namespace
         kTrackToggleDim,
         kViewToggleSamples,
         kViewSpectralClash,
+        kViewQuickTrackJump,
         kTrackVersionNewEmpty,
         kTrackVersionDuplicate,
         kTrackModDuck,
@@ -1491,6 +1493,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         }
         m.addItem (kFileStudioNotes,   "Studio Session & Track Notes...");
         m.addItem (kFileAudioPool,     "Audio Pool & Unused Media Cleanup...");
+        m.addItem (kFileSaveTemplate,  "Save Current Session as Studio Template...");
         m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
         m.addItem (kFileAudioSettings, "Audio / MIDI Settings...   Cmd+,");
     }
@@ -1630,6 +1633,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kTrackToggleDim,          "Control Room: DIM (-20 dB)",           true, ProsodyProStudio::isMasterDim (*edit));
         m.addItem (kViewToggleSamples,       "Show Samples & Loops Browser",         true, sampleBrowserVisible);
         m.addItem (kViewSpectralClash,       "Spectral Clash Overlay (Track A vs Track B)...");
+        m.addItem (kViewQuickTrackJump,      "Quick Track Jump...   Cmd+J");
         m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
         m.addSeparator();
         m.addSectionHeader ("ARRANGEMENT & OVERLAYS");
@@ -1825,6 +1829,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             });
             break;
         }
+        case kFileSaveTemplate:   saveAsStudioTemplate(); break;
         case kFileRevealSync:     syncRootDir.revealToUser(); break;
         case kFileAudioSettings:  pluginHostView->openAudioSettings(); break;
         case kFileRigAuto:
@@ -2137,6 +2142,9 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
             });
             break;
         }
+        case kViewQuickTrackJump:
+            openQuickTrackJump();
+            break;
         case kViewShortcuts:           ProsodyShortcutsOverlay::showShortcutsDialog (this); break;
         case kViewLoadReferenceTrack:  loadReferenceTrack(); break;
         case kViewToggleReferenceAB:   toggleReferenceAB(); break;
@@ -2693,6 +2701,8 @@ void MainComponent::openCommandPalette()
         { "Studio Session & Track Notes...",        "File",      [this] { menuItemSelected (kFileStudioNotes, 0); } },
         { "Audio Pool & Unused Media Cleanup...",   "File",      [this] { menuItemSelected (kFileAudioPool, 0); } },
         { "Toggle Samples & Loops Browser",         "Samples",   [this] { menuItemSelected (kViewToggleSamples, 4); } },
+        { "Quick Track Jump [Cmd+J]",               "Navigate",  [this] { openQuickTrackJump(); } },
+        { "Save Session as Studio Template...",     "Template",  [this] { saveAsStudioTemplate(); } },
         { "Spectral Clash Overlay (Track A vs B)...", "Mix",     [this] { menuItemSelected (kViewSpectralClash, 4); } },
         { "Mix Snapshot A (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 0), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
         { "Mix Snapshot B (Save / Recall)",         "Mix",       [this] { syncStatusLabel.setText (ProsodyMixSnapshots::recallSnapshot (*edit, 1), juce::dontSendNotification); inspectorView->refreshFromEdit(); mixerView->rebuildStrips(); timelineView->repaint(); } },
@@ -2813,6 +2823,53 @@ void MainComponent::openCommandPalette()
     opts.useNativeTitleBar = true;
     opts.resizable = false;
     opts.launchAsync();
+}
+
+void MainComponent::openQuickTrackJump()
+{
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    if (tracks.isEmpty()) return;
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("QUICK TRACK JUMP  (Cmd+J)");
+    for (int i = 0; i < tracks.size(); ++i)
+    {
+        auto* tr = tracks[i];
+        const juce::String tags = (tr->isMuted (false) ? " [M]" : "") + juce::String (tr->isSolo (false) ? " [S]" : "");
+        m.addItem (i + 1, juce::String (i + 1) + "  " + tr->getName() + tags, true, i == selectedTrackIdx);
+    }
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safeThis] (int id)
+    {
+        if (safeThis == nullptr || id <= 0) return;
+        safeThis->selectTrack (id - 1);
+        if (safeThis->timelineView) safeThis->timelineView->repaint();
+    });
+}
+
+void MainComponent::saveAsStudioTemplate()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Library/TabLogicDAW/Templates");
+    dir.createDirectory();
+    auto* aw = new juce::AlertWindow ("Save as Studio Template",
+                                      "Name your reusable Prosody Studio Template (saved to ~/Library/TabLogicDAW/Templates):",
+                                      juce::MessageBoxIconType::QuestionIcon);
+    aw->addTextEditor ("name", currentSongName.isNotEmpty() ? currentSongName : "My Studio Template", "Template Name:");
+    aw->addButton ("Save Template", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, aw, dir] (int res)
+    {
+        if (safeThis == nullptr || res != 1 || safeThis->edit == nullptr) return;
+        const auto nm = juce::File::createLegalFileName (aw->getTextEditorContents ("name").trim());
+        if (nm.isEmpty()) return;
+        const auto outFile = dir.getChildFile (nm + ".tracktionedit");
+        if (auto xml = safeThis->edit->state.createXml())
+        {
+            if (xml->writeTo (outFile))
+                safeThis->syncStatusLabel.setText ("Saved Studio Template: " + outFile.getFileName(), juce::dontSendNotification);
+        }
+    }), true);
 }
 
 void MainComponent::timerCallback()
@@ -4600,6 +4657,50 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
                 }
                 return true;
             }
+        }
+    }
+
+    if (key == juce::KeyPress ('j', juce::ModifierKeys::commandModifier, 0))
+    {
+        openQuickTrackJump();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::upKey && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (! trs.isEmpty()) { selectTrack (juce::jmax (0, selectedTrackIdx - 1)); return true; }
+    }
+    if (key.getKeyCode() == juce::KeyPress::downKey && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (! trs.isEmpty()) { selectTrack (juce::jmin (trs.size() - 1, selectedTrackIdx + 1)); return true; }
+    }
+    if (c == 'm' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (selectedTrackIdx >= 0 && selectedTrackIdx < trs.size())
+        {
+            const bool next = ! trs[selectedTrackIdx]->isMuted (false);
+            trs[selectedTrackIdx]->setMute (next);
+            ProsodyTrackGroups::propagateMute (*edit, *trs[selectedTrackIdx], next);
+            inspectorView->refreshFromEdit();
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            timelineView->repaint();
+            return true;
+        }
+    }
+    if (c == 's' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        auto trs = TrackSendsState::getMusicalTracks (*edit);
+        if (selectedTrackIdx >= 0 && selectedTrackIdx < trs.size())
+        {
+            const bool next = ! trs[selectedTrackIdx]->isSolo (false);
+            trs[selectedTrackIdx]->setSolo (next);
+            ProsodyTrackGroups::propagateSolo (*edit, *trs[selectedTrackIdx], next);
+            inspectorView->refreshFromEdit();
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            timelineView->repaint();
+            return true;
         }
     }
 

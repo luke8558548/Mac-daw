@@ -403,6 +403,65 @@ void MixerView::Strip::paint (juce::Graphics& g)
         TabLogicProQ4::drawEqThumbnail (g, eqThumbBounds.toFloat(), RevampEqState::loadFromTrack (*track),
                                         TabLogicPluginSlots::getTrackProQ4 (*track), false);
 
+    // Calibrated Console Fader dB Scale Ticks (+6, 0, -6, -12, -24, -48) beside fader travel!
+    if (fader.getHeight() >= 70)
+    {
+        const auto fb = fader.getBounds().toFloat();
+        const float topY = fb.getY() + 10.0f;
+        const float botY = fb.getBottom() - 10.0f;
+        const float span = juce::jmax (10.0f, botY - topY);
+        const double marks[6] = { 6.0, 0.0, -6.0, -12.0, -24.0, -48.0 };
+        const char*  lbls[6]  = { "+6", "0", "-6", "-12", "-24", "-48" };
+        g.setFont (TabLogicTheme::lcdFont (6.8f));
+        for (int mi = 0; mi < 6; ++mi)
+        {
+            const float prop = static_cast<float> (fader.valueToProportionOfLength (marks[mi]));
+            const float y = botY - prop * span;
+            const bool isUnity = (std::abs (marks[mi]) < 0.1);
+            g.setColour (isUnity ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
+                                 : TabLogicTheme::kCreamText.withAlpha (0.28f));
+            g.drawHorizontalLine (static_cast<int> (y), fb.getX() + 1.0f, fb.getX() + (isUnity ? 8.0f : 5.5f));
+            g.setColour (isUnity ? TabLogicTheme::kAmberTape.withAlpha (0.90f)
+                                 : TabLogicTheme::kMutedCream.withAlpha (0.50f));
+            g.drawText (lbls[mi], static_cast<int> (fb.getX() + 8.0f), static_cast<int> (y) - 5, 20, 10,
+                        juce::Justification::centredLeft, false);
+        }
+    }
+
+    // Logic Pro–style Yellow Gain-Reduction (GR) Meter beside stereo level meter when a Compressor is active!
+    if (track != nullptr && meter.getHeight() >= 50)
+    {
+        bool hasActiveComp = false;
+        for (auto* p : TabLogicPluginSlots::getTrackAudioFx (*track))
+        {
+            if (p == nullptr || ! p->isEnabled()) continue;
+            const auto low = p->getName().toLowerCase();
+            if (low.contains ("comp") || low.contains ("1176") || low.contains ("la-2a")
+                || low.contains ("la-6176") || low.contains ("ssl") || low.contains ("distressor")
+                || low.contains ("pro-c") || low.contains ("limit") || low.contains ("2500"))
+            {
+                hasActiveComp = true;
+                break;
+            }
+        }
+        if (hasActiveComp)
+        {
+            const auto mb = meter.getBounds().toFloat();
+            juce::Rectangle<float> grBar (mb.getX() - 5.0f, mb.getY(), 3.2f, mb.getHeight());
+            g.setColour (TabLogicTheme::kForestBg.darker (0.4f));
+            g.fillRoundedRectangle (grBar, 1.4f);
+            float grNorm = 0.0f;
+            const float pkDb = meter.getCurrentPeakDb();
+            if (pkDb > -24.0f)
+                grNorm = juce::jlimit (0.0f, 0.85f, (pkDb + 24.0f) / 28.0f);
+            if (grNorm > 0.02f)
+            {
+                g.setColour (juce::Colour (0xfff2c94c));
+                g.fillRoundedRectangle (grBar.withHeight (grBar.getHeight() * grNorm), 1.4f);
+            }
+        }
+    }
+
     g.setColour (isSelected ? TabLogicTheme::kAmberTape.withAlpha (0.85f)
                             : (isAuxBus ? accent.withAlpha (0.72f) : TabLogicTheme::kWalnutEdge));
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 7.0f, isSelected ? 1.5f : (isAuxBus ? 1.25f : 1.0f));

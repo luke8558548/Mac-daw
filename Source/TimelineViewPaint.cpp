@@ -78,17 +78,16 @@ void TimelineView::paint (juce::Graphics& g)
         g.drawText ("I / O",   static_cast<int> (kHeaderW + 162.0f), static_cast<int> (rulerY), 50, static_cast<int> (kRulerH), juce::Justification::centred);
     }
 
-    g.setColour (TabLogicTheme::kPanelDark.brighter (0.04f));
-    g.fillRect (0.0f, markerY + 1.0f, kHeaderW - 1.0f, kMarkerH - 2.0f);
-    g.setColour (markerEditUnlocked ? TabLogicTheme::kAmberTape : TabLogicTheme::kAmberTape.withAlpha (0.82f));
-    g.setFont (TabLogicTheme::uiFont (9.2f, true));
-    g.drawText (markerEditUnlocked ? "MARKERS (EDIT)" : "MARKERS  v", 10, static_cast<int> (markerY),
-                static_cast<int> (kHeaderW) - (markerEditUnlocked ? 74 : 18),
-                static_cast<int> (kMarkerH), juce::Justification::centredLeft);
-
-    // Show 'Bar'/'Free' & '+' edit controls ONLY when Marker Editing is unlocked via the Global Tracks dropdown!
-    if (markerEditUnlocked)
+    if (showMarkerTrack)
     {
+        g.setColour (TabLogicTheme::kPanelDark.brighter (0.04f));
+        g.fillRect (0.0f, markerY + 1.0f, kHeaderW - 1.0f, kMarkerH - 2.0f);
+        g.setColour (TabLogicTheme::kAmberTape);
+        g.setFont (TabLogicTheme::uiFont (9.2f, true));
+        g.drawText ("MARKERS", 10, static_cast<int> (markerY),
+                    static_cast<int> (kHeaderW) - 74,
+                    static_cast<int> (kMarkerH), juce::Justification::centredLeft);
+
         const auto snapR = getMarkerSnapBtnBounds();
         g.setColour (markerSnapToBar ? TabLogicTheme::kMenuActive : juce::Colour (0xff275d73));
         g.fillRoundedRectangle (snapR, 3.5f);
@@ -214,7 +213,8 @@ void TimelineView::paint (juce::Graphics& g)
         }
     }
 
-    // Dedicated Logic Pro Arrangement Markers Lane (interactive section blocks: click, drag, double-click, right-click!)
+    // Dedicated Logic Pro Arrangement Markers Lane (toggled from Global Tracks dropdown alongside Tempo!)
+    if (showMarkerTrack)
     {
         const double secPerBar = 4.0 * secPerBeat;
         const auto markers = ArrangementMarkers::loadFromEdit (edit);
@@ -695,6 +695,14 @@ void TimelineView::paint (juce::Graphics& g)
             const float dx = timeToX (fileDragSec, gridX, gridW);
             g.setColour (TabLogicTheme::kAmberTape);
             g.fillRect (dx - 1.0f, y + 2.0f, 2.5f, trackHeight - 4.0f);
+        }
+
+        // Glowing amber insertion bar when dragging a Track Header up/down to reorder tracks!
+        if (dragMode == DragMode::ReorderTrack && reorderTrackDstIdx == i && reorderTrackSrcIdx != i)
+        {
+            const float insY = (reorderTrackDstIdx < reorderTrackSrcIdx) ? (y + 1.0f) : (y + trackHeight - 2.0f);
+            g.setColour (TabLogicTheme::kAmberTape);
+            g.fillRect (0.0f, insY - 1.5f, bounds.getWidth(), 3.0f);
         }
 
         // Track header background
@@ -1675,7 +1683,6 @@ void TimelineView::paint (juce::Graphics& g)
                     const float gNorm = (gDb + 24.0f) / 36.0f; // 0 = -24dB (bottom), 0.667 = 0dB, 1 = +12dB (top)
                     const float gainY = body.getBottom() - 4.0f - gNorm * (body.getHeight() - 8.0f);
                     const bool isGainDrag = (dragMode == DragMode::ClipGainLine && draggedClip == clip);
-                    const bool isClipSel = (clip == selectedClip);
                     const bool nonZeroGain = (std::abs (gDb) > 0.05f);
 
                     g.setColour (isGainDrag ? TabLogicTheme::kLcdText

@@ -26,6 +26,7 @@ namespace te = tracktion;
  */
 class TimelineView : public juce::Component,
                      public juce::FileDragAndDropTarget,
+                     public juce::DragAndDropTarget,
                      private juce::ScrollBar::Listener,
                      private juce::Timer
 {
@@ -95,6 +96,12 @@ public:
     void fileDragExit (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
 
+    // Internal Sample Browser DragAndDropTarget (drag sample/loop directly onto any track & bar!)
+    bool isInterestedInDragSource (const SourceDetails& details) override;
+    void itemDragMove (const SourceDetails& details) override;
+    void itemDragExit (const SourceDetails&) override;
+    void itemDropped  (const SourceDetails& details) override;
+
     void paint (juce::Graphics& g) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -133,7 +140,7 @@ public:
 private:
     enum class DragMode { None, ScrubPlayhead, MarqueeSelect, DrawCycle, MoveCycle, TrimCycleLeft, TrimCycleRight,
                           MoveMarker, ResizeMarkerLeft, ResizeMarkerRight, EditTempoNode, MoveWarpMarker, QuickSwipeTake, SlideCompBoundary,
-                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, ClipGainLine, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
+                          MoveClip, ResizeClip, FadeInClip, FadeOutClip, ClipGainLine, ReorderTrack, HeaderVolume, HeaderPan, EditAutomation, BendAutomationCurve };
     enum class ClipHitZone { None, Body, RightEdge, FadeInHandle, FadeOutHandle, TakeDisclosure, TakeBadge, TakeBounceBtn, WarpMarker };
     enum class CycleHitZone { None, Empty, LeftEdge, RightEdge, Body };
     enum class MarkerHitZone { None, Body, LeftEdge, RightEdge };
@@ -154,8 +161,8 @@ private:
     void  showTakeFolderMenu (te::WaveAudioClip& wc, int trackIdx);
 
     float getMarkerLaneY() const noexcept { return kToolBarH + kCycleH + kRulerH; }
-    float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH; }
-    float getSigLaneY()    const noexcept { return kToolBarH + kCycleH + kRulerH + kMarkerH + (showTempoTrack ? kTempoLaneH : 0.0f); }
+    float getTempoLaneY()  const noexcept { return kToolBarH + kCycleH + kRulerH + (showMarkerTrack ? kMarkerH : 0.0f); }
+    float getSigLaneY()    const noexcept { return getTempoLaneY() + (showTempoTrack ? kTempoLaneH : 0.0f); }
     float getChordLaneY()  const noexcept { return getSigLaneY() + (showSigTrack ? kSigLaneH : 0.0f); }
     float getTracksY()     const noexcept { return getChordLaneY() + (showChordTrack ? kChordLaneH : 0.0f); }
     juce::Rectangle<float> getAutoChordBtnBounds() const noexcept
@@ -239,7 +246,8 @@ private:
     bool showAutomation = false;
     bool showFlexView = false;
     bool showTempoTrack = false;
-    bool markerEditUnlocked = false;
+    bool showMarkerTrack = false;
+    bool markerEditUnlocked = true;
     bool showSigTrack = false;
     bool showChordTrack = false;
     bool showInlineIoColumns = false;
@@ -480,6 +488,9 @@ private:
     float headerVolOrigDb = 0.0f;
     float clipGainDragStartY = 0.0f;
     float clipGainDragOrigDb = 0.0f;
+    int   reorderTrackSrcIdx = -1;
+    int   reorderTrackDstIdx = -1;
+    float reorderTrackStartY = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineView)
 };
