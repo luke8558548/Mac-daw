@@ -3013,6 +3013,59 @@ namespace TabLogicSelfTest
                                                              + ", preFader=" + juce::String (preFaderSendOk ? 1 : 0)
                                                              + ", jarvis=" + juce::String (jarvisOk ? 1 : 0));
                                                 }
+
+                                                // 5I. Prosody Stage Expandable Layers (4->8), Per-Layer FX Routing (Piano REV ON, Pad REV OFF) & Vault Round-Trip!
+                                                {
+                                                    LiveSceneSnapshot stSnap;
+                                                    stSnap.activeLayerCount = 6;
+                                                    stSnap.layers[0].enabled = true; stSnap.layers[0].fxBusOn = true;  stSnap.layers[0].fxDelayOn = true;  stSnap.layers[0].fxReverbOn = true;  // Piano: REV ON
+                                                    stSnap.layers[1].enabled = true; stSnap.layers[1].fxBusOn = false; stSnap.layers[1].fxDelayOn = false; stSnap.layers[1].fxReverbOn = false; // Warm Pad: REV OFF!
+                                                    stSnap.layers[4].enabled = true; stSnap.layers[4].fxBusOn = true;  stSnap.layers[4].fxDelayOn = false; stSnap.layers[4].fxReverbOn = true;  // E-Piano: REV ON, DLY OFF!
+                                                    stSnap.layers[5].enabled = true; stSnap.layers[5].fxBusOn = false; stSnap.layers[5].fxDelayOn = false; stSnap.layers[5].fxReverbOn = true;  // Strings: REV ON
+
+                                                    auto sXml = StageLibraryVault::serialiseScene ("SceneA", stSnap);
+                                                    const auto restoredSnap = StageLibraryVault::deserialiseScene (sXml.get());
+                                                    const bool stageFxRoundTripOk =
+                                                        (restoredSnap.activeLayerCount == 6
+                                                         && restoredSnap.layers[0].fxReverbOn
+                                                         && ! restoredSnap.layers[1].fxReverbOn
+                                                         && ! restoredSnap.layers[1].fxBusOn
+                                                         && restoredSnap.layers[4].enabled
+                                                         && restoredSnap.layers[4].fxReverbOn
+                                                         && ! restoredSnap.layers[4].fxDelayOn
+                                                         && restoredSnap.layers[5].fxReverbOn);
+
+                                                    // Verify LiveKeysNordFxPlugin wetOnlySend returns pure wet reverb/delay (silent dry passthrough when reverb off!)
+                                                    auto fxEdit = te::createEmptyEdit (fEng, tmpDir.getChildFile ("stage_wet_bus.tracktionedit"));
+                                                    fEng.getPluginManager().createBuiltInType<LiveKeysNordFxPlugin>();
+                                                    bool wetBusOk = false;
+                                                    if (auto fxPlug = fxEdit->getPluginCache().createNewPlugin (LiveKeysNordFxPlugin::xmlTypeName, {}))
+                                                    {
+                                                        if (auto* nfx = dynamic_cast<LiveKeysNordFxPlugin*> (fxPlug.get()))
+                                                        {
+                                                            NordFxParams wp;
+                                                            wp.modOn = false; wp.driveOn = false; wp.eqOn = false;
+                                                            wp.delayOn = false; wp.reverbOn = false; wp.compOn = false;
+                                                            wp.wetOnlySend = true;
+                                                            nfx->setParams (wp);
+                                                            nfx->initialise ({ te::TimePosition::fromSeconds (0.0), 48000.0, 256 });
+                                                            juce::AudioBuffer<float> buf (2, 256);
+                                                            for (int i = 0; i < 256; ++i) { buf.setSample (0, i, 0.5f); buf.setSample (1, i, 0.5f); }
+                                                            te::MidiMessageArray mma;
+                                                            te::PluginRenderContext rc (&buf, juce::AudioChannelSet::stereo(), 0, 256, &mma, 0.0,
+                                                                                        { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (256.0 / 48000.0) },
+                                                                                        true, false, false, false);
+                                                            nfx->applyToBuffer (rc);
+                                                            // With wetOnlySend=true and reverb/delay OFF, dry signal must NOT double through!
+                                                            wetBusOk = (buf.getMagnitude (0, 256) < 0.01f);
+                                                        }
+                                                    }
+
+                                                    r.check (stageFxRoundTripOk && wetBusOk,
+                                                             "Prosody Stage: 8-Layer Expansion, Per-Layer FX Routing (Piano REV ON / Pad REV OFF) & Wet-Only Aux Bus DSP",
+                                                             "layersFx=" + juce::String (stageFxRoundTripOk ? 1 : 0)
+                                                             + ", wetBus=" + juce::String (wetBusOk ? 1 : 0));
+                                                }
                                             }
                                         }
                                     }

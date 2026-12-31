@@ -74,17 +74,18 @@ namespace LiveStageRigSerializer
         return loaded;
     }
 
-    /** Captures all 4 Keys Layer VST3/AU Instruments + all 6 Keys Bus External FX plugins into an XML element. */
+    /** Captures all Keys Layer VST3/AU Instruments (up to 8) + all 6 Keys Bus External FX plugins into an XML element. */
+    template <size_t N>
     inline std::unique_ptr<juce::XmlElement> captureStagePluginsXml (
-        const std::array<te::AudioTrack*, 4>& layerTracks,
+        const std::array<te::AudioTrack*, N>& layerTracks,
         const std::array<te::ExternalPlugin*, 6>& externalFx)
     {
         auto root = std::make_unique<juce::XmlElement> ("StagePlugins");
-        for (int i = 0; i < 4; ++i)
+        for (size_t i = 0; i < N; ++i)
         {
-            if (layerTracks[static_cast<size_t> (i)] != nullptr)
-                if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*layerTracks[static_cast<size_t> (i)]))
-                    if (auto x = captureExternalPluginXml (*inst, "LayerInstrument", i))
+            if (layerTracks[i] != nullptr)
+                if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*layerTracks[i]))
+                    if (auto x = captureExternalPluginXml (*inst, "LayerInstrument", static_cast<int> (i)))
                         root->addChildElement (x.release());
         }
         for (int m = 0; m < 6; ++m)
@@ -96,14 +97,14 @@ namespace LiveStageRigSerializer
         return root;
     }
 
-    /** Captures the top 4 instrument tracks of a Prosody Studio Edit into a StagePlugins XML preset for 1-click Send to Stage! */
+    /** Captures up to 8 instrument tracks of a Prosody Studio Edit into a StagePlugins XML preset for 1-click Send to Stage! */
     inline std::unique_ptr<juce::XmlElement> captureStudioInstrumentsForStage (te::Edit& studioEdit)
     {
         auto root = std::make_unique<juce::XmlElement> ("StagePlugins");
         int layerSlot = 0;
         for (auto* tr : te::getAudioTracks (studioEdit))
         {
-            if (layerSlot >= 4) break;
+            if (layerSlot >= 8) break;
             if (tr == nullptr || tr->state.getProperty ("isAuxBus", false)) continue;
             if (auto* inst = TabLogicPluginSlots::getTrackInstrument (*tr))
             {

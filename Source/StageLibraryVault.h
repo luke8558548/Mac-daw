@@ -86,7 +86,8 @@ namespace StageLibraryVault
     inline std::unique_ptr<juce::XmlElement> serialiseScene (const juce::String& tag, const LiveSceneSnapshot& s)
     {
         auto el = std::make_unique<juce::XmlElement> (tag);
-        for (int i = 0; i < 4; ++i)
+        el->setAttribute ("activeLayers", s.activeLayerCount);
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
             const auto& L = s.layers[static_cast<size_t> (i)];
             auto* l = el->createNewChildElement ("Layer");
@@ -102,6 +103,9 @@ namespace StageLibraryVault
             l->setAttribute ("oct", L.octaveShift);
             l->setAttribute ("expr", L.exprSwell);
             l->setAttribute ("exprMode", L.exprMode);
+            l->setAttribute ("fxBus", L.fxBusOn);
+            l->setAttribute ("fxDly", L.fxDelayOn);
+            l->setAttribute ("fxRev", L.fxReverbOn);
         }
         auto* fx = el->createNewChildElement ("Fx");
         fx->setAttribute ("modOn", s.fx.modOn);           fx->setAttribute ("modType", s.fx.modType);
@@ -128,10 +132,11 @@ namespace StageLibraryVault
     {
         LiveSceneSnapshot s;
         if (el == nullptr) return s;
+        s.activeLayerCount = juce::jlimit (4, kMaxStageKeysLayers, el->getIntAttribute ("activeLayers", 4));
         for (auto* l : el->getChildWithTagNameIterator ("Layer"))
         {
             const int i = l->getIntAttribute ("idx", -1);
-            if (i < 0 || i >= 4) continue;
+            if (i < 0 || i >= kMaxStageKeysLayers) continue;
             auto& L = s.layers[static_cast<size_t> (i)];
             L.enabled     = l->getBoolAttribute ("en", L.enabled);
             L.volumeDb    = static_cast<float> (l->getDoubleAttribute ("vol", L.volumeDb));
@@ -144,6 +149,9 @@ namespace StageLibraryVault
             L.octaveShift = l->getIntAttribute ("oct", L.octaveShift);
             L.exprSwell   = l->getBoolAttribute ("expr", L.exprSwell);
             L.exprMode    = l->getIntAttribute ("exprMode", L.exprSwell ? 1 : 0);
+            L.fxBusOn     = l->getBoolAttribute ("fxBus", (i != 1 && i != 3));
+            L.fxDelayOn   = l->getBoolAttribute ("fxDly", (i == 0 || i == 2 || i == 7));
+            L.fxReverbOn  = l->getBoolAttribute ("fxRev", (i != 1 && i != 3));
         }
         if (auto* fx = el->getChildByName ("Fx"))
         {

@@ -1077,6 +1077,7 @@ struct NordFxParams
     bool delayExternal  = false;
     bool reverbExternal = false;
     bool compExternal   = false;
+    bool wetOnlySend    = false; // true on dedicated Stage Delay / Reverb Aux Return buses!
 };
 
 class LiveKeysNordFxPlugin : public te::Plugin
@@ -1356,8 +1357,21 @@ public:
 
                 if (! p.delayExternal && (smDlySend > 0.001f || std::abs (delayLpL) + std::abs (delayLpR) > 1.0e-5f))
                 {
-                    l += delayLpL * smDlyMix;
-                    r += delayLpR * smDlyMix;
+                    if (p.wetOnlySend)
+                    {
+                        l = delayLpL * smDlyMix * 1.35f;
+                        r = delayLpR * smDlyMix * 1.35f;
+                    }
+                    else
+                    {
+                        l += delayLpL * smDlyMix;
+                        r += delayLpR * smDlyMix;
+                    }
+                }
+                else if (p.wetOnlySend && ! p.reverbOn)
+                {
+                    l = 0.0f;
+                    r = 0.0f;
                 }
             }
 
@@ -1423,9 +1437,22 @@ public:
                 revCutLpR += revCutAlpha * (outR * 0.30f - revCutLpR);
                 lastRevL = revCutLpL;
                 lastRevR = revCutLpR;
-                const float dryAtt = 1.0f - (smRevSend * smRevMix * 0.35f);
-                l = l * dryAtt + lastRevL * smRevMix * 1.15f;
-                r = r * dryAtt + lastRevR * smRevMix * 1.15f;
+                if (p.wetOnlySend)
+                {
+                    l = lastRevL * smRevMix * 1.45f;
+                    r = lastRevR * smRevMix * 1.45f;
+                }
+                else
+                {
+                    const float dryAtt = 1.0f - (smRevSend * smRevMix * 0.35f);
+                    l = l * dryAtt + lastRevL * smRevMix * 1.15f;
+                    r = r * dryAtt + lastRevR * smRevMix * 1.15f;
+                }
+            }
+            else if (p.wetOnlySend && ! p.delayOn)
+            {
+                l = 0.0f;
+                r = 0.0f;
             }
 
             // 6. STAGE BUS COMPRESSOR (smooth optical glue + auto-makeup)
@@ -1492,6 +1519,8 @@ inline const char* LiveKeysNordFxPlugin::xmlTypeName = "TabLogicLiveNordFx";
 /**
  * Nord Stage Layer Scene A / Scene B snapshot + 8 Ableton Macros state!
  */
+inline constexpr int kMaxStageKeysLayers = 8;
+
 struct LiveLayerSceneState
 {
     bool  enabled = false;
@@ -1505,11 +1534,15 @@ struct LiveLayerSceneState
     int   octaveShift = 0;
     bool  exprSwell = false;
     int   exprMode = 0; // 0=Off, 1=Vol, 2=Filter(CC74), 3=Layer+Drone
+    bool  fxBusOn = true;     // Route through Stage Tone/Mod/Drive/EQ/Comp bus (vs Dry)
+    bool  fxDelayOn = true;   // Send layer to Stage Delay Bus (Nord Delay / H-Delay)
+    bool  fxReverbOn = true;  // Send layer to Stage Reverb Bus (Nord Reverb / Valhalla)
 };
 
 struct LiveSceneSnapshot
 {
-    std::array<LiveLayerSceneState, 4> layers;
+    int activeLayerCount = 4;
+    std::array<LiveLayerSceneState, kMaxStageKeysLayers> layers;
     NordFxParams fx;
     std::array<float, 8> macros { 0.55f, 0.78f, 0.45f, 0.25f, 0.40f, 0.24f, 0.30f, 0.65f };
 };

@@ -323,6 +323,16 @@ public:
         addAndMakeVisible (sceneBBtn);
         addAndMakeVisible (storeSceneBtn);
 
+        addLayerBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kForestAccent.darker (0.18f));
+        addLayerBtn.setTooltip ("Add another Keys Layer (up to 8 layers: E-Piano, Strings, Organ, Extra)");
+        addLayerBtn.onClick = [this] { setActiveLayerCount (activeLayerCount + 1); markStageDirty(); };
+        addAndMakeVisible (addLayerBtn);
+
+        removeLayerBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+        removeLayerBtn.setTooltip ("Remove last extra Keys Layer (back down to 4)");
+        removeLayerBtn.onClick = [this] { setActiveLayerCount (activeLayerCount - 1); markStageDirty(); };
+        addAndMakeVisible (removeLayerBtn);
+
         zoneModeBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         zoneModeBtn.onClick = [this]
         {
@@ -369,22 +379,35 @@ public:
             macroKnobs[static_cast<size_t> (i)] = std::move (k);
         }
 
-        // 4 Ableton Instrument Stack Chains
-        static const char* kLayerTitles[4] = { "1. MAIN PIANO", "2. WARM PAD", "3. SYNTH LEAD", "4. SUB / BASS" };
-        static const juce::uint32 kLayerCols[4] = { 0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c };
-        static const int kDefLo[4]   = { 21, 36, 55, 21 };
-        static const int kDefHi[4]   = { 108, 108, 108, 59 };
-        static const int kDefFLo[4]  = { 0, 4, 3, 0 };
-        static const int kDefFHi[4]  = { 0, 0, 0, 4 };
-        static const bool kDefExpr[4]= { false, true, true, false };
+        // Up to 8 Ableton Instrument Stack Chains (4 visible by default; "+ Layer" expands up to 8!)
+        static const char* kLayerTitles[kMaxStageKeysLayers] = {
+            "1. MAIN PIANO", "2. WARM PAD", "3. SYNTH LEAD", "4. SUB / BASS",
+            "5. E-PIANO",    "6. STRINGS",  "7. ORGAN / B3", "8. EXTRA LAYER"
+        };
+        static const juce::uint32 kLayerCols[kMaxStageKeysLayers] = {
+            0xff46b5d8, 0xff9b66e0, 0xffe08b3e, 0xff46c77c,
+            0xffe5c14b, 0xffd96387, 0xff5cd4f2, 0xffa7d65c
+        };
+        static const int  kDefLo[kMaxStageKeysLayers]    = { 21, 36, 55, 21, 21, 36, 21, 21 };
+        static const int  kDefHi[kMaxStageKeysLayers]    = { 108, 108, 108, 59, 108, 108, 108, 108 };
+        static const int  kDefFLo[kMaxStageKeysLayers]   = { 0, 4, 3, 0, 0, 4, 0, 0 };
+        static const int  kDefFHi[kMaxStageKeysLayers]   = { 0, 0, 0, 4, 0, 0, 0, 0 };
+        static const bool kDefExpr[kMaxStageKeysLayers]  = { false, true, true, false, false, true, true, false };
+        // Smart musical FX defaults: Piano & E-Piano get Reverb, Warm Pad & Sub Bass stay clean/dry!
+        static const bool kDefFxBus[kMaxStageKeysLayers] = { true,  false, true,  false, true,  false, true,  true };
+        static const bool kDefFxDly[kMaxStageKeysLayers] = { true,  false, true,  false, false, false, false, true };
+        static const bool kDefFxRev[kMaxStageKeysLayers] = { true,  false, true,  false, true,  true,  true,  true };
 
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
             auto& L = keysLayers[static_cast<size_t> (i)];
             L.title = kLayerTitles[i]; L.accent = juce::Colour (kLayerCols[i]);
             L.lowNote = kDefLo[i]; L.highNote = kDefHi[i];
             L.fadeLow = kDefFLo[i]; L.fadeHigh = kDefFHi[i];
             L.exprSwell = kDefExpr[i];
+            L.fxBusOn = kDefFxBus[i];
+            L.fxDelayOn = kDefFxDly[i];
+            L.fxReverbOn = kDefFxRev[i];
 
             // M (Mute) / ON button (clear musical Mute language!)
             L.enableBtn.setButtonText (i == 0 ? "ON" : "M");
@@ -400,7 +423,7 @@ public:
             L.soloBtn.setClickingTogglesState (true);
             L.soloBtn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
             L.soloBtn.setColour (juce::TextButton::buttonOnColourId, TabLogicTheme::kAmberTape.darker (0.2f));
-            L.soloBtn.onClick = [this] { for (int k = 0; k < 4; ++k) syncKeysLayerToTrack (k); };
+            L.soloBtn.onClick = [this] { for (int k = 0; k < kMaxStageKeysLayers; ++k) syncKeysLayerToTrack (k); };
             addAndMakeVisible (L.soloBtn);
 
             L.pluginBtn.setButtonText ("+ Load VST3 / AU");
@@ -426,6 +449,33 @@ public:
             };
             addAndMakeVisible (L.exprBtn);
             updateLayerExprButton (i);
+
+            // Per-Layer FX Routing Micro-Toggles (Nord/MainStage style: e.g. Reverb ON for Piano/EP, OFF for Pads!)
+            auto setupFxToggle = [this, i] (juce::TextButton& btn, const char* lbl, bool initOn, juce::Colour onCol, const char* tip)
+            {
+                btn.setButtonText (lbl);
+                btn.setClickingTogglesState (true);
+                btn.setToggleState (initOn, juce::dontSendNotification);
+                btn.setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
+                btn.setColour (juce::TextButton::buttonOnColourId, onCol);
+                btn.setColour (juce::TextButton::textColourOffId, TabLogicTheme::kMutedCream.withAlpha (0.55f));
+                btn.setColour (juce::TextButton::textColourOnId, TabLogicTheme::kCreamText);
+                btn.setTooltip (tip);
+                btn.onClick = [this, i]
+                {
+                    auto& lay = keysLayers[static_cast<size_t> (i)];
+                    lay.fxBusOn    = lay.fxBusBtn.getToggleState();
+                    lay.fxDelayOn  = lay.fxDlyBtn.getToggleState();
+                    lay.fxReverbOn = lay.fxRevBtn.getToggleState();
+                    syncKeysLayerToTrack (i);
+                    markStageDirty();
+                    repaint();
+                };
+                addAndMakeVisible (btn);
+            };
+            setupFxToggle (L.fxBusBtn, "FX",  L.fxBusOn,    juce::Colour (0xff2c6a82), "Send this layer through Stage Tone FX (Mod / Drive / EQ / Comp) vs Dry");
+            setupFxToggle (L.fxDlyBtn, "DLY", L.fxDelayOn,  juce::Colour (0xff2a7a52), "Send this layer to Stage Delay (Nord Delay / H-Delay)");
+            setupFxToggle (L.fxRevBtn, "REV", L.fxReverbOn, juce::Colour (0xff674194), "Send this layer to Stage Reverb (Nord Reverb / Valhalla) - turn OFF on Pads!");
 
             L.volSlider.setSliderStyle (juce::Slider::LinearHorizontal);
             L.volSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -783,6 +833,8 @@ public:
                 g.fillRoundedRectangle (deepMixerBounds.toFloat(), 8.0f);
                 TabLogicTheme::drawConsoleCardFrame (g, deepMixerBounds.toFloat(), 8.0f);
             }
+            if (! nordFxBounds.isEmpty())
+                paintNordFxRackPanel (g);
             return;
         }
         if (showTracksSection)
@@ -911,7 +963,7 @@ public:
         // Dark Venue Perform Mode (giant readable Song/Patch, Scenes A / A+B / B, 4 Layer Meters, 8 Macros!)
         if (showPerformMode && ! showDeepMixer)
         {
-            setStageDeckVisible (false);
+            setStageDeckVisible (false, false);
             if (liveMixerView != nullptr) liveMixerView->setVisible (false);
             if (stageEqView != nullptr)   stageEqView->setVisible (false);
             loadTracksBtn.setVisible (false);
@@ -945,25 +997,45 @@ public:
             }
 
             pa.removeFromTop (10);
-            const int lGap = 10;
-            const int lw = (pa.getWidth() - 3 * lGap) / 4;
-            for (int i = 0; i < 4; ++i)
+            const int visCount = juce::jlimit (4, kMaxStageKeysLayers, activeLayerCount);
+            const int cols = (visCount > 4) ? 4 : visCount;
+            const int rows = (visCount > 4) ? 2 : 1;
+            const int lGap = 8;
+            const int rowH = (pa.getHeight() - (rows - 1) * lGap) / rows;
+            for (int r = 0; r < rows; ++r)
             {
-                auto card = pa.removeFromLeft (lw);
-                if (i < 3) pa.removeFromLeft (lGap);
-                auto& L = keysLayers[static_cast<size_t> (i)];
-                L.rowBounds = card;
-                auto inr = card.reduced (10, 10);
-                inr.removeFromTop (28); // title
-                auto topB = inr.removeFromTop (36);
-                L.enableBtn.setVisible (true); L.enableBtn.setBounds (topB.removeFromLeft (64));
-                topB.removeFromLeft (6);
-                L.soloBtn.setVisible (true);   L.soloBtn.setBounds (topB.removeFromLeft (36));
-                inr.removeFromTop (10);
-                L.volSlider.setVisible (true); L.volSlider.setBounds (inr.removeFromTop (28));
-                inr.removeFromTop (8);
-                L.meter.setVisible (true);     L.meter.setBounds (inr.removeFromTop (18));
+                auto rowArea = pa.removeFromTop (rowH);
+                if (r + 1 < rows) pa.removeFromTop (lGap);
+                const int inRow = (r == 0) ? cols : (visCount - cols);
+                const int lw = (rowArea.getWidth() - (inRow - 1) * lGap) / juce::jmax (1, inRow);
+                for (int c = 0; c < inRow; ++c)
+                {
+                    const int i = r * cols + c;
+                    auto card = rowArea.removeFromLeft (lw);
+                    if (c + 1 < inRow) rowArea.removeFromLeft (lGap);
+                    auto& L = keysLayers[static_cast<size_t> (i)];
+                    L.rowBounds = card;
+                    auto inr = card.reduced (8, 8);
+                    inr.removeFromTop (rows > 1 ? 20 : 28); // title
+                    auto topB = inr.removeFromTop (rows > 1 ? 28 : 36);
+                    L.enableBtn.setVisible (true); L.enableBtn.setBounds (topB.removeFromLeft (56));
+                    topB.removeFromLeft (5);
+                    L.soloBtn.setVisible (true);   L.soloBtn.setBounds (topB.removeFromLeft (30));
+                    topB.removeFromLeft (6);
+                    if (topB.getWidth() >= 68)
+                    {
+                        L.fxRevBtn.setVisible (true); L.fxRevBtn.setBounds (topB.removeFromRight (32));
+                        topB.removeFromRight (3);
+                        L.fxDlyBtn.setVisible (true); L.fxDlyBtn.setBounds (topB.removeFromRight (32));
+                    }
+                    inr.removeFromTop (rows > 1 ? 6 : 10);
+                    L.volSlider.setVisible (true); L.volSlider.setBounds (inr.removeFromTop (24));
+                    inr.removeFromTop (5);
+                    L.meter.setVisible (true);     L.meter.setBounds (inr.removeFromTop (14));
+                }
             }
+            for (int i = visCount; i < kMaxStageKeysLayers; ++i)
+                keysLayers[static_cast<size_t> (i)].rowBounds = {};
             if (midiMapOverlay != nullptr)
                 midiMapOverlay->setBounds (getLocalBounds().withTrimmedTop (64));
             if (welcomeOverlay != nullptr)
@@ -971,11 +1043,10 @@ public:
             return;
         }
 
-        // Deep-Dive Mix & 8-Band EQ Drawer Mode (full Backing Stems, Keys Layers, Buses & 8-Band Parametric EQ!)
-        setStageDeckVisible (! showDeepMixer);
+        // Deep-Dive Mix & 8-Band EQ Drawer Mode + LIVE NORD FX RACK RIGHT INSIDE THE MIXER!
+        setStageDeckVisible (! showDeepMixer, true);
         if (showDeepMixer)
         {
-            deepMixerBounds = ws;
             loadTracksBtn.setVisible (false);
             autoSectionsBtn.setVisible (false);
             fadeTracksBtn.setVisible (false);
@@ -985,10 +1056,16 @@ public:
             clickVolSlider.setVisible (false);
             clickVolLabel.setVisible (false);
 
+            // Dock the full live Nord FX Rack cleanly on the right side of the Stage Mixer!
+            const int mixerFxW = juce::jlimit (330, 420, ws.getWidth() * 34 / 100);
+            nordFxBounds = ws.removeFromRight (mixerFxW);
+            ws.removeFromRight (8);
+            deepMixerBounds = ws;
+
             auto dm = deepMixerBounds.reduced (6);
             if (stageEqView != nullptr)
             {
-                const int eqH = juce::jlimit (170, 232, dm.getHeight() * 32 / 100);
+                const int eqH = juce::jlimit (156, 214, dm.getHeight() * 30 / 100);
                 stageEqView->setVisible (true);
                 stageEqView->setBounds (dm.removeFromTop (eqH));
                 dm.removeFromTop (6);
@@ -998,6 +1075,7 @@ public:
                 liveMixerView->setVisible (true);
                 liveMixerView->setBounds (dm);
             }
+            layoutNordFxRack();
             return;
         }
         else
@@ -1065,127 +1143,102 @@ public:
         {
             auto st = abletonStackBounds.reduced (10, 8);
             auto stHdr = st.removeFromTop (24);
-            storeSceneBtn.setBounds (stHdr.removeFromRight (48));
-            stHdr.removeFromRight (4);
-            sceneBBtn.setBounds (stHdr.removeFromRight (60));
+            storeSceneBtn.setBounds (stHdr.removeFromRight (46));
             stHdr.removeFromRight (3);
-            sceneBothBtn.setBounds (stHdr.removeFromRight (56));
+            sceneBBtn.setBounds (stHdr.removeFromRight (56));
             stHdr.removeFromRight (3);
-            sceneABtn.setBounds (stHdr.removeFromRight (60));
-            stHdr.removeFromRight (8);
-            zoneModeBtn.setBounds (stHdr.removeFromRight (76));
+            sceneBothBtn.setBounds (stHdr.removeFromRight (52));
+            stHdr.removeFromRight (3);
+            sceneABtn.setBounds (stHdr.removeFromRight (56));
+            stHdr.removeFromRight (6);
+            zoneModeBtn.setBounds (stHdr.removeFromRight (70));
+            stHdr.removeFromRight (6);
+            if (activeLayerCount > 4)
+            {
+                removeLayerBtn.setVisible (true);
+                removeLayerBtn.setBounds (stHdr.removeFromRight (22));
+                stHdr.removeFromRight (3);
+            }
+            else
+            {
+                removeLayerBtn.setVisible (false);
+            }
+            addLayerBtn.setVisible (activeLayerCount < kMaxStageKeysLayers);
+            if (activeLayerCount < kMaxStageKeysLayers)
+                addLayerBtn.setBounds (stHdr.removeFromRight (60));
 
             st.removeFromTop (6);
-            const int maxKbH = juce::jmax (130, st.getHeight() - 210);
-            const int kbH = juce::jlimit (115, maxKbH, keyboardHeightPx);
+            const int minLayersSpace = activeLayerCount > 4 ? (activeLayerCount * 30 + 62) : 210;
+            const int maxKbH = juce::jmax (112, st.getHeight() - minLayersSpace);
+            const int kbH = juce::jlimit (104, maxKbH, keyboardHeightPx);
             keyZoneMap.setBounds (st.removeFromTop (kbH));
             kbResizeBarBounds = st.removeFromTop (10);
 
             // 8 Ableton Macro Knobs strip
-            auto macRow = st.removeFromTop (56);
+            auto macRow = st.removeFromTop (activeLayerCount > 5 ? 48 : 56);
             macroRowBounds = macRow;
             const int mw = macRow.getWidth() / 8;
             for (int i = 0; i < 8; ++i)
                 macroKnobs[static_cast<size_t> (i)]->setBounds (macRow.removeFromLeft (mw).reduced (2, 1));
 
-            st.removeFromTop (6);
+            st.removeFromTop (5);
 
-            // 4 Instrument Chain Rows + Instrument Plugin Thumbnail Icon on the right!
-            const int chGap = 5;
-            const int chH = juce::jmax (32, (st.getHeight() - 3 * chGap) / 4);
-            for (int i = 0; i < 4; ++i)
+            // Dynamic Instrument Chain Rows (4..8 layers!) + Per-Layer FX/DLY/REV + Thumbnail Icon!
+            const int visLayers = juce::jlimit (4, kMaxStageKeysLayers, activeLayerCount);
+            const int chGap = (visLayers > 5) ? 3 : 5;
+            const int chH = juce::jmax (26, (st.getHeight() - (visLayers - 1) * chGap) / visLayers);
+            for (int i = 0; i < kMaxStageKeysLayers; ++i)
             {
-                auto row = st.removeFromTop (chH);
-                if (i < 3) st.removeFromTop (chGap);
                 auto& L = keysLayers[static_cast<size_t> (i)];
+                const bool showRow = (i < visLayers);
+                L.enableBtn.setVisible (showRow); L.soloBtn.setVisible (showRow);
+                L.pluginBtn.setVisible (showRow); L.octBtn.setVisible (showRow);
+                L.exprBtn.setVisible (showRow);   L.volSlider.setVisible (showRow);
+                L.meter.setVisible (showRow);
+                L.fxBusBtn.setVisible (showRow);  L.fxDlyBtn.setVisible (showRow);
+                L.fxRevBtn.setVisible (showRow);
+                if (! showRow) { L.rowBounds = {}; L.iconBounds = {}; continue; }
+
+                auto row = st.removeFromTop (chH);
+                if (i + 1 < visLayers) st.removeFromTop (chGap);
                 L.rowBounds = row;
 
-                auto inner = row.reduced (8, 4);
-                L.enableBtn.setBounds (inner.removeFromLeft (36));
-                inner.removeFromLeft (4);
-                L.soloBtn.setBounds (inner.removeFromLeft (24));
-                inner.removeFromLeft (6);
-                inner.removeFromLeft (86);
-                L.pluginBtn.setBounds (inner.removeFromLeft (juce::jlimit (92, 142, inner.getWidth() * 32 / 100)));
-                inner.removeFromLeft (4);
-                L.octBtn.setBounds (inner.removeFromLeft (44));
-                inner.removeFromLeft (4);
-                L.exprBtn.setBounds (inner.removeFromLeft (42));
-                inner.removeFromLeft (6);
+                auto inner = row.reduced (6, visLayers > 5 ? 2 : 4);
+                const int ctrlH = juce::jmin (inner.getHeight(), visLayers > 5 ? 24 : 26);
+                auto ctrl = inner.withSizeKeepingCentre (inner.getWidth(), ctrlH);
+                L.enableBtn.setBounds (ctrl.removeFromLeft (32));
+                ctrl.removeFromLeft (3);
+                L.soloBtn.setBounds (ctrl.removeFromLeft (22));
+                ctrl.removeFromLeft (5);
+                ctrl.removeFromLeft (78);
+                L.pluginBtn.setBounds (ctrl.removeFromLeft (juce::jlimit (84, 126, ctrl.getWidth() * 26 / 100)));
+                ctrl.removeFromLeft (3);
+                L.octBtn.setBounds (ctrl.removeFromLeft (38));
+                ctrl.removeFromLeft (3);
+                L.exprBtn.setBounds (ctrl.removeFromLeft (40));
+                ctrl.removeFromLeft (5);
 
-                // Rightmost Instrument Plugin Picture/Icon Thumbnail!
-                L.iconBounds = inner.removeFromRight (36);
-                inner.removeFromRight (5);
-                L.meter.setBounds (inner.removeFromRight (38).reduced (0, 5));
-                inner.removeFromRight (5);
-                L.volSlider.setBounds (inner);
+                // Per-Layer FX Routing Micro-Pills: FX | DLY | REV
+                auto fxStrip = ctrl.removeFromLeft (90).withSizeKeepingCentre (90, juce::jmin (ctrlH, 22));
+                L.fxBusBtn.setBounds (fxStrip.removeFromLeft (26));
+                fxStrip.removeFromLeft (2);
+                L.fxDlyBtn.setBounds (fxStrip.removeFromLeft (30));
+                fxStrip.removeFromLeft (2);
+                L.fxRevBtn.setBounds (fxStrip.removeFromLeft (30));
+                ctrl.removeFromLeft (5);
+
+                // Rightmost Instrument Plugin Picture/Icon Thumbnail (clean square!)
+                const int iconSz = juce::jmin (inner.getHeight(), 32);
+                L.iconBounds = inner.removeFromRight (32).withSizeKeepingCentre (iconSz, iconSz);
+                ctrl.removeFromRight (32);
+                ctrl.removeFromRight (4);
+                L.meter.setBounds (ctrl.removeFromRight (30).reduced (0, visLayers > 5 ? 3 : 4));
+                ctrl.removeFromRight (4);
+                L.volSlider.setBounds (ctrl);
             }
         }
 
-        // Layout Nord Stage 4 Hardware FX Rack (6 Modules with < Dropdown > + GUI button + Knobs!)
-        {
-            auto fx = nordFxBounds.reduced (10, 8);
-            fx.removeFromTop (24);
-            const int gap = 8;
-            const int colW = (fx.getWidth() - gap) / 2;
-            const int rowH = (fx.getHeight() - 2 * gap) / 3;
-
-            for (int r = 0; r < 3; ++r)
-            {
-                auto row = fx.removeFromTop (rowH);
-                if (r < 2) fx.removeFromTop (gap);
-                nordModRects[static_cast<size_t> (r * 2)]     = row.removeFromLeft (colW);
-                row.removeFromLeft (gap);
-                nordModRects[static_cast<size_t> (r * 2 + 1)] = row;
-            }
-
-            auto layoutModHeader = [this] (int idx, juce::Rectangle<int>& a)
-            {
-                auto top = a.removeFromTop (20);
-                fxOnBtns[static_cast<size_t> (idx)].setBounds (top.removeFromRight (34));
-                top.removeFromRight (3);
-                fxGuiBtns[static_cast<size_t> (idx)].setBounds (top.removeFromRight (30));
-                a.removeFromTop (4);
-                auto dropRow = a.removeFromTop (21);
-                fxPrevBtns[static_cast<size_t> (idx)].setBounds (dropRow.removeFromLeft (19));
-                dropRow.removeFromLeft (2);
-                fxNextBtns[static_cast<size_t> (idx)].setBounds (dropRow.removeFromRight (19));
-                dropRow.removeFromRight (2);
-                fxSourceBoxes[static_cast<size_t> (idx)].setBounds (dropRow);
-                a.removeFromTop (4);
-            };
-
-            auto lay2 = [&] (int idx, NordRotaryKnob& k1, NordRotaryKnob& k2)
-            {
-                auto a = nordModRects[static_cast<size_t> (idx)].reduced (8, 6);
-                layoutModHeader (idx, a);
-                const int kw = a.getWidth() / 2;
-                k1.setBounds (a.removeFromLeft (kw).reduced (2, 0));
-                k2.setBounds (a.reduced (2, 0));
-            };
-
-            auto lay3 = [&] (int idx, NordRotaryKnob& k1, NordRotaryKnob& k2, NordRotaryKnob& k3)
-            {
-                auto a = nordModRects[static_cast<size_t> (idx)].reduced (8, 6);
-                layoutModHeader (idx, a);
-                const int kw = a.getWidth() / 3;
-                k1.setBounds (a.removeFromLeft (kw).reduced (1, 0));
-                k2.setBounds (a.removeFromLeft (kw).reduced (1, 0));
-                k3.setBounds (a.reduced (1, 0));
-            };
-
-            lay2 (0, *fxModRateK,   *fxModDepthK);
-            lay2 (1, *fxDriveAmtK,  *fxToneTiltK);
-            lay3 (2, *fxEqLowK,     *fxEqMidK,      *fxEqHighK);
-            lay3 (3, *fxDelayFdbkK, *fxDelayLoPassK,*fxDelayMixK);
-            lay3 (4, *fxRevDecayK,  *fxRevHighCutK, *fxRevMixK);
-
-            {
-                auto a = nordModRects[5].reduced (8, 6);
-                layoutModHeader (5, a);
-                fxCompAmtK->setBounds (a.reduced (16, 0));
-            }
-        }
+        layoutNordFxRack();
 
         if (midiMapOverlay != nullptr)
             midiMapOverlay->setBounds (getLocalBounds().withTrimmedTop (64));
@@ -1203,6 +1256,89 @@ public:
         if (welcomeOverlay != nullptr)
             welcomeOverlay->setBounds (getLocalBounds());
     }
+
+    void layoutNordFxRack()
+    {
+        if (nordFxBounds.isEmpty()) return;
+        auto fx = nordFxBounds.reduced (10, 8);
+        fx.removeFromTop (24);
+        const int gap = 8;
+        const int colW = (fx.getWidth() - gap) / 2;
+        const int rowH = (fx.getHeight() - 2 * gap) / 3;
+
+        for (int r = 0; r < 3; ++r)
+        {
+            auto row = fx.removeFromTop (rowH);
+            if (r < 2) fx.removeFromTop (gap);
+            nordModRects[static_cast<size_t> (r * 2)]     = row.removeFromLeft (colW);
+            row.removeFromLeft (gap);
+            nordModRects[static_cast<size_t> (r * 2 + 1)] = row;
+        }
+
+        auto layoutModHeader = [this] (int idx, juce::Rectangle<int>& a)
+        {
+            auto top = a.removeFromTop (20);
+            fxOnBtns[static_cast<size_t> (idx)].setBounds (top.removeFromRight (34));
+            top.removeFromRight (3);
+            fxGuiBtns[static_cast<size_t> (idx)].setBounds (top.removeFromRight (30));
+            a.removeFromTop (4);
+            auto dropRow = a.removeFromTop (21);
+            fxPrevBtns[static_cast<size_t> (idx)].setBounds (dropRow.removeFromLeft (19));
+            dropRow.removeFromLeft (2);
+            fxNextBtns[static_cast<size_t> (idx)].setBounds (dropRow.removeFromRight (19));
+            dropRow.removeFromRight (2);
+            fxSourceBoxes[static_cast<size_t> (idx)].setBounds (dropRow);
+            a.removeFromTop (4);
+        };
+
+        auto lay2 = [&] (int idx, NordRotaryKnob& k1, NordRotaryKnob& k2)
+        {
+            auto a = nordModRects[static_cast<size_t> (idx)].reduced (8, 6);
+            layoutModHeader (idx, a);
+            const int kw = a.getWidth() / 2;
+            k1.setBounds (a.removeFromLeft (kw).reduced (2, 0));
+            k2.setBounds (a.reduced (2, 0));
+        };
+
+        auto lay3 = [&] (int idx, NordRotaryKnob& k1, NordRotaryKnob& k2, NordRotaryKnob& k3)
+        {
+            auto a = nordModRects[static_cast<size_t> (idx)].reduced (8, 6);
+            layoutModHeader (idx, a);
+            const int kw = a.getWidth() / 3;
+            k1.setBounds (a.removeFromLeft (kw).reduced (1, 0));
+            k2.setBounds (a.removeFromLeft (kw).reduced (1, 0));
+            k3.setBounds (a.reduced (1, 0));
+        };
+
+        lay2 (0, *fxModRateK,   *fxModDepthK);
+        lay2 (1, *fxDriveAmtK,  *fxToneTiltK);
+        lay3 (2, *fxEqLowK,     *fxEqMidK,      *fxEqHighK);
+        lay3 (3, *fxDelayFdbkK, *fxDelayLoPassK,*fxDelayMixK);
+        lay3 (4, *fxRevDecayK,  *fxRevHighCutK, *fxRevMixK);
+
+        {
+            auto a = nordModRects[5].reduced (8, 6);
+            layoutModHeader (5, a);
+            fxCompAmtK->setBounds (a.reduced (16, 0));
+        }
+    }
+
+    void setActiveLayerCount (int count)
+    {
+        activeLayerCount = juce::jlimit (4, kMaxStageKeysLayers, count);
+        keyZoneMap.setVisibleLayerCount (activeLayerCount);
+        for (int i = activeLayerCount; i < kMaxStageKeysLayers; ++i)
+        {
+            keysLayers[static_cast<size_t> (i)].enableBtn.setToggleState (false, juce::dontSendNotification);
+            syncKeysLayerToTrack (i);
+        }
+        if (liveMixerView != nullptr && showDeepMixer)
+            liveMixerView->rebuildStrips();
+        resized();
+        repaint();
+    }
+
+    int getActiveLayerCount() const noexcept { return activeLayerCount; }
 
     void openWelcomeHub()
     {
@@ -1389,7 +1525,7 @@ public:
         }
         if (! showDeepMixer)
         {
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < activeLayerCount; ++i)
             {
                 if (keysLayers[static_cast<size_t> (i)].iconBounds.contains (e.getPosition()))
                 {
@@ -1668,6 +1804,31 @@ private:
         juce::PluginDescription pluginDesc;
     };
 
+    struct StageMicroPillButton : public juce::TextButton
+    {
+        void paintButton (juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
+        {
+            const auto b = getLocalBounds().toFloat().reduced (0.5f);
+            const bool isOn = getToggleState();
+            auto bg = findColour (isOn ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId);
+            if (shouldDrawButtonAsDown)             bg = bg.darker (0.14f);
+            else if (shouldDrawButtonAsHighlighted) bg = bg.brighter (0.12f);
+
+            g.setColour (bg);
+            g.fillRoundedRectangle (b, 4.0f);
+
+            g.setColour (isOn ? bg.brighter (0.45f).withAlpha (0.90f)
+                              : TabLogicTheme::kWalnutEdge.withAlpha (shouldDrawButtonAsHighlighted ? 0.92f : 0.65f));
+            g.drawRoundedRectangle (b, 4.0f, isOn ? 1.1f : 0.85f);
+
+            const auto txt = getButtonText();
+            const float fontSz = (txt.length() >= 5) ? 7.8f : ((txt.length() >= 4) ? 8.3f : 8.9f);
+            g.setColour (findColour (isOn ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId));
+            g.setFont (TabLogicTheme::uiFont (fontSz, true));
+            g.drawText (txt, getLocalBounds().reduced (1, 0), juce::Justification::centred, false);
+        }
+    };
+
     struct KeysLayerUi
     {
         juce::String title;
@@ -1681,8 +1842,13 @@ private:
         bool exprSwell = false;
         int exprMode = 0; // 0=Off, 1=Vol(CC11), 2=Filter(CC74), 3=Layer+Drone
         int exprMinCc = 0, exprMaxCc = 127, exprCurveMode = 0; // 0=Linear, 1=Smooth Swell, 2=Fast Punch
+        bool fxBusOn = true;
+        bool fxDelayOn = true;
+        bool fxReverbOn = true;
         double lastModMs = 0.0;
-        juce::TextButton enableBtn, soloBtn, pluginBtn, octBtn, exprBtn;
+        StageMicroPillButton enableBtn, soloBtn, octBtn, exprBtn;
+        StageMicroPillButton fxBusBtn, fxDlyBtn, fxRevBtn;
+        juce::TextButton pluginBtn;
         ProsodyVolumeSlider volSlider;
         LevelMeterBar meter { false };
     };
@@ -1906,20 +2072,30 @@ private:
             fxGuiBtns[static_cast<size_t> (modIdx)].setEnabled (false);
             fxGuiBtns[static_cast<size_t> (modIdx)].setColour (juce::TextButton::buttonColourId, TabLogicTheme::kPanelDark);
         }
-        else if (keysBusTrack != nullptr && edit != nullptr)
+        else if (edit != nullptr)
         {
-            // Load the real installed VST3/AU plugin (e.g. ValhallaVintageVerb, H-Delay, Pro-Q 4, LA-2A) onto the Keys FX Bus!
-            if (auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *keysBusTrack, chosen->pluginDesc,
-                                                                      TabLogicPluginSlots::SlotKind::AudioFx, nullptr, true, nullptr))
+            // Route external Delay plugins (mod 3) onto Stage Delay Bus and external Reverb plugins (mod 4)
+            // onto Stage Reverb Bus so per-layer DLY / REV toggles control real Valhalla / H-Delay too!
+            auto* targetBus = (modIdx == 3 && keysDelayBusTrack != nullptr)
+                                  ? keysDelayBusTrack
+                                  : ((modIdx == 4 && keysReverbBusTrack != nullptr)
+                                         ? keysReverbBusTrack
+                                         : keysBusTrack);
+            if (targetBus != nullptr)
             {
-                externalFxPlugins[static_cast<size_t> (modIdx)] = ext;
-                setExtFlag (true);
-                // Auto-turn the module ON when user picks a real plugin!
-                fxOnBtns[static_cast<size_t> (modIdx)].setToggleState (true, juce::dontSendNotification);
-                fxOnBtns[static_cast<size_t> (modIdx)].setButtonText ("ON");
-                ext->setEnabled (true);
-                fxGuiBtns[static_cast<size_t> (modIdx)].setEnabled (true);
-                fxGuiBtns[static_cast<size_t> (modIdx)].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+                if (auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *targetBus, chosen->pluginDesc,
+                                                                          TabLogicPluginSlots::SlotKind::AudioFx, nullptr, true, nullptr))
+                {
+                    externalFxPlugins[static_cast<size_t> (modIdx)] = ext;
+                    setExtFlag (true);
+                    fxOnBtns[static_cast<size_t> (modIdx)].setToggleState (true, juce::dontSendNotification);
+                    fxOnBtns[static_cast<size_t> (modIdx)].setButtonText ("ON");
+                    ext->setEnabled (true);
+                    fxGuiBtns[static_cast<size_t> (modIdx)].setEnabled (true);
+                    fxGuiBtns[static_cast<size_t> (modIdx)].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff275d73));
+                    if (liveMixerView != nullptr && showDeepMixer)
+                        liveMixerView->rebuildStrips();
+                }
             }
         }
         pushNordFxToBus();
@@ -2261,7 +2437,8 @@ private:
         root->setAttribute ("sustainInverted", sustainPedalInverted);
         root->setAttribute ("footswitchNextCc", footswitchNextCc);
         root->setAttribute ("footswitchPrevCc", footswitchPrevCc);
-        for (int li = 0; li < 4; ++li)
+        root->setAttribute ("activeLayerCount", activeLayerCount);
+        for (int li = 0; li < kMaxStageKeysLayers; ++li)
         {
             const auto& L = keysLayers[static_cast<size_t> (li)];
             root->setAttribute ("exprMin" + juce::String (li), L.exprMinCc);
@@ -2272,7 +2449,8 @@ private:
         auto writeSceneXml = [] (juce::XmlElement* parent, const char* tag, const LiveSceneSnapshot& sc)
         {
             auto* sEl = parent->createNewChildElement (tag);
-            for (int li = 0; li < 4; ++li)
+            sEl->setAttribute ("activeLayers", sc.activeLayerCount);
+            for (int li = 0; li < kMaxStageKeysLayers; ++li)
             {
                 const auto& l = sc.layers[static_cast<size_t> (li)];
                 auto* lEl = sEl->createNewChildElement ("Layer");
@@ -2283,6 +2461,9 @@ private:
                 lEl->setAttribute ("maxVel", l.maxVel); lEl->setAttribute ("octave", l.octaveShift);
                 lEl->setAttribute ("expr", l.exprSwell);
                 lEl->setAttribute ("exprMode", l.exprMode);
+                lEl->setAttribute ("fxBus", l.fxBusOn);
+                lEl->setAttribute ("fxDly", l.fxDelayOn);
+                lEl->setAttribute ("fxRev", l.fxReverbOn);
             }
             for (int mi = 0; mi < 8; ++mi)
                 sEl->setAttribute ("m" + juce::String (mi), sc.macros[static_cast<size_t> (mi)]);
@@ -2364,7 +2545,9 @@ private:
             sustainPedalInverted = xml->getBoolAttribute ("sustainInverted", false);
             footswitchNextCc = juce::jlimit (-1, 127, xml->getIntAttribute ("footswitchNextCc", 67));
             footswitchPrevCc = juce::jlimit (-1, 127, xml->getIntAttribute ("footswitchPrevCc", 66));
-            for (int li = 0; li < 4; ++li)
+            activeLayerCount = juce::jlimit (4, kMaxStageKeysLayers, xml->getIntAttribute ("activeLayerCount", 4));
+            keyZoneMap.setVisibleLayerCount (activeLayerCount);
+            for (int li = 0; li < kMaxStageKeysLayers; ++li)
             {
                 auto& L = keysLayers[static_cast<size_t> (li)];
                 L.exprMinCc     = juce::jlimit (0, 127, xml->getIntAttribute ("exprMin" + juce::String (li), 0));
@@ -2377,10 +2560,11 @@ private:
         {
             if (sEl == nullptr) return;
             sc.fx = fxParams;
+            sc.activeLayerCount = juce::jlimit (4, kMaxStageKeysLayers, sEl->getIntAttribute ("activeLayers", activeLayerCount));
             for (auto* lEl : sEl->getChildWithTagNameIterator ("Layer"))
             {
                 const int li = lEl->getIntAttribute ("index", -1);
-                if (li < 0 || li > 3) continue;
+                if (li < 0 || li >= kMaxStageKeysLayers) continue;
                 const bool exB = lEl->getBoolAttribute ("expr", false);
                 const int exM  = lEl->getIntAttribute ("exprMode", exB ? 1 : 0);
                 sc.layers[static_cast<size_t> (li)] = {
@@ -2389,7 +2573,10 @@ private:
                     lEl->getIntAttribute ("lowNote", 21), lEl->getIntAttribute ("highNote", 108),
                     lEl->getIntAttribute ("fadeLow", 0),  lEl->getIntAttribute ("fadeHigh", 0),
                     lEl->getIntAttribute ("minVel", 1),   lEl->getIntAttribute ("maxVel", 127),
-                    lEl->getIntAttribute ("octave", 0),   (exM > 0), exM
+                    lEl->getIntAttribute ("octave", 0),   (exM > 0), exM,
+                    lEl->getBoolAttribute ("fxBus", (li != 1 && li != 3)),
+                    lEl->getBoolAttribute ("fxDly", (li == 0 || li == 2 || li == 7)),
+                    lEl->getBoolAttribute ("fxRev", (li != 1 && li != 3))
                 };
             }
             for (int mi = 0; mi < 8; ++mi)
@@ -2520,11 +2707,12 @@ private:
                         juce::Justification::centredLeft, true);
         }
 
-        // Paint 4 oversized Layer Cards for Perform Mode (with Bitwig modulation ring highlight!)
+        // Paint dynamic Layer Cards (4..8) for Perform Mode (with Bitwig modulation ring highlight!)
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < activeLayerCount; ++i)
         {
             const auto& L = keysLayers[static_cast<size_t> (i)];
+            if (L.rowBounds.isEmpty()) continue;
             const bool on = L.enableBtn.getToggleState();
             auto rb = L.rowBounds.toFloat();
             g.setColour (on ? TabLogicTheme::kHeaderBg : TabLogicTheme::kPanelDark);
@@ -3316,10 +3504,16 @@ private:
     // =========================================================================
     void initDefaultScenes()
     {
-        scenes[0].layers[0] = { true,   0.0f, 21, 108, 0, 0, 1, 127, 0, false };
-        scenes[0].layers[1] = { false, -6.0f, 36, 108, 4, 0, 1, 127, 0, true  };
-        scenes[0].layers[2] = { false, -5.0f, 55, 108, 3, 0, 1, 127, 0, true  };
-        scenes[0].layers[3] = { false, -3.0f, 21,  59, 0, 4, 1, 127, 0, false };
+        // Smart musical default FX routing: Piano & E-Piano get Stage Reverb; Pads & Sub Bass stay clean/dry!
+        scenes[0].activeLayerCount = 4;
+        scenes[0].layers[0] = { true,   0.0f, 21, 108, 0, 0, 1, 127, 0, false, 0, true,  true,  true  }; // 1. Piano -> FX+DLY+REV ON
+        scenes[0].layers[1] = { false, -6.0f, 36, 108, 4, 0, 1, 127, 0, true,  1, false, false, false }; // 2. Warm Pad -> Clean Dry (REV OFF)
+        scenes[0].layers[2] = { false, -5.0f, 55, 108, 3, 0, 1, 127, 0, true,  1, true,  true,  true  }; // 3. Synth Lead -> FX+DLY+REV ON
+        scenes[0].layers[3] = { false, -3.0f, 21,  59, 0, 4, 1, 127, 0, false, 0, false, false, false }; // 4. Sub / Bass -> Clean Dry (REV OFF)
+        scenes[0].layers[4] = { false, -3.0f, 21, 108, 0, 0, 1, 127, 0, false, 0, true,  false, true  }; // 5. E-Piano -> FX+REV ON
+        scenes[0].layers[5] = { false, -5.0f, 36, 108, 3, 0, 1, 127, 0, true,  1, false, false, true  }; // 6. Strings -> REV ON
+        scenes[0].layers[6] = { false, -4.0f, 36, 108, 0, 0, 1, 127, 0, true,  1, true,  false, true  }; // 7. Organ -> FX+REV ON
+        scenes[0].layers[7] = { false, -5.0f, 21, 108, 0, 0, 1, 127, 0, false, 0, true,  true,  true  }; // 8. Extra
         scenes[0].fx = fxParams;
         scenes[0].macros = { 0.48f, 0.65f, 0.40f, 0.18f, 0.28f, 0.18f, 0.26f, 0.55f };
 
@@ -3337,13 +3531,15 @@ private:
     LiveSceneSnapshot captureCurrentScene() const
     {
         LiveSceneSnapshot s;
-        for (int i = 0; i < 4; ++i)
+        s.activeLayerCount = activeLayerCount;
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
             const auto& L = keysLayers[static_cast<size_t> (i)];
             s.layers[static_cast<size_t> (i)] = {
                 L.enableBtn.getToggleState(), static_cast<float> (L.volSlider.getValue()),
                 L.lowNote, L.highNote, L.fadeLow, L.fadeHigh, L.minVel, L.maxVel, L.octaveShift,
-                (L.exprMode > 0), L.exprMode
+                (L.exprMode > 0), L.exprMode,
+                L.fxBusBtn.getToggleState(), L.fxDlyBtn.getToggleState(), L.fxRevBtn.getToggleState()
             };
         }
         s.fx = fxParams;
@@ -3392,7 +3588,8 @@ private:
             // Merge BOTH Scene A + Scene B seamlessly!
             const auto& A = scenes[0];
             const auto& B = scenes[1];
-            for (int i = 0; i < 4; ++i)
+            eff.activeLayerCount = juce::jmax (A.activeLayerCount, B.activeLayerCount);
+            for (int i = 0; i < kMaxStageKeysLayers; ++i)
             {
                 const auto& la = A.layers[static_cast<size_t> (i)];
                 const auto& lb = B.layers[static_cast<size_t> (i)];
@@ -3400,9 +3597,12 @@ private:
                 if (la.enabled && lb.enabled)
                 {
                     dst = la;
-                    dst.volumeDb = juce::jmax (la.volumeDb, lb.volumeDb);
-                    dst.lowNote  = juce::jmin (la.lowNote, lb.lowNote);
-                    dst.highNote = juce::jmax (la.highNote, lb.highNote);
+                    dst.volumeDb   = juce::jmax (la.volumeDb, lb.volumeDb);
+                    dst.lowNote    = juce::jmin (la.lowNote, lb.lowNote);
+                    dst.highNote   = juce::jmax (la.highNote, lb.highNote);
+                    dst.fxBusOn    = la.fxBusOn    || lb.fxBusOn;
+                    dst.fxDelayOn  = la.fxDelayOn  || lb.fxDelayOn;
+                    dst.fxReverbOn = la.fxReverbOn || lb.fxReverbOn;
                 }
                 else if (lb.enabled) dst = lb;
                 else                 dst = la;
@@ -3426,7 +3626,14 @@ private:
         const bool keepExt[6] = { fxParams.modExternal, fxParams.driveExternal, fxParams.eqExternal,
                                   fxParams.delayExternal, fxParams.reverbExternal, fxParams.compExternal };
 
-        for (int i = 0; i < 4; ++i)
+        if (eff.activeLayerCount > activeLayerCount)
+        {
+            activeLayerCount = juce::jlimit (4, kMaxStageKeysLayers, eff.activeLayerCount);
+            keyZoneMap.setVisibleLayerCount (activeLayerCount);
+            resized();
+        }
+
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
             const auto& src = eff.layers[static_cast<size_t> (i)];
             auto& L = keysLayers[static_cast<size_t> (i)];
@@ -3441,6 +3648,12 @@ private:
             L.octBtn.setButtonText (juce::String (src.octaveShift > 0 ? "+" : "") + juce::String (src.octaveShift) + " Oct");
             L.exprMode = src.exprMode > 0 ? src.exprMode : (src.exprSwell ? 1 : 0);
             L.exprSwell = (L.exprMode > 0);
+            L.fxBusOn    = src.fxBusOn;
+            L.fxDelayOn  = src.fxDelayOn;
+            L.fxReverbOn = src.fxReverbOn;
+            L.fxBusBtn.setToggleState (src.fxBusOn,    juce::dontSendNotification);
+            L.fxDlyBtn.setToggleState (src.fxDelayOn,  juce::dontSendNotification);
+            L.fxRevBtn.setToggleState (src.fxReverbOn, juce::dontSendNotification);
             updateLayerExprButton (i);
 
             // Smooth Patch Remain (Spillover): if an active layer turns OFF during a patch change,
@@ -3658,8 +3871,33 @@ private:
         }
 
         if (keysBusTrack != nullptr)
+        {
+            // Tone/Insert Bus runs Mod / Drive / EQ / Comp (Delay & Reverb live on their own per-layer Aux Buses!)
+            auto toneP = fxParams;
+            toneP.delayOn = false;
+            toneP.reverbOn = false;
+            toneP.wetOnlySend = false;
             if (auto* fx = keysBusTrack->pluginList.findFirstPluginOfType<LiveKeysNordFxPlugin>())
-                fx->setParams (fxParams);
+                fx->setParams (toneP);
+        }
+        if (keysDelayBusTrack != nullptr)
+        {
+            auto dlyP = fxParams;
+            dlyP.modOn = false; dlyP.driveOn = false; dlyP.eqOn = false;
+            dlyP.reverbOn = false; dlyP.compOn = false;
+            dlyP.wetOnlySend = true;
+            if (auto* fx = keysDelayBusTrack->pluginList.findFirstPluginOfType<LiveKeysNordFxPlugin>())
+                fx->setParams (dlyP);
+        }
+        if (keysReverbBusTrack != nullptr)
+        {
+            auto revP = fxParams;
+            revP.modOn = false; revP.driveOn = false; revP.eqOn = false;
+            revP.delayOn = false; revP.compOn = false;
+            revP.wetOnlySend = true;
+            if (auto* fx = keysReverbBusTrack->pluginList.findFirstPluginOfType<LiveKeysNordFxPlugin>())
+                fx->setParams (revP);
+        }
     }
 
     // =========================================================================
@@ -3876,36 +4114,42 @@ private:
         repaint();
     }
 
-    void setStageDeckVisible (bool vis)
+    void setStageDeckVisible (bool showStack, bool showFxRack = true)
     {
-        for (auto* s : stemStrips) s->setVisible (vis && showTracksSection);
-        sceneABtn.setVisible (vis);
-        sceneBothBtn.setVisible (vis);
-        sceneBBtn.setVisible (vis);
-        storeSceneBtn.setVisible (vis);
-        zoneModeBtn.setVisible (vis);
-        keyZoneMap.setVisible (vis);
-        for (auto& k : macroKnobs) if (k) k->setVisible (vis);
-        for (auto& L : keysLayers)
+        for (auto* s : stemStrips) s->setVisible (showStack && showTracksSection);
+        sceneABtn.setVisible (showStack);
+        sceneBothBtn.setVisible (showStack);
+        sceneBBtn.setVisible (showStack);
+        storeSceneBtn.setVisible (showStack);
+        zoneModeBtn.setVisible (showStack);
+        addLayerBtn.setVisible (showStack && activeLayerCount < kMaxStageKeysLayers);
+        removeLayerBtn.setVisible (showStack && activeLayerCount > 4);
+        keyZoneMap.setVisible (showStack);
+        for (auto& k : macroKnobs) if (k) k->setVisible (showStack);
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
-            L.enableBtn.setVisible (vis); L.soloBtn.setVisible (vis);
-            L.pluginBtn.setVisible (vis); L.octBtn.setVisible (vis);
-            L.exprBtn.setVisible (vis);   L.volSlider.setVisible (vis);
-            L.meter.setVisible (vis);
+            auto& L = keysLayers[static_cast<size_t> (i)];
+            const bool visL = showStack && (i < activeLayerCount);
+            L.enableBtn.setVisible (visL); L.soloBtn.setVisible (visL);
+            L.pluginBtn.setVisible (visL); L.octBtn.setVisible (visL);
+            L.exprBtn.setVisible (visL);   L.volSlider.setVisible (visL);
+            L.meter.setVisible (visL);
+            L.fxBusBtn.setVisible (visL);  L.fxDlyBtn.setVisible (visL);
+            L.fxRevBtn.setVisible (visL);
         }
         for (int m = 0; m < 6; ++m)
         {
-            fxOnBtns[static_cast<size_t> (m)].setVisible (vis);
-            fxGuiBtns[static_cast<size_t> (m)].setVisible (vis);
-            fxPrevBtns[static_cast<size_t> (m)].setVisible (vis);
-            fxNextBtns[static_cast<size_t> (m)].setVisible (vis);
-            fxSourceBoxes[static_cast<size_t> (m)].setVisible (vis);
+            fxOnBtns[static_cast<size_t> (m)].setVisible (showFxRack);
+            fxGuiBtns[static_cast<size_t> (m)].setVisible (showFxRack);
+            fxPrevBtns[static_cast<size_t> (m)].setVisible (showFxRack);
+            fxNextBtns[static_cast<size_t> (m)].setVisible (showFxRack);
+            fxSourceBoxes[static_cast<size_t> (m)].setVisible (showFxRack);
         }
         for (auto* k : { fxModRateK.get(), fxModDepthK.get(), fxDriveAmtK.get(), fxToneTiltK.get(),
                          fxEqLowK.get(), fxEqMidK.get(), fxEqHighK.get(), fxDelayFdbkK.get(),
                          fxDelayLoPassK.get(), fxDelayMixK.get(), fxRevDecayK.get(),
                          fxRevHighCutK.get(), fxRevMixK.get(), fxCompAmtK.get() })
-            if (k) k->setVisible (vis);
+            if (k) k->setVisible (showFxRack);
     }
 
     void loadSongByIndex (int idx, bool expandPatches = true)
@@ -3922,6 +4166,9 @@ private:
         keysLayerTracks.fill (nullptr);
         externalFxPlugins.fill (nullptr);
         keysBusTrack = nullptr;
+        keysDryBusTrack = nullptr;
+        keysDelayBusTrack = nullptr;
+        keysReverbBusTrack = nullptr;
         queuedSectionIdx = -1;
         activeSectionIdx = 0;
         trackFadeActive = false;
@@ -4409,17 +4656,68 @@ private:
         if (edit == nullptr) return;
         auto all = te::getAudioTracks (*edit);
         te::TrackInsertPoint busTip (nullptr, all.isEmpty() ? nullptr : all.getLast());
+
+        // 1. Live Keys Dry Bus (receives layers whose FX toggle is OFF — zero Mod/Drive/EQ/Comp!)
+        if (auto dryBus = edit->insertNewAudioTrack (busTip, nullptr))
+        {
+            dryBus->state.setProperty ("isLiveKeysBus", true, nullptr);
+            dryBus->setName ("Keys Dry Bus");
+            keysDryBusTrack = dryBus.get();
+            busTip = te::TrackInsertPoint (nullptr, keysDryBusTrack);
+        }
+
+        // 2. Live Keys Tone/FX Bus (Mod / Drive / EQ / Comp + External Modules 0,1,2,5)
         if (auto bus = edit->insertNewAudioTrack (busTip, nullptr))
         {
             bus->state.setProperty ("isLiveKeysBus", true, nullptr);
-            bus->setName ("Live Keys FX Bus");
+            bus->setName ("Keys FX Bus");
             if (auto fx = edit->getPluginCache().createNewPlugin (LiveKeysNordFxPlugin::xmlTypeName, {}))
                 bus->pluginList.insertPlugin (*fx, 0, nullptr);
             keysBusTrack = bus.get();
-            pushNordFxToBus();
+            busTip = te::TrackInsertPoint (nullptr, keysBusTrack);
         }
 
-        for (int i = 0; i < 4; ++i)
+        // 3. Stage Delay Aux Return Bus (Bus 14 — per-layer DLY toggle routes here -> Nord Delay OR H-Delay!)
+        if (auto dlyBus = edit->insertNewAudioTrack (busTip, nullptr))
+        {
+            dlyBus->state.setProperty ("isLiveKeysBus", true, nullptr);
+            dlyBus->state.setProperty ("isAuxBus", true, nullptr);
+            dlyBus->state.setProperty ("auxBusIndex", kStageDelayAuxBusIdx, nullptr);
+            dlyBus->setName ("Stage Delay Bus");
+            dlyBus->setSoloIsolate (true);
+            if (auto ret = edit->getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
+            {
+                if (auto* ar = dynamic_cast<te::AuxReturnPlugin*> (ret.get()))
+                    ar->busNumber = kStageDelayAuxBusIdx;
+                dlyBus->pluginList.insertPlugin (*ret, 0, nullptr);
+            }
+            if (auto fx = edit->getPluginCache().createNewPlugin (LiveKeysNordFxPlugin::xmlTypeName, {}))
+                dlyBus->pluginList.insertPlugin (*fx, 1, nullptr);
+            keysDelayBusTrack = dlyBus.get();
+            busTip = te::TrackInsertPoint (nullptr, keysDelayBusTrack);
+        }
+
+        // 4. Stage Reverb Aux Return Bus (Bus 15 — per-layer REV toggle routes here -> Nord Reverb OR Valhalla!)
+        if (auto revBus = edit->insertNewAudioTrack (busTip, nullptr))
+        {
+            revBus->state.setProperty ("isLiveKeysBus", true, nullptr);
+            revBus->state.setProperty ("isAuxBus", true, nullptr);
+            revBus->state.setProperty ("auxBusIndex", kStageReverbAuxBusIdx, nullptr);
+            revBus->setName ("Stage Reverb Bus");
+            revBus->setSoloIsolate (true);
+            if (auto ret = edit->getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
+            {
+                if (auto* ar = dynamic_cast<te::AuxReturnPlugin*> (ret.get()))
+                    ar->busNumber = kStageReverbAuxBusIdx;
+                revBus->pluginList.insertPlugin (*ret, 0, nullptr);
+            }
+            if (auto fx = edit->getPluginCache().createNewPlugin (LiveKeysNordFxPlugin::xmlTypeName, {}))
+                revBus->pluginList.insertPlugin (*fx, 1, nullptr);
+            keysReverbBusTrack = revBus.get();
+        }
+        pushNordFxToBus();
+
+        for (int i = 0; i < kMaxStageKeysLayers; ++i)
         {
             auto curAll = te::getAudioTracks (*edit);
             te::TrackInsertPoint tip (nullptr, curAll.isEmpty() ? nullptr : curAll.getLast());
@@ -4430,8 +4728,22 @@ private:
             tr->setName (keysLayers[static_cast<size_t> (i)].title);
             if (auto z = edit->getPluginCache().createNewPlugin (LiveKeysLayerFilterPlugin::xmlTypeName, {}))
                 tr->pluginList.insertPlugin (*z, 0, nullptr);
-            if (keysBusTrack != nullptr)
-                tr->getOutput().setOutputToTrack (keysBusTrack);
+
+            // Attach real post-fader Stage Delay (Bus 14) & Stage Reverb (Bus 15) Aux Sends to every layer!
+            const int volIdx = tr->pluginList.indexOf (tr->getVolumePlugin());
+            const int sendInsertIdx = (volIdx >= 0) ? (volIdx + 1) : tr->pluginList.size();
+            if (auto sDly = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {}))
+            {
+                if (auto* as = dynamic_cast<te::AuxSendPlugin*> (sDly.get()))
+                    as->busNumber = kStageDelayAuxBusIdx;
+                tr->pluginList.insertPlugin (*sDly, sendInsertIdx, nullptr);
+            }
+            if (auto sRev = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {}))
+            {
+                if (auto* as = dynamic_cast<te::AuxSendPlugin*> (sRev.get()))
+                    as->busNumber = kStageReverbAuxBusIdx;
+                tr->pluginList.insertPlugin (*sRev, sendInsertIdx + 1, nullptr);
+            }
 
             keysLayerTracks[static_cast<size_t> (i)] = tr.get();
             if (auto* lm = tr->getLevelMeterPlugin())
@@ -4459,7 +4771,9 @@ private:
             for (auto* lEl : plugSource->getChildWithTagNameIterator ("LayerInstrument"))
             {
                 const int slot = lEl->getIntAttribute ("slot", -1);
-                if (slot < 0 || slot >= 4 || keysLayerTracks[static_cast<size_t> (slot)] == nullptr) continue;
+                if (slot < 0 || slot >= kMaxStageKeysLayers || keysLayerTracks[static_cast<size_t> (slot)] == nullptr) continue;
+                if (slot >= activeLayerCount)
+                    setActiveLayerCount (slot + 1);
                 if (auto* loaded = LiveStageRigSerializer::restoreExternalPluginFromXml (
                         *edit, *keysLayerTracks[static_cast<size_t> (slot)], *lEl, TabLogicPluginSlots::SlotKind::Instrument))
                 {
@@ -4472,9 +4786,14 @@ private:
             for (auto* fEl : plugSource->getChildWithTagNameIterator ("BusFxPlugin"))
             {
                 const int m = fEl->getIntAttribute ("slot", -1);
-                if (m < 0 || m >= 6 || keysBusTrack == nullptr) continue;
+                auto* targetBus = (m == 3 && keysDelayBusTrack != nullptr)
+                                      ? keysDelayBusTrack
+                                      : ((m == 4 && keysReverbBusTrack != nullptr)
+                                             ? keysReverbBusTrack
+                                             : keysBusTrack);
+                if (m < 0 || m >= 6 || targetBus == nullptr) continue;
                 if (auto* loaded = LiveStageRigSerializer::restoreExternalPluginFromXml (
-                        *edit, *keysBusTrack, *fEl, TabLogicPluginSlots::SlotKind::AudioFx))
+                        *edit, *targetBus, *fEl, TabLogicPluginSlots::SlotKind::AudioFx))
                 {
                     externalFxPlugins[static_cast<size_t> (m)] = loaded;
                     fxGuiBtns[static_cast<size_t> (m)].setEnabled (true);
@@ -4498,12 +4817,18 @@ private:
                 for (const auto& o : fxDropdownOptions[static_cast<size_t> (m)])
                     if (o.itemId == selId && o.isExternalPlugin)
                     {
-                        if (auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *keysBusTrack, o.pluginDesc,
-                                                                                  TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr))
-                        {
-                            externalFxPlugins[static_cast<size_t> (m)] = ext;
-                            ext->setEnabled (fxOnBtns[static_cast<size_t> (m)].getToggleState());
-                        }
+                        auto* targetBus = (m == 3 && keysDelayBusTrack != nullptr)
+                                              ? keysDelayBusTrack
+                                              : ((m == 4 && keysReverbBusTrack != nullptr)
+                                                     ? keysReverbBusTrack
+                                                     : keysBusTrack);
+                        if (targetBus != nullptr)
+                            if (auto* ext = TabLogicPluginSlots::loadPluginIntoSlot (*edit, *targetBus, o.pluginDesc,
+                                                                                      TabLogicPluginSlots::SlotKind::AudioFx, nullptr, false, nullptr))
+                            {
+                                externalFxPlugins[static_cast<size_t> (m)] = ext;
+                                ext->setEnabled (fxOnBtns[static_cast<size_t> (m)].getToggleState());
+                            }
                         break;
                     }
             }
@@ -4519,7 +4844,7 @@ private:
         if (auto* ctx = edit->getCurrentPlaybackContext())
             for (auto* inInst : ctx->getAllInputs())
                 if (inInst->getInputDevice().isMidi())
-                    for (int i = 0; i < 4; ++i)
+                    for (int i = 0; i < kMaxStageKeysLayers; ++i)
                         if (auto* tr = keysLayerTracks[static_cast<size_t> (i)])
                         {
                             (void) inInst->setTarget (tr->itemID, true, &edit->getUndoManager(), 0);
@@ -4529,7 +4854,7 @@ private:
 
     void updateLayerExprButton (int idx)
     {
-        if (idx < 0 || idx >= 4) return;
+        if (idx < 0 || idx >= kMaxStageKeysLayers) return;
         auto& L = keysLayers[static_cast<size_t> (idx)];
         static const char* kLbls[4] = { "OFF", "VOL", "FILT", "P+DRN" };
         const int m = juce::jlimit (0, 3, L.exprMode);
@@ -4546,11 +4871,12 @@ private:
 
     void syncKeysLayerToTrack (int idx)
     {
-        if (idx < 0 || idx >= 4) return;
+        if (idx < 0 || idx >= kMaxStageKeysLayers) return;
         auto& L = keysLayers[static_cast<size_t> (idx)];
-        const bool anySolo = keysLayers[0].soloBtn.getToggleState() || keysLayers[1].soloBtn.getToggleState()
-                             || keysLayers[2].soloBtn.getToggleState() || keysLayers[3].soloBtn.getToggleState();
-        const bool on = L.enableBtn.getToggleState() && (! anySolo || L.soloBtn.getToggleState());
+        bool anySolo = false;
+        for (int k = 0; k < activeLayerCount; ++k)
+            if (keysLayers[static_cast<size_t> (k)].soloBtn.getToggleState()) { anySolo = true; break; }
+        const bool on = (idx < activeLayerCount) && L.enableBtn.getToggleState() && (! anySolo || L.soloBtn.getToggleState());
         L.enableBtn.setButtonText (L.enableBtn.getToggleState() ? "ON" : "M");
 
         auto& mz = keyZoneMap.zones[static_cast<size_t> (idx)];
@@ -4563,6 +4889,33 @@ private:
         auto* tr = keysLayerTracks[static_cast<size_t> (idx)];
         if (tr == nullptr) return;
         if (auto* vp = tr->getVolumePlugin()) vp->setVolumeDb (static_cast<float> (L.volSlider.getValue()));
+
+        // Per-layer Tone FX vs Dry Bus routing + Per-layer Delay & Reverb Aux Sends!
+        L.fxBusOn    = L.fxBusBtn.getToggleState();
+        L.fxDelayOn  = L.fxDlyBtn.getToggleState();
+        L.fxReverbOn = L.fxRevBtn.getToggleState();
+        if (auto* destBus = L.fxBusOn ? keysBusTrack : keysDryBusTrack)
+            if (tr->getOutput().getDestinationTrack() != destBus)
+                tr->getOutput().setOutputToTrack (destBus);
+
+        for (auto* p : tr->pluginList)
+        {
+            if (auto* as = dynamic_cast<te::AuxSendPlugin*> (p))
+            {
+                if (as->getBusNumber() == kStageDelayAuxBusIdx)
+                {
+                    const bool sendOn = on && L.fxDelayOn;
+                    as->setMute (! sendOn);
+                    as->setGainDb (sendOn ? 0.0f : -60.0f);
+                }
+                else if (as->getBusNumber() == kStageReverbAuxBusIdx)
+                {
+                    const bool sendOn = on && L.fxReverbOn;
+                    as->setMute (! sendOn);
+                    as->setGainDb (sendOn ? 0.0f : -60.0f);
+                }
+            }
+        }
         if (auto* zone = tr->pluginList.findFirstPluginOfType<LiveKeysLayerFilterPlugin>())
         {
             zone->lowNote = L.lowNote; zone->highNote = L.highNote;
@@ -4691,7 +5044,8 @@ private:
                 auto* sEl = root->createNewChildElement ("Scene");
                 sEl->setAttribute ("index", si);
                 const auto& sc = scenes[static_cast<size_t> (si)];
-                for (int li = 0; li < 4; ++li)
+                sEl->setAttribute ("activeLayers", sc.activeLayerCount);
+                for (int li = 0; li < kMaxStageKeysLayers; ++li)
                 {
                     const auto& l = sc.layers[static_cast<size_t> (li)];
                     auto* lEl = sEl->createNewChildElement ("Layer");
@@ -4701,6 +5055,10 @@ private:
                     lEl->setAttribute ("fadeHigh", l.fadeHigh); lEl->setAttribute ("minVel", l.minVel);
                     lEl->setAttribute ("maxVel", l.maxVel); lEl->setAttribute ("octave", l.octaveShift);
                     lEl->setAttribute ("expr", l.exprSwell);
+                    lEl->setAttribute ("exprMode", l.exprMode);
+                    lEl->setAttribute ("fxBus", l.fxBusOn);
+                    lEl->setAttribute ("fxDly", l.fxDelayOn);
+                    lEl->setAttribute ("fxRev", l.fxReverbOn);
                 }
             }
             root->writeTo (f);
@@ -4721,25 +5079,34 @@ private:
             if (xml == nullptr || ! xml->hasTagName ("TabLogicLiveRig")) return;
             droneEngine.setKeyIndex (xml->getIntAttribute ("droneKey", 7));
             updateDroneKeyStyles();
+            int maxLayersFound = 4;
             for (auto* sEl : xml->getChildWithTagNameIterator ("Scene"))
             {
                 const int si = sEl->getIntAttribute ("index", -1);
                 if (si < 0 || si > 1) continue;
                 auto& sc = scenes[static_cast<size_t> (si)];
+                sc.activeLayerCount = juce::jlimit (4, kMaxStageKeysLayers, sEl->getIntAttribute ("activeLayers", 4));
+                maxLayersFound = juce::jmax (maxLayersFound, sc.activeLayerCount);
                 for (auto* lEl : sEl->getChildWithTagNameIterator ("Layer"))
                 {
                     const int li = lEl->getIntAttribute ("index", -1);
-                    if (li < 0 || li > 3) continue;
+                    if (li < 0 || li >= kMaxStageKeysLayers) continue;
+                    const bool expr = lEl->getBoolAttribute ("expr", false);
                     sc.layers[static_cast<size_t> (li)] = {
                         lEl->getBoolAttribute ("enabled", false),
                         static_cast<float> (lEl->getDoubleAttribute ("volumeDb", 0.0)),
                         lEl->getIntAttribute ("lowNote", 21), lEl->getIntAttribute ("highNote", 108),
                         lEl->getIntAttribute ("fadeLow", 0),  lEl->getIntAttribute ("fadeHigh", 0),
                         lEl->getIntAttribute ("minVel", 1),   lEl->getIntAttribute ("maxVel", 127),
-                        lEl->getIntAttribute ("octave", 0),   lEl->getBoolAttribute ("expr", false)
+                        lEl->getIntAttribute ("octave", 0),   expr,
+                        lEl->getIntAttribute ("exprMode", expr ? 1 : 0),
+                        lEl->getBoolAttribute ("fxBus", li != 1 && li != 3),
+                        lEl->getBoolAttribute ("fxDly", li == 0 || li == 2 || li == 7),
+                        lEl->getBoolAttribute ("fxRev", li != 1 && li != 3)
                     };
                 }
             }
+            setActiveLayerCount (maxLayersFound);
             recallSceneMode (xml->getIntAttribute ("sceneMode", 0));
         });
     }
@@ -4828,7 +5195,7 @@ private:
     void setSustainPedalInverted (bool inv)
     {
         sustainPedalInverted = inv;
-        for (int i = 0; i < 4; ++i) syncKeysLayerToTrack (i);
+        for (int i = 0; i < kMaxStageKeysLayers; ++i) syncKeysLayerToTrack (i);
         showLiveStatus (inv ? "Sustain Pedal Polarity: INVERTED (Yamaha / M-Audio)"
                             : "Sustain Pedal Polarity: NORMAL (Roland / Korg)");
         markStageDirty();
@@ -4837,7 +5204,7 @@ private:
 
     void setLayerExprCalibration (int layerIdx, int minCc, int maxCc, int curveMode)
     {
-        if (layerIdx < 0 || layerIdx >= 4) return;
+        if (layerIdx < 0 || layerIdx >= kMaxStageKeysLayers) return;
         auto& L = keysLayers[static_cast<size_t> (layerIdx)];
         L.exprMinCc     = juce::jlimit (0, 127, minCc);
         L.exprMaxCc     = juce::jlimit (L.exprMinCc, 127, maxCc);
@@ -4976,7 +5343,7 @@ private:
         if (currentSongIdx >= 0 && currentSongIdx < static_cast<int> (setlist.size()))
             setlist[static_cast<size_t> (currentSongIdx)].transposeSt = globalTransposeSt;
 
-        for (int i = 0; i < 4; ++i) syncKeysLayerToTrack (i);
+        for (int i = 0; i < kMaxStageKeysLayers; ++i) syncKeysLayerToTrack (i);
         if (edit != nullptr)
             for (auto* t : TrackSendsState::getMusicalTracks (*edit))
                 for (auto* c : t->getClips())
@@ -5379,9 +5746,10 @@ private:
         }
 
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < activeLayerCount; ++i)
         {
             const auto& L = keysLayers[static_cast<size_t> (i)];
+            if (L.rowBounds.isEmpty()) continue;
             auto rb = L.rowBounds.toFloat();
             const bool on = L.enableBtn.getToggleState();
 
@@ -5403,8 +5771,8 @@ private:
             }
 
             g.setColour (on ? TabLogicTheme::kCreamText : TabLogicTheme::kMutedCream.withAlpha (0.55f));
-            g.setFont (TabLogicTheme::uiFont (10.0f, true));
-            g.drawText (L.title, L.rowBounds.getX() + 74, L.rowBounds.getY(), 84, L.rowBounds.getHeight(),
+            g.setFont (TabLogicTheme::uiFont (activeLayerCount > 5 ? 9.2f : 10.0f, true));
+            g.drawText (L.title, L.rowBounds.getX() + 66, L.rowBounds.getY(), 78, L.rowBounds.getHeight(),
                         juce::Justification::centredLeft, true);
 
             // Live crisp dB badge tucked quietly above-right of the slider thumb when hovered or active
@@ -5527,7 +5895,7 @@ private:
     void timerCallback() override
     {
         // 0. Smooth Patch Remain (Audio Tail Spillover) smooth 2.5s decay for outgoing layers
-        for (int li = 0; li < 4; ++li)
+        for (int li = 0; li < kMaxStageKeysLayers; ++li)
         {
             auto& rem = patchSpilloverRemainSec[static_cast<size_t> (li)];
             if (rem > 0.0f)
@@ -5603,7 +5971,7 @@ private:
                 {
                     const float norm = static_cast<float> (ccVal) / 127.0f;
                     bool driveDrone = false;
-                    for (int i = 0; i < 4; ++i)
+                    for (int i = 0; i < activeLayerCount; ++i)
                     {
                         if (keysLayers[static_cast<size_t> (i)].enableBtn.getToggleState() && keysLayers[static_cast<size_t> (i)].exprMode > 0)
                             keysLayers[static_cast<size_t> (i)].lastModMs = juce::Time::getMillisecondCounterHiRes();
@@ -5728,9 +6096,9 @@ private:
     LiveAmbientDroneEngine droneEngine;
     LiveTabletRemoteServer tabletRemote;
     bool patchRemainEnabled = true;
-    std::array<float, 4> patchSpilloverRemainSec { 0.0f, 0.0f, 0.0f, 0.0f };
-    std::array<float, 4> patchSpilloverStartDb   { 0.0f, 0.0f, 0.0f, 0.0f };
-    std::array<float, 4> patchSpilloverTargetDb  { -60.0f, -60.0f, -60.0f, -60.0f };
+    std::array<float, kMaxStageKeysLayers> patchSpilloverRemainSec {};
+    std::array<float, kMaxStageKeysLayers> patchSpilloverStartDb   {};
+    std::array<float, kMaxStageKeysLayers> patchSpilloverTargetDb  { -60.0f, -60.0f, -60.0f, -60.0f, -60.0f, -60.0f, -60.0f, -60.0f };
     LiveBluetoothRemote    bleRemote;
     float                  remoteMasterVolDb = 0.0f;
     bool                   remoteMasterMuted = false;
@@ -6007,21 +6375,29 @@ private:
     juce::Rectangle<int> tracksPanelBounds, sectionPadsBounds, stemsBounds;
     juce::OwnedArray<StemStrip> stemStrips;
 
-    // Ableton Stack + Nord Scenes (Independent A / B / A+B Latches) + Resizable 88-Key Editor
-    juce::TextButton sceneABtn     { "SCENE A" };
-    juce::TextButton sceneBothBtn  { "A + B" };
-    juce::TextButton sceneBBtn     { "SCENE B" };
-    juce::TextButton storeSceneBtn { "Store" };
-    juce::TextButton zoneModeBtn   { "KEY ZONES" };
+    // Ableton Stack + Nord Scenes (Independent A / B / A+B Latches) + Expandable 4..8 Layers
+    static constexpr int kStageDelayAuxBusIdx  = 14;
+    static constexpr int kStageReverbAuxBusIdx = 15;
+    int activeLayerCount = 4;
+    juce::TextButton addLayerBtn    { "+ Layer" };
+    juce::TextButton removeLayerBtn { "-" };
+    juce::TextButton sceneABtn      { "SCENE A" };
+    juce::TextButton sceneBothBtn   { "A + B" };
+    juce::TextButton sceneBBtn      { "SCENE B" };
+    juce::TextButton storeSceneBtn  { "Store" };
+    juce::TextButton zoneModeBtn    { "KEY ZONES" };
     AbletonKeyZoneMap keyZoneMap;
     int keyboardHeightPx = 196;
     juce::Rectangle<int> kbResizeBarBounds;
     bool draggingKbResize = false;
     int kbResizeStartY = 0, kbResizeStartH = 196;
     std::array<std::unique_ptr<NordRotaryKnob>, 8> macroKnobs;
-    std::array<KeysLayerUi, 4> keysLayers;
-    std::array<te::AudioTrack*, 4> keysLayerTracks { nullptr, nullptr, nullptr, nullptr };
-    te::AudioTrack* keysBusTrack = nullptr;
+    std::array<KeysLayerUi, kMaxStageKeysLayers> keysLayers;
+    std::array<te::AudioTrack*, kMaxStageKeysLayers> keysLayerTracks {};
+    te::AudioTrack* keysDryBusTrack    = nullptr;
+    te::AudioTrack* keysBusTrack       = nullptr;
+    te::AudioTrack* keysDelayBusTrack  = nullptr;
+    te::AudioTrack* keysReverbBusTrack = nullptr;
     std::array<LiveSceneSnapshot, 2> scenes;
     bool sceneAOn = true, sceneBOn = false;
     int activeSceneMode = 0; // 0=Scene A, 1=Scene B, 2=BOTH A+B!

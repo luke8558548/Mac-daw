@@ -28,6 +28,10 @@ public:
             stage->setSize (1440, 880);
             stage->resized();
             saveComp (*stage, "07_stage_main.png");
+            stage->setActiveLayerCount (6);
+            stage->resized();
+            saveComp (*stage, "17_stage_6layers.png");
+            stage->setActiveLayerCount (4);
             stage->setPerformModeForAudit (true);
             stage->resized();
             saveComp (*stage, "13_stage_perform.png");

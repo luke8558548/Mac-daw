@@ -201,16 +201,23 @@ public:
 
     AbletonKeyZoneMap()
     {
-        zones[0] = { "1. Piano", juce::Colour (0xff46b5d8), true,  21, 108, 0, 0, 1, 127 };
-        zones[1] = { "2. Pad",   juce::Colour (0xff9b66e0), false, 36, 108, 4, 0, 1, 127 };
-        zones[2] = { "3. Lead",  juce::Colour (0xffe08b3e), false, 55, 108, 3, 0, 1, 127 };
-        zones[3] = { "4. Bass",  juce::Colour (0xff46c77c), false, 21, 59,  0, 4, 1, 127 };
+        zones[0] = { "1. Piano",   juce::Colour (0xff46b5d8), true,  21, 108, 0, 0, 1, 127 };
+        zones[1] = { "2. Pad",     juce::Colour (0xff9b66e0), false, 36, 108, 4, 0, 1, 127 };
+        zones[2] = { "3. Lead",    juce::Colour (0xffe08b3e), false, 55, 108, 3, 0, 1, 127 };
+        zones[3] = { "4. Bass",    juce::Colour (0xff46c77c), false, 21, 59,  0, 4, 1, 127 };
+        zones[4] = { "5. E-Piano", juce::Colour (0xffe5c14b), false, 21, 108, 0, 0, 1, 127 };
+        zones[5] = { "6. Strings", juce::Colour (0xffd96387), false, 36, 108, 4, 0, 1, 127 };
+        zones[6] = { "7. Organ",   juce::Colour (0xff5cd4f2), false, 21, 108, 0, 0, 1, 127 };
+        zones[7] = { "8. Extra",   juce::Colour (0xffa7d65c), false, 21, 108, 0, 0, 1, 127 };
     }
 
     void setMode (Mode m) { mode = m; repaint(); }
     Mode getMode() const noexcept { return mode; }
+    void setVisibleLayerCount (int count) { visibleLayerCount = juce::jlimit (4, kMaxStageKeysLayers, count); repaint(); }
+    int  getVisibleLayerCount() const noexcept { return visibleLayerCount; }
 
-    std::array<ChainZone, 4> zones;
+    std::array<ChainZone, kMaxStageKeysLayers> zones;
+    int visibleLayerCount = 4;
     std::function<void (int chainIdx)> onZoneChanged;
     std::function<void (int midiNote, bool isDown)> onKeyboardPlayNote;
     std::function<void (int chainIdx)> onRequestLearnSplit;
@@ -274,15 +281,15 @@ public:
             }
 
             // 2. MainStage / Sunday Keys Colour-Coded Active Layer Strips painted right onto the lower key front!
-            for (int zi = 0; zi < 4; ++zi)
+            for (int zi = 0; zi < visibleLayerCount; ++zi)
             {
                 const auto& z = zones[static_cast<size_t> (zi)];
                 if (! z.enabled) continue;
                 const float zx1 = pianoArea.getX() + static_cast<float> (z.lowNote - 21) * noteW;
                 const float zx2 = pianoArea.getX() + static_cast<float> (z.highNote - 21 + 1) * noteW;
-                const float sy = keyTop + keyH - 3.5f - static_cast<float> (zi) * 3.0f;
+                const float sy = keyTop + keyH - 3.5f - static_cast<float> (zi) * (visibleLayerCount > 4 ? 2.1f : 3.0f);
                 g.setColour (z.colour.withAlpha (0.85f));
-                g.fillRect (zx1, sy, juce::jmax (4.0f, zx2 - zx1), 2.3f);
+                g.fillRect (zx1, sy, juce::jmax (4.0f, zx2 - zx1), visibleLayerCount > 4 ? 1.8f : 2.3f);
             }
 
             // 3. Sculpted 3D Ebony Black Keys
@@ -333,12 +340,12 @@ public:
             g.drawText ("127 (fff - Hard)", pianoArea.toNearestInt().reduced (10, 0), juce::Justification::centredRight);
         }
 
-        // 4 Spacious Ableton Horizontal Zone Bars directly below the 88-key piano!
-        const float rowH = rowsArea.getHeight() / 4.0f;
+        // Dynamic Ableton Horizontal Zone Bars (4..8 layers!) directly below the 88-key piano!
+        const float rowH = rowsArea.getHeight() / static_cast<float> (juce::jmax (1, visibleLayerCount));
         const float barX0 = pianoArea.getX();
         const float barW  = pianoArea.getWidth();
 
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < visibleLayerCount; ++i)
         {
             const auto& z = zones[static_cast<size_t> (i)];
             const float ry = rowsArea.getY() + static_cast<float> (i) * rowH;
@@ -448,8 +455,8 @@ public:
         auto rowsArea = getLocalBounds().toFloat().withTrimmedTop (pianoH + 2.0f).reduced (2.0f, 3.0f);
         if (e.position.x < leftCol || e.position.y < rowsArea.getY()) return;
 
-        const float rowH = rowsArea.getHeight() / 4.0f;
-        const int idx = juce::jlimit (0, 3, static_cast<int> ((e.position.y - rowsArea.getY()) / rowH));
+        const float rowH = rowsArea.getHeight() / static_cast<float> (juce::jmax (1, visibleLayerCount));
+        const int idx = juce::jlimit (0, visibleLayerCount - 1, static_cast<int> ((e.position.y - rowsArea.getY()) / rowH));
         auto& z = zones[static_cast<size_t> (idx)];
 
         const float barW = juce::jmax (40.0f, static_cast<float> (getWidth()) - leftCol - 4.0f);
@@ -531,7 +538,7 @@ public:
             return;
         }
 
-        if (dragIdx < 0 || dragIdx > 3) return;
+        if (dragIdx < 0 || dragIdx >= visibleLayerCount) return;
         auto& z = zones[static_cast<size_t> (dragIdx)];
         const float leftCol = 70.0f;
         const float barW = juce::jmax (40.0f, static_cast<float> (getWidth()) - leftCol - 4.0f);
