@@ -1445,7 +1445,7 @@ void InspectorView::refreshFromEdit()
             masterFader.setValue (mp->getVolumeDb(), juce::dontSendNotification);
             masterDbLabel.setText (formatDb (mp->getVolumeDb()), juce::dontSendNotification);
         }
-        if (auto* lm = edit.getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
+        if (auto* lm = ProsodyProStudio::ensureMasterLevelMeter (edit))
             masterMeter.setMeasurer (&lm->measurer);
         else
             masterMeter.setMeasurer (nullptr);

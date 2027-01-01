@@ -241,6 +241,20 @@ namespace ProsodyProStudio
     }
 
     // --- Master Control Room (MONO / DIM -20 dB) ---
+    /** Ensures a post-fader Stereo LevelMeterPlugin is always present on the Master Bus so Stereo Out meters stay live! */
+    inline te::LevelMeterPlugin* ensureMasterLevelMeter (te::Edit& edit)
+    {
+        if (auto* existing = edit.getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
+            return existing;
+
+        if (auto p = edit.getPluginCache().createNewPlugin (te::LevelMeterPlugin::xmlTypeName, {}))
+        {
+            edit.getMasterPluginList().insertPlugin (p, edit.getMasterPluginList().size(), nullptr);
+            return dynamic_cast<te::LevelMeterPlugin*> (p.get());
+        }
+        return nullptr;
+    }
+
     inline ProsodyControlRoomPlugin* findControlRoom (te::Edit& edit)
     {
         return edit.getMasterPluginList().findFirstPluginOfType<ProsodyControlRoomPlugin>();

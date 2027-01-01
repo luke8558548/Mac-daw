@@ -199,6 +199,7 @@ namespace
 
 MainComponent::MainComponent()
 {
+    juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
     setLookAndFeel (&lookAndFeel);
     setWantsKeyboardFocus (true);
 
@@ -619,6 +620,7 @@ MainComponent::~MainComponent()
     engine.getDeviceManager().deviceManager.removeAudioCallback (this);
     setLookAndFeel (nullptr);
     destroyWorkspaceViews();
+    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     llmBypassedPlugins.clear();
     lowLatencyMode = false;
     edit.reset();
@@ -654,11 +656,10 @@ void MainComponent::buildWorkspaceViews()
 {
     destroyWorkspaceViews();
 
-    // Ensure our sample-accurate Studio Metronome is installed at the end of the Master chain
-    // (keep built-in Tracktion clickTrackEnabled=false during playback so Count-In works without double-clicks!)
+    // Ensure our sample-accurate Studio Metronome & Master Stereo Level Meter are always installed on Stereo Out!
     edit->clickTrackEnabled = false;
     TabLogicClick::getOrCreateMetronome (*edit);
-    if (auto* lm = edit->getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
+    if (auto* lm = ProsodyProStudio::ensureMasterLevelMeter (*edit))
     {
         boundMasterMeasurer = &lm->measurer;
         boundMasterMeasurer->addClient (masterMeterClient);
@@ -2328,6 +2329,14 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     if (device != nullptr && device->getCurrentSampleRate() > 0.0)
         audioSampleRate.store (device->getCurrentSampleRate(), std::memory_order_relaxed);
+
+    // Ensure multi-channel interfaces (e.g. Focusrite Clarett) always route Stereo Out 1+2 (L+R) instead of mono Left!
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    juce::MessageManager::callAsync ([safeThis]
+    {
+        if (safeThis == nullptr) return;
+        ProsodyAudioHardware::ensureStereoOutputActive (safeThis->engine, safeThis->edit.get());
+    });
 }
 
 void MainComponent::audioDeviceStopped()
@@ -2441,8 +2450,24 @@ void MainComponent::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
 void MainComponent::openDetachedMixerWindow()
 {
     if (edit == nullptr) return;
+
+    auto getSecondaryMonitorBounds = [this]() -> juce::Rectangle<int>
+    {
+        const auto& displays = juce::Desktop::getInstance().getDisplays().displays;
+        const auto mainCentre = getTopLevelComponent() != nullptr
+                                    ? getTopLevelComponent()->getScreenBounds().getCentre()
+                                    : juce::Point<int>();
+        for (const auto& d : displays)
+            if (! d.totalArea.contains (mainCentre) && d.userArea.getWidth() >= 400 && d.userArea.getHeight() >= 260)
+                return d.userArea.reduced (6);
+        return {};
+    };
+
     if (detachedMixerWindow != nullptr)
     {
+        const auto secArea = getSecondaryMonitorBounds();
+        if (! secArea.isEmpty() && ! secArea.contains (detachedMixerWindow->getScreenBounds().getCentre()))
+            detachedMixerWindow->setBounds (secArea);
         detachedMixerWindow->setVisible (true);
         detachedMixerWindow->toFront (true);
         return;
@@ -2458,6 +2483,7 @@ void MainComponent::openDetachedMixerWindow()
             setUsingNativeTitleBar (true);
             setResizable (true, true);
         }
+        ~DetachedMixerWin() override { setLookAndFeel (nullptr); }
         void closeButtonPressed() override
         {
             setVisible (false);
@@ -2466,9 +2492,20 @@ void MainComponent::openDetachedMixerWindow()
     };
 
     auto* popMixer = new MixerView (*edit);
+    popMixer->setLookAndFeel (&lookAndFeel);
+    popMixer->setDetachedMode (true);
+    popMixer->setStripWidth (148);
     popMixer->setSelectedTrackIndex (selectedTrackIdx);
     popMixer->onTrackSelected = [this] (int idx) { selectTrack (idx); };
     popMixer->onOpenEqForTrack = [this] (int idx) { openEqWindow (idx); };
+    popMixer->onOpenPluginBrowser = [this] (int idx, TabLogicPluginSlots::SlotKind kind)
+    {
+        selectTrack (idx);
+        pluginHostView->setCategoryFilter (kind == TabLogicPluginSlots::SlotKind::Instrument
+                                               ? PluginHostView::CategoryFilter::Instruments
+                                               : PluginHostView::CategoryFilter::AudioFx);
+        setBottomPane (BottomPane::Plugins);
+    };
     popMixer->onOpenMasteringAssistant = [this] (int actionId) { handleMasteringAssistantAction (actionId); };
     popMixer->onMixChanged = [this]
     {
@@ -2476,13 +2513,25 @@ void MainComponent::openDetachedMixerWindow()
         if (mixerView != nullptr) mixerView->rebuildStrips();
         timelineView->repaint();
     };
-    popMixer->setSize (1180, 560);
+
+    const auto secArea = getSecondaryMonitorBounds();
+    const int initW = secArea.isEmpty() ? 1280 : secArea.getWidth();
+    const int initH = secArea.isEmpty() ? 640  : secArea.getHeight();
+    popMixer->setSize (initW, initH);
 
     detachedMixerWindow = std::make_unique<DetachedMixerWin> ("Prosody Studio - Mixer Console", nullptr);
+    detachedMixerWindow->setLookAndFeel (&lookAndFeel);
     detachedMixerWindow->setContentOwned (popMixer, true);
-    detachedMixerWindow->centreWithSize (1180, 560);
+    if (! secArea.isEmpty())
+        detachedMixerWindow->setBounds (secArea);
+    else
+        detachedMixerWindow->centreWithSize (initW, initH);
     detachedMixerWindow->setVisible (true);
-    syncStatusLabel.setText ("Opened separate Mixer Window for dual-screen setup (Cmd+2)", juce::dontSendNotification);
+    detachedMixerWindow->toFront (true);
+    syncStatusLabel.setText (secArea.isEmpty()
+                                 ? "Opened separate Mixer Window (Cmd+2)"
+                                 : "Opened Mixer Console on secondary display (Cmd+2)",
+                             juce::dontSendNotification);
 }
 
 void MainComponent::handleMasteringAssistantAction (int actionId)

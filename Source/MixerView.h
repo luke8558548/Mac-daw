@@ -32,6 +32,7 @@ public:
     ~MixerView() override;
 
     void setSelectedTrackIndex (int idx);
+    void setDetachedMode (bool detached) { isDetachedWindow = detached; popOutBtn.setVisible (! detached); resized(); }
     void setViewFilter (ViewFilter f);
     ViewFilter getViewFilter() const noexcept { return viewFilter; }
     void setStripWidth (int px);
@@ -146,6 +147,7 @@ private:
     te::Edit& edit;
     int selectedTrackIdx = 0;
     int stripWidthPx = 136; // Pinch-to-zoom 102 .. 176 px!
+    bool isDetachedWindow = false;
     ViewFilter viewFilter = ViewFilter::All;
     juce::TextButton filterAllBtn     { "All" };
     juce::TextButton filterAudioBtn   { "Audio" };

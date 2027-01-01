@@ -91,18 +91,42 @@ namespace ProsodyAudioHardware
         return s;
     }
 
-    /** Enables all wave inputs & outputs and sets mono preamps when >= 4 channels exist. */
+    /** Enables all wave inputs & outputs, keeps outputs as Stereo Pairs (Out 1+2...), and sets mono preamps when >= 4 inputs exist. */
     inline void configureWaveChannelsForCurrentDevice (te::Engine& engine, bool forceMonoPreamps = false)
     {
         auto& dm = engine.getDeviceManager();
+
+        // Guard against a multi-channel interface (e.g. Clarett 8PreX) having only Output 1 (Left) active!
+        if (auto* dev = dm.deviceManager.getCurrentAudioDevice())
+        {
+            const int availOut  = dev->getOutputChannelNames().size();
+            const int activeOut = dev->getActiveOutputChannels().countNumberOfSetBits();
+            if (availOut >= 2 && (activeOut < 2 || ! dev->getActiveOutputChannels()[0] || ! dev->getActiveOutputChannels()[1]))
+            {
+                auto setup = dm.deviceManager.getAudioDeviceSetup();
+                setup.useDefaultOutputChannels = false;
+                setup.outputChannels.setBit (0, true);
+                setup.outputChannels.setBit (1, true);
+                dm.deviceManager.setAudioDeviceSetup (setup, true);
+            }
+        }
+
         dm.rescanWaveDeviceList();
 
         int activeInCount = 0;
+        int activeOutCount = 0;
         if (auto* dev = dm.deviceManager.getCurrentAudioDevice())
-            activeInCount = dev->getActiveInputChannels().countNumberOfSetBits();
+        {
+            activeInCount  = dev->getActiveInputChannels().countNumberOfSetBits();
+            activeOutCount = dev->getActiveOutputChannels().countNumberOfSetBits();
+        }
 
         if (forceMonoPreamps || activeInCount >= 4)
             dm.setAllWaveInputsToNumChannels (1); // Individual mono preamps: In 1, In 2, ... In 8+
+
+        // CRITICAL: Always pair hardware outputs as Stereo Pairs (Out 1+2, Out 3+4...) so audio NEVER plays Left-ear-only!
+        if (activeOutCount >= 2)
+            dm.setAllWaveOutputsToNumChannels (2);
 
         for (auto* wi : dm.getWaveInputDevices())
             if (wi != nullptr)
@@ -114,9 +138,46 @@ namespace ProsodyAudioHardware
                     wi->setMergeMode (modes[0]);
             }
 
+        te::WaveOutputDevice* mainStereoOut = nullptr;
         for (auto* wo : dm.getWaveOutputDevices())
-            if (wo != nullptr)
-                dm.setDeviceEnabled (*wo, true);
+        {
+            if (wo == nullptr) continue;
+            dm.setDeviceEnabled (*wo, true);
+            const auto chs = wo->getChannels();
+            if (chs.size() == 2 && chs[0].indexInDevice == 0 && chs[1].indexInDevice == 1)
+                mainStereoOut = wo;
+            else if (mainStereoOut == nullptr && chs.size() == 2)
+                mainStereoOut = wo;
+        }
+
+        if (mainStereoOut != nullptr && dm.getDefaultWaveOutDeviceID() != mainStereoOut->getDeviceID())
+            dm.setDefaultWaveOutDevice (mainStereoOut->getDeviceID());
+    }
+
+    /** Safe runtime guard called when an audio device starts/switches (e.g. plugging in Focusrite Clarett). */
+    inline void ensureStereoOutputActive (te::Engine& engine, te::Edit* edit = nullptr)
+    {
+        auto& dm = engine.getDeviceManager();
+        auto* dev = dm.deviceManager.getCurrentAudioDevice();
+        if (dev == nullptr) return;
+
+        const int availOut  = dev->getOutputChannelNames().size();
+        const int activeOut = dev->getActiveOutputChannels().countNumberOfSetBits();
+        auto* curDefOut = dm.getDefaultWaveOutDevice();
+        const bool needsStereoFix = (availOut >= 2)
+            && (activeOut < 2
+                || ! dev->getActiveOutputChannels()[0]
+                || ! dev->getActiveOutputChannels()[1]
+                || curDefOut == nullptr
+                || ! curDefOut->isEnabled()
+                || curDefOut->getChannels().size() != 2);
+
+        if (needsStereoFix)
+        {
+            configureWaveChannelsForCurrentDevice (engine, false);
+            if (edit != nullptr)
+                edit->restartPlayback();
+        }
     }
 
     /** Initializes Tracktion DeviceManager with up to 18in / 18out (safely clamped on smaller interfaces). */

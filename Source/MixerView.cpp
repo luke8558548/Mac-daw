@@ -865,7 +865,7 @@ MixerView::MasterStrip::MasterStrip (te::Edit& e)
     };
     addAndMakeVisible (fader);
 
-    if (auto* lm = edit.getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())
+    if (auto* lm = ProsodyProStudio::ensureMasterLevelMeter (edit))
         meter.setMeasurer (&lm->measurer);
     addAndMakeVisible (meter);
 
@@ -924,17 +924,27 @@ void MixerView::MasterStrip::refreshMasterSlots()
                                hasOzone ? juce::Colour (0xff276e57) : TabLogicTheme::kAmberTape.darker (0.28f));
     monoBtn.setToggleState (ProsodyProStudio::isMasterMono (edit), juce::dontSendNotification);
     dimBtn.setToggleState  (ProsodyProStudio::isMasterDim  (edit), juce::dontSendNotification);
+    if (auto* lm = ProsodyProStudio::ensureMasterLevelMeter (edit))
+        meter.setMeasurer (&lm->measurer);
     resized();
 }
 
 void MixerView::MasterStrip::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    g.setColour (TabLogicTheme::kPanelDark);
+    juce::ColourGradient bg (TabLogicTheme::kPanelBg.brighter (0.03f), b.getX(), b.getY(),
+                             TabLogicTheme::kPanelDark.darker (0.08f), b.getX(), b.getBottom(), false);
+    g.setGradientFill (bg);
     g.fillRoundedRectangle (b, 7.0f);
+
+    juce::ColourGradient glow (TabLogicTheme::kAmberTape.withAlpha (0.16f), b.getX(), b.getY() + 3.0f,
+                               TabLogicTheme::kAmberTape.withAlpha (0.0f),  b.getX(), b.getY() + 72.0f, false);
+    g.setGradientFill (glow);
+    g.fillRoundedRectangle (b.withHeight (juce::jmin (74.0f, b.getHeight())), 7.0f);
+
     g.setColour (TabLogicTheme::kAmberTape);
     g.fillRoundedRectangle (b.removeFromTop (4.0f), 2.0f);
-    g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.7f));
+    g.setColour (TabLogicTheme::kAmberEdge.withAlpha (0.75f));
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 7.0f, 1.2f);
 }
 
@@ -1068,12 +1078,47 @@ void MixerView::timerCallback()
     if (! isVisible())
         return;
 
+    if (isDetachedWindow && viewFilter == ViewFilter::All)
+    {
+        const int expectedCount = TrackSendsState::getMusicalTracks (edit).size()
+                                + TrackSendsState::getAuxBusTracks (edit).size();
+        if (expectedCount != strips.size())
+        {
+            rebuildStrips();
+            return;
+        }
+    }
+
     for (auto* s : strips)
     {
-        if (s != nullptr && s->track != nullptr && ! s->eqThumbBounds.isEmpty()
-            && TabLogicPluginSlots::getTrackProQ4 (*s->track) != nullptr)
-        {
+        if (s == nullptr || s->track == nullptr) continue;
+        if (! s->eqThumbBounds.isEmpty() && TabLogicPluginSlots::getTrackProQ4 (*s->track) != nullptr)
             s->repaint (s->eqThumbBounds);
+
+        if (isDetachedWindow && ! s->fader.isMouseButtonDown())
+        {
+            if (auto* vp = s->track->getVolumePlugin())
+            {
+                const double db = static_cast<double> (vp->getVolumeDb());
+                if (std::abs (s->fader.getValue() - db) > 0.15)
+                {
+                    s->fader.setValue (db, juce::dontSendNotification);
+                    s->dbLabel.setText (mixerFormatDb (db), juce::dontSendNotification);
+                }
+            }
+        }
+    }
+
+    if (isDetachedWindow && masterStrip != nullptr && ! masterStrip->fader.isMouseButtonDown())
+    {
+        if (auto mp = edit.getMasterVolumePlugin())
+        {
+            const double db = static_cast<double> (mp->getVolumeDb());
+            if (std::abs (masterStrip->fader.getValue() - db) > 0.15)
+            {
+                masterStrip->fader.setValue (db, juce::dontSendNotification);
+                masterStrip->dbLabel.setText (mixerFormatDb (db), juce::dontSendNotification);
+            }
         }
     }
 }
