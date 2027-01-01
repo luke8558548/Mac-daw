@@ -3301,6 +3301,73 @@ namespace TabLogicSelfTest
                                                                              "wOff=" + juce::String (wOff, 0) + ", wOn=" + juce::String (wOn, 0)
                                                                              + ", pan=" + juce::String (hPan.getPan(), 2));
                                                                 }
+
+                                                                // 5N. Argus 6-Stage Verified Logic Migration Pipeline (RO source, STEM_ priority, duration filter, read-back verify, sync_report.txt)
+                                                                {
+                                                                    auto mockSrc  = tmpDir.getChildFile ("ArgusTestSong.logicx");
+                                                                    auto mockAud  = mockSrc.getChildFile ("Media").getChildFile ("Audio Files");
+                                                                    auto mockDest = tmpDir.getChildFile ("ArgusVerifiedOut");
+                                                                    mockAud.createDirectory();
+                                                                    mockDest.createDirectory();
+
+                                                                    auto writeArgusTestWav = [] (const juce::File& f, double durSec)
+                                                                    {
+                                                                        juce::WavAudioFormat wavFmt;
+                                                                        std::unique_ptr<juce::OutputStream> out (f.createOutputStream());
+                                                                        if (out != nullptr)
+                                                                        {
+                                                                            if (auto writer = wavFmt.createWriterFor (out,
+                                                                                    juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (2).withBitsPerSample (16)))
+                                                                            {
+                                                                                const int n = static_cast<int> (durSec * 44100.0);
+                                                                                juce::AudioBuffer<float> buf (2, n);
+                                                                                buf.clear();
+                                                                                writer->writeFromAudioSampleBuffer (buf, 0, n);
+                                                                            }
+                                                                        }
+                                                                    };
+
+                                                                    writeArgusTestWav (mockAud.getChildFile ("STEM_Keys.wav"), 2.0);
+                                                                    writeArgusTestWav (mockAud.getChildFile ("Keys.wav"), 2.0);          // should lose to STEM_Keys
+                                                                    writeArgusTestWav (mockAud.getChildFile ("LeadVox.wav"), 1.8);       // raw_fallback
+                                                                    writeArgusTestWav (mockAud.getChildFile ("ShortNoise.wav"), 0.25);   // filtered (< 1.0s)
+
+                                                                    const int srcCountBefore = mockSrc.findChildFiles (juce::File::findFiles, true).size();
+                                                                    juce::AudioFormatManager afm;
+                                                                    afm.registerBasicFormats();
+                                                                    VerifiedMigrationPipeline::PipelineOptions po;
+                                                                    po.minRawTakeDurationSec = 1.0;
+                                                                    po.writeTabletReturnSubdir = true;
+                                                                    po.declaredSubstitutions.add ("Channel EQ -> Pro-Q 4");
+
+                                                                    const auto pr = VerifiedMigrationPipeline::runVerifiedPipeline (mockSrc, mockDest, afm, po, nullptr);
+                                                                    const int srcCountAfter = mockSrc.findChildFiles (juce::File::findFiles, true).size();
+                                                                    const bool roUntouched = (srcCountBefore == srcCountAfter && srcCountBefore == 4);
+
+                                                                    // Tamper test: verify Stage 5 catches an injected difference!
+                                                                    auto tamperJson = pr.sessionJsonFile.loadFileAsString().replace ("ArgusTestSong", "TamperedSong");
+                                                                    pr.sessionJsonFile.replaceWithText (tamperJson);
+                                                                    juce::StringArray tamperDiffs;
+                                                                    const int caughtDiffs = VerifiedMigrationPipeline::verifySessionJsonFromDisk (pr.sessionJsonFile, pr.model, tamperDiffs);
+
+                                                                    const bool stagesOk = (pr.stages.size() == 6 && pr.ok
+                                                                                           && pr.stemTrackCount == 1
+                                                                                           && pr.rawFallbackCount == 1
+                                                                                           && pr.filteredTakeCount == 1
+                                                                                           && pr.undeclaredDifferences == 0
+                                                                                           && pr.syncReportFile.existsAsFile()
+                                                                                           && pr.syncReportFile.loadFileAsString().contains ("Channel EQ -> Pro-Q 4")
+                                                                                           && caughtDiffs >= 1);
+
+                                                                    r.check (roUntouched && stagesOk,
+                                                                             "Argus 6-Stage Verified Pipeline (RO Source, STEM_ Priority, Duration Filter, Read-Back Verify & sync_report.txt)",
+                                                                             "ro=" + juce::String (roUntouched ? 1 : 0)
+                                                                             + ", stems=" + juce::String (pr.stemTrackCount)
+                                                                             + ", raw=" + juce::String (pr.rawFallbackCount)
+                                                                             + ", filtered=" + juce::String (pr.filteredTakeCount)
+                                                                             + ", diffs=" + juce::String (pr.undeclaredDifferences)
+                                                                             + ", tamperCaught=" + juce::String (caughtDiffs));
+                                                                }
                                                             }
                                                         }
                                                     }

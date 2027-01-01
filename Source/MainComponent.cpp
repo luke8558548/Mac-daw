@@ -2458,8 +2458,8 @@ void MainComponent::openDetachedMixerWindow()
                                     ? getTopLevelComponent()->getScreenBounds().getCentre()
                                     : juce::Point<int>();
         for (const auto& d : displays)
-            if (! d.totalArea.contains (mainCentre) && d.userArea.getWidth() >= 400 && d.userArea.getHeight() >= 260)
-                return d.userArea.reduced (6);
+            if (! d.logicalBounds.contains (mainCentre.toFloat()) && d.userBounds.getWidth() >= 400.0f && d.userBounds.getHeight() >= 260.0f)
+                return d.userBounds.toNearestInt().reduced (6);
         return {};
     };
 
@@ -5429,6 +5429,13 @@ void MainComponent::publishStudioRemoteSnapshot()
     snap.songTitle = currentSongName;
     snap.songKey = currentMusicalKey;
     snap.bpm = getBpm();
+    snap.manifestStemType = edit->state.getProperty ("argusStemType", "stem").toString();
+    snap.undeclaredDifferences = static_cast<int> (edit->state.getProperty ("argusUndeclaredDiffs", 0));
+    const auto argusWarnStr = edit->state.getProperty ("argusWarnings", "").toString();
+    if (argusWarnStr.isNotEmpty())
+        for (const auto& wl : juce::StringArray::fromLines (argusWarnStr))
+            if (wl.trim().isNotEmpty())
+                snap.manifestWarnings.add (wl.trim());
 
     auto& transport = edit->getTransport();
     snap.playing = transport.isPlaying();

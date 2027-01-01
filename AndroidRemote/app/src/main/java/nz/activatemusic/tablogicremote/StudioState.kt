@@ -51,6 +51,9 @@ data class StudioSessionState(
     val jarvisActive: Boolean = false,
     val masterPeakL: Float = 0f,
     val masterPeakR: Float = 0f,
+    val manifestStemType: String = "stem",
+    val undeclaredDifferences: Int = 0,
+    val manifestWarnings: List<String> = emptyList(),
     val tracks: List<StudioTrackState> = emptyList(),
     val clipName: String = "Keys Region",
     val clipStartBeat: Float = 0f,
@@ -144,6 +147,14 @@ data class StudioSessionState(
                     }
                 } else emptyList()
 
+                val manObj = o.optJSONObject("manifest")
+                val mStemType = manObj?.optString("stemType", "stem") ?: "stem"
+                val mDiffs = manObj?.optInt("undeclaredDifferences", 0) ?: 0
+                val mWarnArr = manObj?.optJSONArray("warnings")
+                val mWarnings = if (mWarnArr != null) {
+                    List(mWarnArr.length()) { i -> mWarnArr.optString(i, "") }.filter { it.isNotBlank() }
+                } else emptyList()
+
                 StudioSessionState(
                     songTitle = o.optString("song", fallback.songTitle),
                     songKey = o.optString("key", fallback.songKey),
@@ -165,6 +176,9 @@ data class StudioSessionState(
                     jarvisActive = o.optBoolean("jarvisActive", fallback.jarvisActive),
                     masterPeakL = o.optDouble("masterPeakL", 0.0).toFloat(),
                     masterPeakR = o.optDouble("masterPeakR", 0.0).toFloat(),
+                    manifestStemType = mStemType,
+                    undeclaredDifferences = mDiffs,
+                    manifestWarnings = mWarnings,
                     tracks = tracks,
                     clipName = o.optString("clipName", ""),
                     clipStartBeat = o.optDouble("clipStartBeat", 0.0).toFloat(),

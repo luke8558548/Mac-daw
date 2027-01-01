@@ -577,7 +577,37 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
 
     juce::Array<juce::var> markersArr = ArrangementMarkers::toJsonArray (edit);
 
-    // 7. Write project.json AND session.json alias
+    // 6.5. Compute lightweight Argus-style manifest block (timestamp, totalBytes, fileCount, undeclaredDifferences, stemType)
+    int pkgFileCount = 0;
+    juce::int64 pkgTotalBytes = 0;
+    for (const auto& f : result.packageDir.findChildFiles (juce::File::findFiles, true))
+    {
+        if (f.getFileName().startsWithChar ('.')) continue;
+        ++pkgFileCount;
+        pkgTotalBytes += f.getSize();
+    }
+    const juce::String manifestStemType = edit.state.getProperty ("argusStemType", "stem").toString();
+    const int manifestUndeclaredDiffs   = static_cast<int> (edit.state.getProperty ("argusUndeclaredDiffs", 0));
+    const auto warnRaw                  = edit.state.getProperty ("argusWarnings", "").toString();
+    juce::Array<juce::var> manifestWarnArr;
+    if (warnRaw.isNotEmpty())
+        for (const auto& line : juce::StringArray::fromLines (warnRaw))
+            if (line.trim().isNotEmpty())
+                manifestWarnArr.add (line.trim());
+
+    auto makeManifestObj = [&]() -> juce::var
+    {
+        auto* mo = new juce::DynamicObject();
+        mo->setProperty ("timestamp", juce::Time::getCurrentTime().toISO8601 (true));
+        mo->setProperty ("totalBytes", pkgTotalBytes);
+        mo->setProperty ("fileCount", pkgFileCount);
+        mo->setProperty ("undeclaredDifferences", manifestUndeclaredDiffs);
+        mo->setProperty ("stemType", manifestStemType.isNotEmpty() ? manifestStemType : "stem");
+        mo->setProperty ("warnings", manifestWarnArr);
+        return juce::var (mo);
+    };
+
+    // 7. Write project.json AND session.json alias (with manifest block)
     auto* proj = new juce::DynamicObject();
     proj->setProperty ("format", "lukedaw/1");
     proj->setProperty ("name", songName);
@@ -586,18 +616,20 @@ SessionSync::SyncResult SessionSync::saveAndAutoBounce (te::Engine& engine,
     proj->setProperty ("timeSignature", timeSig);
     proj->setProperty ("key", musicalKey);
     proj->setProperty ("sampleRate", sampleRate);
+    proj->setProperty ("manifest", makeManifestObj());
     proj->setProperty ("markers", markersArr);
     proj->setProperty ("tracks", projectTracksArr);
     const auto projJson = juce::JSON::toString (juce::var (proj), true);
     atomicWriteText (projectFile, projJson);
     atomicWriteText (sessionAlias, projJson);
 
-    // 8. Write tablet/manifest.json LAST (tabletdaw-import/2)
+    // 8. Write tablet/manifest.json LAST (tabletdaw-import/2 + manifest block)
     auto* manifest = new juce::DynamicObject();
     manifest->setProperty ("format", "tabletdaw-import/2");
     manifest->setProperty ("project", songName);
     manifest->setProperty ("tempo", bpm);
     manifest->setProperty ("revision", result.revisionId);
+    manifest->setProperty ("manifest", makeManifestObj());
     manifest->setProperty ("markers", markersArr);
     manifest->setProperty ("tracks", manifestTracksArr);
     result.ok = atomicWriteText (result.tabletManifestFile, juce::JSON::toString (juce::var (manifest), true));

@@ -76,6 +76,9 @@ public:
         bool jarvisActive = false;
         float masterPeakL = 0.0f;
         float masterPeakR = 0.0f;
+        juce::String manifestStemType = "stem";
+        int undeclaredDifferences = 0;
+        juce::StringArray manifestWarnings;
         std::vector<TrackSnap> tracks;
 
         // Selected track MIDI editor snapshot
@@ -109,6 +112,15 @@ public:
         o->setProperty ("jarvisActive", s.jarvisActive);
         o->setProperty ("masterPeakL", std::round (s.masterPeakL * 1000.0f) * 0.001f);
         o->setProperty ("masterPeakR", std::round (s.masterPeakR * 1000.0f) * 0.001f);
+        {
+            auto* mo = new juce::DynamicObject();
+            mo->setProperty ("stemType", s.manifestStemType);
+            mo->setProperty ("undeclaredDifferences", s.undeclaredDifferences);
+            juce::Array<juce::var> wa;
+            for (const auto& w : s.manifestWarnings) wa.add (w);
+            mo->setProperty ("warnings", wa);
+            o->setProperty ("manifest", juce::var (mo));
+        }
 
         juce::Array<juce::var> tracksArr;
         for (const auto& t : s.tracks)

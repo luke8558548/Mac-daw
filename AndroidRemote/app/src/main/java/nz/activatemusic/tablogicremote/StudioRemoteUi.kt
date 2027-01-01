@@ -129,6 +129,11 @@ fun StudioRemoteRoot(
 
     var activeTab by remember { mutableStateOf(StudioSubTab.MIXER) }
     var showConnectDialog by remember { mutableStateOf(false) }
+    var showManifestDetails by remember { mutableStateOf(false) }
+    var dismissedWarningKey by remember { mutableStateOf("") }
+
+    val hasManifestAlert = session.manifestWarnings.isNotEmpty() || session.undeclaredDifferences > 0
+    val warningKey = "${session.undeclaredDifferences}:${session.manifestWarnings.joinToString("|")}"
 
     Column(modifier = Modifier.fillMaxSize().background(StBgForest)) {
         // Top Studio Transport & Sub-Tab Bar
@@ -142,6 +147,79 @@ fun StudioRemoteRoot(
             onCmd = { c, a, b, d, e -> studioConn.sendCommand(c, a, b, d, e) },
             onOpenConnect = { showConnectDialog = true }
         )
+
+        // Argus Verified Manifest Warning Banner (surfaces raw fallback / missing stems / undeclared diffs cleanly)
+        if (hasManifestAlert && dismissedWarningKey != warningKey) {
+            val isError = session.undeclaredDifferences > 0
+            val bannerAccent = if (isError) StRed else StAmber
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bannerAccent.copy(alpha = 0.16f))
+                    .border(0.8.dp, bannerAccent.copy(alpha = 0.55f))
+                    .clickable { showManifestDetails = true }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (isError) "⚠ VERIFY DIFF (${session.undeclaredDifferences})"
+                           else "⚠ ${session.manifestWarnings.size} SYNC WARNING(S) • ${session.manifestStemType.uppercase()}",
+                    color = bannerAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = session.manifestWarnings.firstOrNull() ?: "Tap for verification details",
+                    color = StCream,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "DISMISS",
+                    color = StMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { dismissedWarningKey = warningKey }
+                )
+            }
+        }
+
+        if (showManifestDetails) {
+            AlertDialog(
+                onDismissRequest = { showManifestDetails = false },
+                containerColor = StCardBg,
+                titleContentColor = StLcd,
+                textContentColor = StCream,
+                title = {
+                    Text(
+                        text = "Session Manifest (${session.manifestStemType})",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Undeclared Differences: ${session.undeclaredDifferences}",
+                            color = if (session.undeclaredDifferences == 0) StEmerald else StRed,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        session.manifestWarnings.forEach { w ->
+                            Text(text = "• $w", color = StCream, fontSize = 12.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showManifestDetails = false }) {
+                        Text("OK", color = StAmber, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (activeTab) {

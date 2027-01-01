@@ -4,6 +4,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include "TabLogicLookAndFeel.h"
 #include "LogicProjectImporter.h"
+#include "VerifiedMigrationPipeline.h"
 #include "PluginSlotMenu.h"
 #include "EqWindow.h"
 #include "TrackSends.h"
@@ -79,6 +80,7 @@ namespace LogicMigrationBridge
         int stockFxReplaced = 0;
         int recreateTracksCreated = 0;
         bool enabledMasterAssistant = false;
+        VerifiedMigrationPipeline::PipelineResult verifiedPipeline;
         juce::StringArray notes;
         juce::String summary;
     };
@@ -620,14 +622,35 @@ namespace LogicMigrationBridge
             }
         }
 
-        // Write Migration_Report.txt into staging folder for reference
-        const auto reportFile = stemsAndMidiDir.getChildFile ("Prosody_Migration_Report.txt");
-        reportFile.replaceWithText (out.notes.joinIntoString ("\n"));
+        // Run Argus-Inspired 6-Stage Verified Pipeline (STRICTLY READ-ONLY on .logicx & source folders!)
+        const auto verifiedDestDir = getMigrationStagingDir (plan.projectName).getChildFile ("Prosody_Verified_Package");
+        VerifiedMigrationPipeline::PipelineOptions pipeOpts;
+        pipeOpts.minRawTakeDurationSec = 1.0;
+        pipeOpts.writeTabletReturnSubdir = true;
+        pipeOpts.companionLogicx = plan.logicxDir;
+        pipeOpts.songNameOverride = plan.projectName;
+        pipeOpts.fallbackBpm = (plan.meta.bpm > 20.0) ? plan.meta.bpm : 120.0;
+        pipeOpts.fallbackKey = plan.meta.songKey.isNotEmpty() ? plan.meta.songKey : "C major";
+        pipeOpts.declaredSubstitutions = out.notes;
+
+        out.verifiedPipeline = VerifiedMigrationPipeline::runVerifiedPipeline (
+            stemsAndMidiDir, verifiedDestDir, fm, pipeOpts, &edit);
+
+        // Persist lightweight manifest telemetry onto Edit state so Studio Remote & Android Mixer surface warnings!
+        edit.state.setProperty ("argusStemType", out.verifiedPipeline.model.manifest.stemType, nullptr);
+        edit.state.setProperty ("argusUndeclaredDiffs", out.verifiedPipeline.undeclaredDifferences, nullptr);
+        edit.state.setProperty ("argusWarnings", out.verifiedPipeline.model.manifest.warnings.joinIntoString ("\n"), nullptr);
+
+        for (const auto& st : out.verifiedPipeline.stages)
+            out.notes.add ("[Stage " + juce::String (st.stageNumber) + "/6 "
+                           + (st.ok ? "OK" : "WARN") + " " + juce::String (st.elapsedMs, 1) + "ms] "
+                           + st.name + ": " + st.detail);
 
         out.summary = out.baseImport.summary
                     + (out.learnedPanTracks > 0 ? (" | " + juce::String (out.learnedPanTracks) + " pan learned") : "")
                     + (out.stockFxReplaced > 0 ? (" | " + juce::String (out.stockFxReplaced) + " stock FX replaced") : "")
-                    + (out.recreateTracksCreated > 0 ? (" | " + juce::String (out.recreateTracksCreated) + " [Recreate] track(s)") : "");
+                    + (out.recreateTracksCreated > 0 ? (" | " + juce::String (out.recreateTracksCreated) + " [Recreate] track(s)") : "")
+                    + " | " + out.verifiedPipeline.summary;
         return out;
     }
 
