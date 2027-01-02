@@ -229,9 +229,142 @@ namespace StageLibraryVault
         return outFile;
     }
 
+    /**
+     * Seeds Luke's flagship go-to Prosody Stage patches on first run (never overwrites user edits):
+     *  1. Worship Live Set (Sunday Main)
+     *  2. Cinematic String Ensemble
+     *  3. You Are Faithful — Wah Clav & Synth (101 BPM, built from Luke's Logic session)
+     *  4. Smoke & Mirrors — Signature Wah Clav & Grit
+     */
+    inline void ensureFactoryGoToPatches (const juce::File& dirOverride = {})
+    {
+        auto dir = dirOverride.isDirectory() ? dirOverride : getPatchesDir();
+        dir.createDirectory();
+
+        auto writeIfMissing = [&] (const SavedPatchRecord& rec)
+        {
+            auto target = dir.getChildFile (sanitiseStem (rec.name) + ".prosodypatch");
+            if (! target.existsAsFile())
+                savePatchToVault (rec, dir);
+        };
+
+        // 1. Worship Live Set (Sunday Main)
+        {
+            SavedPatchRecord p;
+            p.name = "Worship Live Set (Sunday Main)";
+            p.category = "Church";
+            p.droneKey = 7; // G
+            p.notes = "Go-to Sunday worship patch. Scene A: Warm Grand Piano + Expression-Swelled Pad + Sub. "
+                      "Scene B: Big Chorus Wall (Piano + Wide Pad + Shimmer Lead + Sub). "
+                      "Recommended plugins: Keyscape LA Custom C7 + Analog Lab V Warm Pad + Valhalla Shimmer.";
+            p.sceneA.activeLayerCount = 4;
+            p.sceneA.layers[0].enabled = true;  p.sceneA.layers[0].volumeDb =  0.0f; p.sceneA.layers[0].fxReverbOn = true;  p.sceneA.layers[0].fxDelayOn = true;
+            p.sceneA.layers[1].enabled = true;  p.sceneA.layers[1].volumeDb = -4.5f; p.sceneA.layers[1].exprSwell = true;   p.sceneA.layers[1].exprMode = 1;
+            p.sceneA.layers[2].enabled = false; p.sceneA.layers[2].volumeDb = -5.0f;
+            p.sceneA.layers[3].enabled = true;  p.sceneA.layers[3].volumeDb = -5.0f; p.sceneA.layers[3].lowNote = 24; p.sceneA.layers[3].highNote = 47;
+            p.sceneA.fx.reverbOn = true; p.sceneA.fx.reverbDecay = 0.72f; p.sceneA.fx.reverbMix = 0.42f;
+            p.sceneA.fx.delayOn  = true; p.sceneA.fx.delayDiv = 2; p.sceneA.fx.delayMix = 0.22f; p.sceneA.fx.delayFdbk = 0.34f;
+            p.sceneA.fx.compOn   = true; p.sceneA.fx.compAmt = 0.38f;
+
+            p.sceneB = p.sceneA;
+            p.sceneB.layers[0].volumeDb =  1.2f;
+            p.sceneB.layers[1].volumeDb = -1.5f;
+            p.sceneB.layers[2].enabled  = true;  p.sceneB.layers[2].volumeDb = -3.0f; p.sceneB.layers[2].lowNote = 48; p.sceneB.layers[2].highNote = 96;
+            p.sceneB.layers[3].volumeDb = -2.0f;
+            p.sceneB.fx.modOn = true; p.sceneB.fx.modDepth = 0.35f;
+            p.sceneB.fx.reverbMix = 0.54f; p.sceneB.fx.delayMix = 0.28f;
+            writeIfMissing (p);
+        }
+
+        // 2. Cinematic String Ensemble
+        {
+            SavedPatchRecord p;
+            p.name = "Cinematic String Ensemble";
+            p.category = "Piano + Pads";
+            p.droneKey = 2; // D
+            p.notes = "Lush film-score String Ensemble. Scene A: Legato Chamber Strings + Deep Cello/Bass + Air Violins "
+                      "(Expression Pedal sweeps full orchestral dynamics). Scene B: Epic Full Orchestra Swell. "
+                      "Recommended plugins: Augmented STRINGS / Pocket Strings + SWAM Cello 3 + SWAM Violin 3 + Valhalla VintageVerb.";
+            p.sceneA.activeLayerCount = 4;
+            p.sceneA.layers[0].enabled = true;  p.sceneA.layers[0].volumeDb = -1.0f; p.sceneA.layers[0].exprSwell = true; p.sceneA.layers[0].exprMode = 1;
+            p.sceneA.layers[1].enabled = true;  p.sceneA.layers[1].volumeDb = -2.5f; p.sceneA.layers[1].lowNote = 24; p.sceneA.layers[1].highNote = 55; p.sceneA.layers[1].exprSwell = true; p.sceneA.layers[1].exprMode = 1;
+            p.sceneA.layers[2].enabled = true;  p.sceneA.layers[2].volumeDb = -6.0f; p.sceneA.layers[2].lowNote = 60; p.sceneA.layers[2].highNote = 108; p.sceneA.layers[2].octaveShift = 1; p.sceneA.layers[2].exprSwell = true; p.sceneA.layers[2].exprMode = 1;
+            p.sceneA.layers[3].enabled = false; p.sceneA.layers[3].volumeDb = -4.0f;
+            p.sceneA.fx.eqOn = true; p.sceneA.fx.eqLow = 2.5f; p.sceneA.fx.eqHigh = 1.8f;
+            p.sceneA.fx.reverbOn = true; p.sceneA.fx.reverbType = 1; p.sceneA.fx.reverbDecay = 0.80f; p.sceneA.fx.reverbMix = 0.48f;
+            p.sceneA.fx.delayOn = false;
+
+            p.sceneB = p.sceneA;
+            p.sceneB.layers[0].volumeDb =  0.5f;
+            p.sceneB.layers[1].volumeDb = -0.5f;
+            p.sceneB.layers[2].volumeDb = -2.5f;
+            p.sceneB.layers[3].enabled  = true; p.sceneB.layers[3].volumeDb = -3.0f;
+            p.sceneB.fx.reverbMix = 0.62f; p.sceneB.fx.compOn = true; p.sceneB.fx.compAmt = 0.32f;
+            writeIfMissing (p);
+        }
+
+        // 3. You Are Faithful — Wah Clav & Synth (101 BPM, from Luke's Logic session)
+        {
+            SavedPatchRecord p;
+            p.name = "You Are Faithful — Wah Clav & Synth";
+            p.category = "Band";
+            p.droneKey = 0; // C
+            p.notes = "Built from Luke's 'You Are Faithful' Logic session (101 BPM). Scene A: Signature crunchy Funk Wah Clav "
+                      "+ tight Synth Bass split (C1-B2). Scene B: Adds soaring Synths Lead & Vocoder Pad stack for Chorus! "
+                      "Recommended plugins: Arturia Clavinet V + Soundtoys FilterFreak1 (Envelope Wah) + Analog Lab V.";
+            p.sceneA.activeLayerCount = 4;
+            p.sceneA.layers[0].enabled = true;  p.sceneA.layers[0].volumeDb =  0.5f; p.sceneA.layers[0].fxBusOn = true; p.sceneA.layers[0].fxDelayOn = true; p.sceneA.layers[0].fxReverbOn = true;
+            p.sceneA.layers[1].enabled = false; p.sceneA.layers[1].volumeDb = -4.0f;
+            p.sceneA.layers[2].enabled = false; p.sceneA.layers[2].volumeDb = -1.0f; p.sceneA.layers[2].lowNote = 48; p.sceneA.layers[2].highNote = 108;
+            p.sceneA.layers[3].enabled = true;  p.sceneA.layers[3].volumeDb = -2.0f; p.sceneA.layers[3].lowNote = 24; p.sceneA.layers[3].highNote = 47;
+            p.sceneA.fx.modOn = true; p.sceneA.fx.modType = 2; p.sceneA.fx.modRate = 0.52f; p.sceneA.fx.modDepth = 0.72f; // Funky Auto-Wah / Phaser
+            p.sceneA.fx.driveOn = true; p.sceneA.fx.driveAmt = 0.46f;
+            p.sceneA.fx.eqOn = true; p.sceneA.fx.eqMid = 3.5f; p.sceneA.fx.eqHigh = 2.0f;
+            p.sceneA.fx.delayOn = true; p.sceneA.fx.delayDiv = 1; p.sceneA.fx.delayMix = 0.18f; p.sceneA.fx.delayFdbk = 0.24f;
+            p.sceneA.fx.reverbOn = true; p.sceneA.fx.reverbDecay = 0.35f; p.sceneA.fx.reverbMix = 0.16f;
+            p.sceneA.fx.compOn = true; p.sceneA.fx.compAmt = 0.65f;
+
+            p.sceneB = p.sceneA;
+            p.sceneB.layers[0].volumeDb = -1.0f;
+            p.sceneB.layers[1].enabled  = true; p.sceneB.layers[1].volumeDb = -4.0f;
+            p.sceneB.layers[2].enabled  = true; p.sceneB.layers[2].volumeDb =  0.5f;
+            p.sceneB.fx.delayMix = 0.30f; p.sceneB.fx.reverbMix = 0.26f;
+            writeIfMissing (p);
+        }
+
+        // 4. Smoke & Mirrors — Signature Wah Clav & Grit
+        {
+            SavedPatchRecord p;
+            p.name = "Smoke & Mirrors — Signature Wah Clav";
+            p.category = "80s / Funk";
+            p.droneKey = 4; // E
+            p.notes = "Luke's signature Wah Clav live patch. Scene A: Percussive Envelope-Wah Clavinet layered with warm "
+                      "Stage-73 EP body. Scene B: Overdriven Wah Clav Lead + gritty B-3 Organ + Sub punch! "
+                      "Recommended plugins: Arturia Clavinet V + FilterFreak1/2 (Auto-Wah) + Stage-73 V2 + B-3 V2.";
+            p.sceneA.activeLayerCount = 4;
+            p.sceneA.layers[0].enabled = true;  p.sceneA.layers[0].volumeDb =  0.5f; p.sceneA.layers[0].fxBusOn = true;
+            p.sceneA.layers[1].enabled = true;  p.sceneA.layers[1].volumeDb = -6.5f;
+            p.sceneA.layers[2].enabled = false; p.sceneA.layers[2].volumeDb = -3.0f;
+            p.sceneA.layers[3].enabled = false; p.sceneA.layers[3].volumeDb = -3.5f; p.sceneA.layers[3].lowNote = 24; p.sceneA.layers[3].highNote = 47;
+            p.sceneA.fx.modOn = true; p.sceneA.fx.modType = 2; p.sceneA.fx.modRate = 0.58f; p.sceneA.fx.modDepth = 0.78f;
+            p.sceneA.fx.driveOn = true; p.sceneA.fx.driveAmt = 0.54f;
+            p.sceneA.fx.eqOn = true; p.sceneA.fx.eqMid = 4.2f; p.sceneA.fx.eqHigh = 2.4f;
+            p.sceneA.fx.reverbOn = true; p.sceneA.fx.reverbDecay = 0.30f; p.sceneA.fx.reverbMix = 0.14f;
+            p.sceneA.fx.compOn = true; p.sceneA.fx.compAmt = 0.72f;
+
+            p.sceneB = p.sceneA;
+            p.sceneB.layers[2].enabled = true; p.sceneB.layers[2].volumeDb = -2.5f;
+            p.sceneB.layers[3].enabled = true; p.sceneB.layers[3].volumeDb = -3.0f;
+            p.sceneB.fx.driveAmt = 0.68f; p.sceneB.fx.delayOn = true; p.sceneB.fx.delayMix = 0.22f;
+            writeIfMissing (p);
+        }
+    }
+
     inline std::vector<SavedPatchRecord> listPatches (const juce::String& categoryFilter = {},
                                                       const juce::File& dirOverride = {})
     {
+        if (! dirOverride.isDirectory())
+            ensureFactoryGoToPatches();
         std::vector<SavedPatchRecord> res;
         auto dir = dirOverride.isDirectory() ? dirOverride : getPatchesDir();
         if (! dir.isDirectory()) return res;

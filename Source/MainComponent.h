@@ -24,6 +24,7 @@
 #include "StudioWelcomeOverlay.h"
 #include "ClickSettings.h"
 #include "StudioRemoteServer.h"
+#include "StudioMidiMapper.h"
 
 #include <atomic>
 #include <set>
@@ -513,6 +514,9 @@ private:
     juce::SpinLock hwMixerCcLock;
     std::vector<HwMixerCcEvent> hwMixerCcPending;
     void autoConnectLaunchControlXl();
+    void openMidiMapperWindow();
+    StudioMidiMapEngine studioMidiMapper;
+    std::unique_ptr<juce::DocumentWindow> midiMapperWindow;
     void duplicateSelectedTrack();
     void deleteSelectedTrack();
     void toggleZoomToFit();

@@ -88,6 +88,7 @@ namespace
         kTrackDelete,
         kNavSetLocators,
         kNavZoomToFit,
+        kMixMidiMapper,
         kTrackRename,
         kTrackToggleMute,
         kTrackToggleSolo,
@@ -648,6 +649,7 @@ void MainComponent::destroyWorkspaceViews()
         boundMasterMeasurer->removeClient (masterMeterClient);
         boundMasterMeasurer = nullptr;
     }
+    midiMapperWindow.reset();
     detachedMixerWindow.reset();
     inspectorView.reset();
     timelineView.reset();
@@ -1682,6 +1684,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kViewOpenMixerWindow,    "Open Mixer Window (Secondary Screen)   Cmd+2");
         m.addItem (kTrackOpenEq,            "Open Channel EQ   Cmd+E");
         m.addItem (kViewToggleAutomation,   "Show Automation   A", true, timelineView->isAutomationVisible());
+        m.addItem (kMixMidiMapper,          "MIDI Controller & Learn Mapping (Launch Control XL)...   Cmd+M");
         m.addSeparator();
         {
             juce::PopupMenu plugMenu;
@@ -2055,6 +2058,7 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kTrackDelete:        deleteSelectedTrack(); break;
         case kNavSetLocators:     timelineView->setCycleToSelectedClip(); updateToolbarStates(); break;
         case kNavZoomToFit:       toggleZoomToFit(); break;
+        case kMixMidiMapper:      openMidiMapperWindow(); break;
         case kTrackRename:        timelineView->beginRenameTrack (selectedTrackIdx); break;
         case kTrackToggleMute:    if (curTrack) { curTrack->setMute (! curTrack->isMuted (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackToggleSolo:    if (curTrack) { curTrack->setSolo (! curTrack->isSolo (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
@@ -2623,6 +2627,32 @@ void MainComponent::toggleZoomToFit()
     zoomToFitActive = true;
 }
 
+void MainComponent::openMidiMapperWindow()
+{
+    if (edit == nullptr) return;
+    struct MidiMapWin : public juce::DocumentWindow
+    {
+        MidiMapWin() : juce::DocumentWindow ("MIDI Controller & Learn Mapping (Ableton-Style)",
+                                             TabLogicTheme::kForestBg, juce::DocumentWindow::allButtons)
+        {
+            setUsingNativeTitleBar (true);
+            setResizable (true, true);
+        }
+        ~MidiMapWin() override { setLookAndFeel (nullptr); }
+        void closeButtonPressed() override { setVisible (false); }
+    };
+
+    auto* panel = new StudioMidiMapperPanel (studioMidiMapper, *edit, selectedTrackIdx);
+    panel->setLookAndFeel (&lookAndFeel);
+    midiMapperWindow = std::make_unique<MidiMapWin>();
+    midiMapperWindow->setLookAndFeel (&lookAndFeel);
+    midiMapperWindow->setContentOwned (panel, true);
+    midiMapperWindow->centreWithSize (860, 560);
+    midiMapperWindow->setVisible (true);
+    midiMapperWindow->toFront (true);
+    syncStatusLabel.setText ("Opened Ableton-Style MIDI Controller & Learn Mapping (Cmd+M)", juce::dontSendNotification);
+}
+
 void MainComponent::autoConnectLaunchControlXl()
 {
     auto& dm = engine.getDeviceManager().deviceManager;
@@ -2639,28 +2669,23 @@ void MainComponent::autoConnectLaunchControlXl()
 
 void MainComponent::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message)
 {
-    if (message.isController() && source != nullptr)
+    if (message.isController())
     {
-        const auto srcName = source->getName().toLowerCase();
-        if (srcName.contains ("launch control") || srcName.contains ("lcxl") || srcName.contains ("novation"))
+        const bool isLcxl = (source != nullptr) && [&]
         {
-            const int cc = message.getControllerNumber();
-            const int val = message.getControllerValue();
-            int trackIdx = -1;
-            int kind = -1;
-            if (cc >= 77 && cc <= 84)      { trackIdx = cc - 77; kind = 0; } // Faders 1-8 -> Track 1-8 Volume!
-            else if (cc >= 49 && cc <= 56) { trackIdx = cc - 49; kind = 1; } // Bottom Knobs 1-8 -> Track 1-8 Pan!
-            else if (cc >= 13 && cc <= 20) { trackIdx = cc - 13; kind = 2; } // Top Knobs 1-8 -> Bus 1 Send!
-            else if (cc >= 29 && cc <= 36) { trackIdx = cc - 29; kind = 3; } // Mid Knobs 1-8 -> Bus 2 Send!
+            const auto s = source->getName().toLowerCase();
+            return s.contains ("launch control") || s.contains ("lcxl") || s.contains ("novation");
+        }();
 
-            if (trackIdx >= 0 && kind >= 0)
-            {
-                const juce::SpinLock::ScopedLockType sl (hwMixerCcLock);
-                hwMixerCcPending.push_back ({ trackIdx, kind, val });
-                if (hwMixerCcPending.size() > 128)
-                    hwMixerCcPending.erase (hwMixerCcPending.begin());
+        // Always route through StudioMidiMapEngine when Learning is armed OR when controller is Launch Control XL / mapped CC!
+        if (studioMidiMapper.isLearning() || isLcxl)
+        {
+            bool learnedNew = false;
+            if (studioMidiMapper.handleIncomingCc (message.getControllerNumber(),
+                                                   message.getChannel(),
+                                                   message.getControllerValue(),
+                                                   learnedNew))
                 return;
-            }
         }
     }
 
@@ -3178,63 +3203,15 @@ void MainComponent::timerCallback()
         }
     }
 
-    // Drain Novation Launch Control XL hardware fader/knob CC events straight onto Track 1-8 faders, pan & sends!
+    // Drain Ableton-style StudioMidiMapEngine events (Novation Launch Control XL faders/knobs + custom learned plugin knobs!)
     {
-        std::vector<HwMixerCcEvent> ccBatch;
+        const auto events = studioMidiMapper.drainPendingEvents();
+        if (! events.empty() && edit != nullptr)
         {
-            const juce::SpinLock::ScopedLockType sl (hwMixerCcLock);
-            if (! hwMixerCcPending.empty())
-                ccBatch.swap (hwMixerCcPending);
-        }
-        if (! ccBatch.empty() && edit != nullptr)
-        {
-            auto tracks = TrackSendsState::getMusicalTracks (*edit);
             bool touchedMix = false;
-            for (const auto& ev : ccBatch)
-            {
-                if (ev.trackIdx < 0 || ev.trackIdx >= tracks.size()) continue;
-                auto* tr = tracks[ev.trackIdx];
-                if (tr == nullptr) continue;
-
-                if (ev.kind == 0) // Volume Fader (0 = -60dB, ~100 = 0.0 dB unity detent, 127 = +6 dB)
-                {
-                    float db = -60.0f;
-                    if (ev.value <= 0) db = -60.0f;
-                    else if (ev.value >= 99 && ev.value <= 101) db = 0.0f;
-                    else if (ev.value < 100)
-                        db = -60.0f * (1.0f - std::pow (static_cast<float> (ev.value) / 100.0f, 0.58f));
-                    else
-                        db = 6.0f * (static_cast<float> (ev.value - 100) / 27.0f);
-
-                    if (auto* vp = tr->getVolumePlugin())
-                    {
-                        vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, db));
-                        touchedMix = true;
-                    }
-                }
-                else if (ev.kind == 1) // Pan Knob (-1..+1, center snap at 62..65)
-                {
-                    const float pan = (ev.value >= 62 && ev.value <= 65)
-                                          ? 0.0f
-                                          : juce::jlimit (-1.0f, 1.0f, (static_cast<float> (ev.value) / 127.0f) * 2.0f - 1.0f);
-                    if (auto* vp = tr->getVolumePlugin())
-                    {
-                        vp->setPan (pan);
-                        touchedMix = true;
-                    }
-                }
-                else if (ev.kind == 2 || ev.kind == 3) // Bus 1 / Bus 2 Send
-                {
-                    const int busSlot = (ev.kind == 2) ? 0 : 1;
-                    const double sDb = (ev.value <= 1) ? -60.0 : (-48.0 + (static_cast<double> (ev.value) / 127.0) * 48.0);
-                    auto st = TrackSendsState::loadFromTrack (*tr);
-                    st.slots[static_cast<size_t> (busSlot)].busIndex = busSlot;
-                    st.slots[static_cast<size_t> (busSlot)].enabled  = (ev.value > 1);
-                    st.slots[static_cast<size_t> (busSlot)].gainDb   = sDb;
-                    TrackSendsState::saveToTrack (*tr, st);
+            for (const auto& ev : events)
+                if (StudioMidiMapEngine::applyEventToEdit (*edit, ev))
                     touchedMix = true;
-                }
-            }
             if (touchedMix)
             {
                 if (inspectorView) inspectorView->refreshFromEdit();
@@ -4938,6 +4915,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (key.getKeyCode() == juce::KeyPress::backspaceKey)
         {
             deleteSelectedTrack();
+            return true;
+        }
+        if (c == 'm' && ! key.getModifiers().isShiftDown() && ! key.getModifiers().isAltDown())
+        {
+            openMidiMapperWindow();
             return true;
         }
         if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
