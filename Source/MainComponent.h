@@ -513,6 +513,12 @@ private:
     juce::SpinLock hwMixerCcLock;
     std::vector<HwMixerCcEvent> hwMixerCcPending;
     void autoConnectLaunchControlXl();
+    void duplicateSelectedTrack();
+    void deleteSelectedTrack();
+    void toggleZoomToFit();
+    bool zoomToFitActive = false;
+    double savedZoomVisibleBars = 12.0;
+    double savedZoomScrollSec = 0.0;
     te::MPESourceID typingMidiSourceId = te::createUniqueMPESourceID();
     juce::String selectedMidiInputName = "All MIDI Ins";
     std::unique_ptr<MusicalTypingWindow> musicalTypingWindow;

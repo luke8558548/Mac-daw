@@ -82,6 +82,12 @@ namespace
         kEditTransposeDown,
         // Track
         kTrackNew = 300,
+        kTrackNewAudio,
+        kTrackNewSoftwareInst,
+        kTrackDuplicate,
+        kTrackDelete,
+        kNavSetLocators,
+        kNavZoomToFit,
         kTrackRename,
         kTrackToggleMute,
         kTrackToggleSolo,
@@ -1383,7 +1389,7 @@ void MainComponent::onRevertToSaved()
 }
 
 //==============================================================================
-// Native macOS Menu Bar — Exact Logic Pro 11 Order:
+// Native macOS Menu Bar — Deep Exact Logic Pro 11 Order & Submenu Hierarchy:
 // File | Edit | Track | Navigate | Record | Mix | View | Window | Help
 juce::StringArray MainComponent::getMenuBarNames()
 {
@@ -1395,9 +1401,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     juce::PopupMenu m;
     if (menuName == "File")
     {
-        m.addSectionHeader ("PROJECT");
         m.addItem (kFileNewProject,    "New   Shift+Cmd+N");
-        m.addItem (kFileWelcomeHub,    "New from Template / Welcome Hub...");
+        m.addItem (kFileWelcomeHub,    "New from Template...");
         {
             juce::PopupMenu rigTplMenu;
             rigTplMenu.addItem (kFileTemplateHomeClarett,     "Home Studio - Focusrite Clarett 8PreX (Vox + Guitar + Keys + Bass)");
@@ -1436,13 +1441,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
             recentMenu.addItem (kFileClearRecent, "Clear Menu");
         }
         m.addSubMenu ("Open Recent", recentMenu);
-        m.addItem (kFileCloseProject,  "Close Project");
-
         m.addSeparator();
-        m.addItem (kFileSaveSync,       "Save & Sync   Cmd+S");
-        m.addItem (kFileSaveAs,         "Save As...   Shift+Cmd+S");
-        m.addItem (kFileSaveTemplate,   "Save as Template...");
-        m.addItem (kFileCollectAllSave, "Collect All & Save (Consolidate Audio)...");
+
+        m.addItem (kFileCloseProject,  "Close Project");
+        m.addItem (kFileSaveSync,      "Save   Cmd+S");
+        m.addItem (kFileSaveAs,        "Save As...   Shift+Cmd+S");
+        m.addItem (kFileSaveTemplate,  "Save as Template...");
 
         juce::PopupMenu revertMenu;
         revertMenu.addItem (kFileRevertSaved, "Saved Revision (Reload from Disk)");
@@ -1455,33 +1459,50 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
             for (int bi = 0; bi < juce::jmin (10, cachedBackups.size()); ++bi)
                 revertMenu.addItem (kFileBackupBase + bi, "Backup: " + cachedBackups[bi].getFileNameWithoutExtension());
         }
-        m.addSubMenu ("Revert To", revertMenu);
+        m.addSubMenu ("Revert to", revertMenu);
 
         m.addSeparator();
-        juce::PopupMenu importMenu;
-        importMenu.addItem (kFileAutoMigrateLogic, "1-Click Auto-Migrate Logic Project (Argus Verified)...");
-        importMenu.addItem (kFileImportLogic,      "Logic Pro Project (.logicx / Stems Folder)...");
-        importMenu.addItem (kFileMapLogicPlugins,  "Map Extracted Logic Plugins to Tracks...",
-                            edit != nullptr && ! LogicChannelStripImporter::listExtractedProjectPresets (*edit).empty());
-        importMenu.addItem (kFileImportMedia,      "Audio / MIDI File...");
-        importMenu.addItem (kFilePullMix,          "Prosody Touch Mix (.lukedaw)");
-        m.addSubMenu ("Import", importMenu);
+        {
+            juce::PopupMenu projSet;
+            projSet.addItem (kFileAudioSettings,  "Audio / MIDI Settings...   Cmd+,");
+            projSet.addItem (kFileCollectAllSave, "Consolidate / Collect All & Save...");
+            projSet.addItem (kFileAudioPool,      "Clean Up Unused Audio Files...");
+            projSet.addItem (kFileStudioNotes,    "Project & Track Notes...");
+            m.addSubMenu ("Project Settings", projSet);
+        }
 
-        juce::PopupMenu bounceMenu;
-        bounceMenu.addItem (kFileBounceWav,      "Project or Section (WAV / FLAC / -14 LUFS)...   Cmd+B");
-        bounceMenu.addSeparator();
-        bounceMenu.addItem (kFileExportStemsWet, "All Tracks as Audio Files (24-bit WAV, With FX)...");
-        bounceMenu.addItem (kFileExportStemsDry, "All Tracks as Audio Files (24-bit WAV, Dry)...");
-        bounceMenu.addSeparator();
-        bounceMenu.addItem (kFileExportMidiAll,   "Full Arrangement as MIDI File (.mid)...");
-        bounceMenu.addItem (kFileExportMidiTrack, "Selected Track as MIDI File (.mid)...");
-        bounceMenu.addSeparator();
-        bounceMenu.addItem (kFileSaveSync,       "Export Package for Prosody Touch (.lukedaw)");
-        m.addSubMenu ("Bounce / Export", bounceMenu);
-
-        m.addItem (kFileSendToLive,    "Send Song to Prosody Stage (Live App)...");
         m.addSeparator();
-        m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
+        {
+            juce::PopupMenu importMenu;
+            importMenu.addItem (kFileAutoMigrateLogic, "1-Click Logic Pro Project Migration (Argus Verified)...");
+            importMenu.addItem (kFileImportLogic,      "Logic Pro Project (.logicx / Stems Folder)...");
+            importMenu.addItem (kFileMapLogicPlugins,  "Map Extracted Logic Plug-ins to Tracks...",
+                                edit != nullptr && ! LogicChannelStripImporter::listExtractedProjectPresets (*edit).empty());
+            importMenu.addSeparator();
+            importMenu.addItem (kFileImportMedia,      "Audio / MIDI File...");
+            importMenu.addItem (kFilePullMix,          "Prosody Touch Mix (.lukedaw)");
+            m.addSubMenu ("Import", importMenu);
+        }
+        {
+            juce::PopupMenu exportMenu;
+            exportMenu.addItem (kFileExportStemsWet,  "All Tracks as Audio Files (With FX)...");
+            exportMenu.addItem (kFileExportStemsDry,  "All Tracks as Audio Files (Dry)...");
+            exportMenu.addSeparator();
+            exportMenu.addItem (kFileExportMidiAll,   "All MIDI Tracks as MIDI File (.mid)...");
+            exportMenu.addItem (kFileExportMidiTrack, "Selection as MIDI File (.mid)...");
+            exportMenu.addSeparator();
+            exportMenu.addItem (kFileSaveSync,        "Package for Prosody Touch (.lukedaw)");
+            exportMenu.addItem (kFileSendToLive,      "Send Song to Prosody Stage (Live App)...");
+            m.addSubMenu ("Export", exportMenu);
+        }
+        {
+            juce::PopupMenu bounceMenu;
+            bounceMenu.addItem (kFileBounceWav,      "Project or Section...   Cmd+B");
+            bounceMenu.addItem (kTrackBounceInPlace, "Track in Place...   Ctrl+B");
+            m.addSubMenu ("Bounce", bounceMenu);
+        }
+        m.addSeparator();
+        m.addItem (kFileRevealSync,    "Reveal Project in Finder");
     }
     else if (menuName == "Edit")
     {
@@ -1489,98 +1510,127 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kEditRedo,            "Redo   Cmd+Shift+Z",   edit->getUndoManager().canRedo());
         m.addItem (kEditUndoHistory,     "Undo History...");
         m.addSeparator();
+        m.addItem (kTrackDuplicateClip,  "Repeat Regions (Duplicate)");
+        m.addItem (kTrackDeleteClip,     "Delete   Backspace");
         m.addItem (kEditSelectAllNotes,  "Select All Notes in Editor   Cmd+A");
-        m.addItem (kTrackDuplicateClip,  "Duplicate Selected Region");
-        m.addItem (kTrackDeleteClip,     "Delete Selected Region   Backspace");
         m.addSeparator();
-        m.addItem (kEditSplitAtPlayhead, "Split Regions at Playhead   Cmd+T");
-        m.addItem (kEditGlueClips,       "Join / Glue MIDI Regions   Cmd+J");
-        m.addItem (kTrackLoopClip,       "Loop Selected Region   L");
+        {
+            juce::PopupMenu splitMenu;
+            splitMenu.addItem (kEditSplitAtPlayhead, "Regions at Playhead   Cmd+T");
+            m.addSubMenu ("Split", splitMenu);
+        }
+        {
+            juce::PopupMenu joinMenu;
+            joinMenu.addItem (kEditGlueClips, "Regions (Glue MIDI)   Cmd+J");
+            m.addSubMenu ("Join", joinMenu);
+        }
+        {
+            juce::PopupMenu trimMenu;
+            trimMenu.addItem (kEditStripSilence, "Remove Silence from Audio Region");
+            m.addSubMenu ("Trim", trimMenu);
+        }
+        m.addItem (kTrackLoopClip,       "Loop Regions   L");
         m.addItem (kEditNormalizeClip,   "Normalize Region Gain (-1.0 dB Peak)");
-        m.addItem (kEditStripSilence,    "Remove Silence from Audio Region");
         m.addItem (kEditTabTransient,    "Move to Next Transient   Tab");
         m.addSeparator();
-        juce::PopupMenu xform;
-        xform.addItem (kEditTimeQuantize,     "Quantize Timing   Q");
-        xform.addItem (kEditScaleQuantize,    "Snap to Scale");
-        xform.addItem (kEditForceLegato,      "Force Legato");
-        xform.addItem (kEditHumanizeVelocity, "Humanize (Timing + Velocity)");
-        xform.addSeparator();
-        xform.addItem (kMidiFixedVel100,      "Fixed Velocity (100)");
-        xform.addItem (kMidiHalfSpeed,        "Half Speed (0.5x)");
-        xform.addItem (kMidiDoubleSpeed,      "Double Speed (2x)");
-        xform.addItem (kMidiReverse,          "Reverse Notes");
-        xform.addItem (kMidiInvert,           "Invert Pitch");
-        xform.addSeparator();
-        xform.addItem (kMidiTranspSemiUp,     "Transpose +1 Semitone   Opt+Up");
-        xform.addItem (kMidiTranspSemiDown,   "Transpose -1 Semitone   Opt+Down");
-        xform.addItem (kEditTransposeUp,      "Transpose +1 Octave   Cmd+Shift+Up");
-        xform.addItem (kEditTransposeDown,    "Transpose -1 Octave   Cmd+Shift+Down");
-        m.addSubMenu ("MIDI Transform", xform);
+        {
+            juce::PopupMenu xform;
+            xform.addItem (kEditTimeQuantize,     "Quantize Timing   Q");
+            xform.addItem (kEditScaleQuantize,    "Snap to Scale");
+            xform.addItem (kEditForceLegato,      "Force Legato");
+            xform.addItem (kEditHumanizeVelocity, "Humanize (Timing + Velocity)");
+            xform.addSeparator();
+            xform.addItem (kMidiFixedVel100,      "Fixed Velocity (100)");
+            xform.addItem (kMidiHalfSpeed,        "Half Speed (0.5x)");
+            xform.addItem (kMidiDoubleSpeed,      "Double Speed (2x)");
+            xform.addItem (kMidiReverse,          "Reverse Notes");
+            xform.addItem (kMidiInvert,           "Invert Pitch");
+            xform.addSeparator();
+            xform.addItem (kMidiTranspSemiUp,     "Transpose +1 Semitone   Opt+Up");
+            xform.addItem (kMidiTranspSemiDown,   "Transpose -1 Semitone   Opt+Down");
+            xform.addItem (kEditTransposeUp,      "Transpose +1 Octave   Cmd+Shift+Up");
+            xform.addItem (kEditTransposeDown,    "Transpose -1 Octave   Cmd+Shift+Down");
+            m.addSubMenu ("MIDI Transform", xform);
+        }
     }
     else if (menuName == "Track")
     {
-        m.addItem (kTrackNew,           "New Tracks...   Cmd+N");
-        m.addItem (kTrackRename,        "Rename Track...   Shift+Return");
+        m.addItem (kTrackNew,             "New Tracks...   Cmd+N");
+        m.addItem (kTrackNewAudio,        "New Audio Track   Opt+Cmd+A");
+        m.addItem (kTrackNewSoftwareInst, "New Software Instrument Track   Opt+Cmd+S");
+        m.addItem (kTrackDuplicate,       "New Track with Duplicate Settings   Cmd+D");
         m.addSeparator();
-        m.addItem (kTrackToggleMute,    "Mute Track   M");
-        m.addItem (kTrackToggleSolo,    "Solo Track   S");
-        m.addItem (kTrackFreezeToggle,  "Freeze / Unfreeze Track");
-        m.addItem (kTrackBounceInPlace, "Bounce Track in Place...   Ctrl+B");
-        m.addItem (kTrackCreateStack,   "Create Summing Stack (Group Bus)");
-        m.addItem (kTrackPackTakes,     "Pack Take Folder");
-        m.addItem (kTrackCrossfadeAudio,"Apply Equal-Power Crossfades");
+        m.addItem (kTrackDelete,          "Delete Track   Cmd+Backspace");
+        m.addItem (kTrackRename,          "Rename Track...   Shift+Return");
         m.addSeparator();
-
-        juce::PopupMenu verSub;
-        verSub.addItem (kTrackVersionNewEmpty,  "New Empty Track Alternative");
-        verSub.addItem (kTrackVersionDuplicate, "Duplicate Track Alternative");
-        m.addSubMenu ("Track Alternatives", verSub);
-
-        juce::PopupMenu fxMenu;
-        fxMenu.addItem (kMidiFxArp8,       "Arpeggiator (1/8 Up)");
-        fxMenu.addItem (kMidiFxArp16,      "Arpeggiator (1/16 Up)");
-        fxMenu.addItem (kMidiFxChordMaj,   "Chord Trigger (Major Triad)");
-        fxMenu.addItem (kMidiFxChordMin,   "Chord Trigger (Minor Triad)");
-        fxMenu.addItem (kMidiFxTranspUp,   "Transposer (+1 Octave)");
-        fxMenu.addItem (kMidiFxTranspDown, "Transposer (-1 Octave)");
-        fxMenu.addSeparator();
-        fxMenu.addItem (kMidiFxRemove,     "Remove Track MIDI FX");
-        m.addSubMenu ("MIDI FX", fxMenu);
-
-        juce::PopupMenu modSub;
-        modSub.addItem (kTrackModDuck,    "1/4 Sidechain Pump (Ducking)");
-        modSub.addItem (kTrackModBreathe, "Slow Breathe LFO (2-Bar Swell)");
-        modSub.addItem (kTrackModPulse,   "1/8 Rhythmic Pulse");
-        modSub.addSeparator();
-        modSub.addItem (kTrackModRemove,  "Remove Modulator");
-        m.addSubMenu ("Modulator", modSub);
-
+        m.addItem (kTrackCreateStack,     "Create Track Stack (Summing Bus)");
+        m.addItem (kTrackPackTakes,       "Pack Take Folder");
+        {
+            juce::PopupMenu verSub;
+            verSub.addItem (kTrackVersionNewEmpty,  "New");
+            verSub.addItem (kTrackVersionDuplicate, "Duplicate");
+            m.addSubMenu ("Track Alternatives", verSub);
+        }
         m.addSeparator();
+        m.addItem (kTrackToggleMute,      "Mute   M");
+        m.addItem (kTrackToggleSolo,      "Solo   S");
+        m.addItem (kTrackFreezeToggle,    "Freeze / Unfreeze Track");
+        m.addItem (kTrackCrossfadeAudio,  "Apply Equal-Power Crossfades");
+        m.addSeparator();
+        {
+            juce::PopupMenu fxMenu;
+            fxMenu.addItem (kMidiFxArp8,       "Arpeggiator (1/8 Up)");
+            fxMenu.addItem (kMidiFxArp16,      "Arpeggiator (1/16 Up)");
+            fxMenu.addItem (kMidiFxChordMaj,   "Chord Trigger (Major Triad)");
+            fxMenu.addItem (kMidiFxChordMin,   "Chord Trigger (Minor Triad)");
+            fxMenu.addItem (kMidiFxTranspUp,   "Transposer (+1 Octave)");
+            fxMenu.addItem (kMidiFxTranspDown, "Transposer (-1 Octave)");
+            fxMenu.addSeparator();
+            fxMenu.addItem (kMidiFxRemove,     "Remove MIDI FX");
+            m.addSubMenu ("MIDI FX", fxMenu);
+        }
+        {
+            juce::PopupMenu modSub;
+            modSub.addItem (kTrackModDuck,    "1/4 Sidechain Pump (Ducking)");
+            modSub.addItem (kTrackModBreathe, "Slow Breathe LFO (2-Bar Swell)");
+            modSub.addItem (kTrackModPulse,   "1/8 Rhythmic Pulse");
+            modSub.addSeparator();
+            modSub.addItem (kTrackModRemove,  "Remove Modulator");
+            m.addSubMenu ("Modulator", modSub);
+        }
         ProsodyPluginRacks::addRacksSubMenu (m, kTrackRackBase, true);
-        m.addItem (kTrackSavePreset,       "Save Channel Strip Setting...");
-        m.addItem (kTrackLoadPreset,       "Load Channel Strip Setting...");
-        m.addItem (kTrackImportLogicStrip, "Import Logic Channel Strip (.cst / .patch)...");
-        m.addItem (kTrackClearPlugins,     "Reset Channel Strip (Remove Plugins)");
+        {
+            juce::PopupMenu csMenu;
+            csMenu.addItem (kTrackSavePreset,       "Save Channel Strip Setting as...");
+            csMenu.addItem (kTrackLoadPreset,       "Load Channel Strip Setting...");
+            csMenu.addItem (kTrackImportLogicStrip, "Import Logic Channel Strip (.cst / .patch)...");
+            csMenu.addSeparator();
+            csMenu.addItem (kTrackClearPlugins,     "Reset Channel Strip");
+            m.addSubMenu ("Channel Strip Setting", csMenu);
+        }
     }
     else if (menuName == "Navigate")
     {
-        m.addItem (kTransPlayStop,          "Play / Stop   Space");
-        m.addItem (kTransRewind,            "Go to Beginning (Bar 1)   Return");
-        m.addItem (kTransCycle,             "Cycle Mode   C", true, edit->getTransport().looping.get());
+        m.addItem (kTransPlayStop,          "Play or Stop   Space");
+        m.addItem (kTransRewind,            "Go to Beginning   Return");
+        m.addSeparator();
+        m.addItem (kTransCycle,             "Cycle   C", true, edit->getTransport().looping.get());
+        m.addItem (kNavSetLocators,         "Set Locators by Regions   Cmd+U");
         m.addSeparator();
         m.addItem (kViewQuickTrackJump,     "Go to Track...   Cmd+J");
-        m.addItem (kViewAddMarker,          "Create Marker at Playhead   M");
-        m.addItem (kViewToggleCatchPlayhead,"Catch Playhead Position", true, pianoRollView->isCatchEnabled());
+        m.addItem (kViewAddMarker,          "Create Marker   M");
+        m.addItem (kViewToggleCatchPlayhead,"Auto-Scroll / Catch Playhead", true, pianoRollView->isCatchEnabled());
         m.addSeparator();
+        m.addItem (kNavZoomToFit,           "Zoom to Fit Selection or All   Z");
         m.addItem (kTransBpmUp,             "Increase Tempo (+1 BPM)");
         m.addItem (kTransBpmDown,           "Decrease Tempo (-1 BPM)");
     }
     else if (menuName == "Record")
     {
         m.addItem (kTransRecord,     "Record   R");
-        m.addItem (kMidiCaptureLast, "Capture Recording (MIDI)   Shift+R");
+        m.addItem (kMidiCaptureLast, "Capture Recording   Shift+R");
         m.addSeparator();
+        m.addItem (kTransAutoPunch,  "Auto-Punch Mode   Cmd+Opt+P", true, edit->recordingPunchInOut.get());
         {
             const auto ov = TabLogicAudioRecording::getAudioOverlapMode (*edit);
             juce::PopupMenu ovMenu;
@@ -1592,19 +1642,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
                             true, ov == TabLogicAudioRecording::AudioOverlapMode::Replace);
             m.addSubMenu ("Overlapping Audio Recordings", ovMenu);
         }
-        m.addItem (kTransAutoPunch,              "Auto-Punch Mode   Cmd+Opt+P", true, edit->recordingPunchInOut.get());
-        m.addItem (kTransReturnToLocateAfterRec, "Return Playhead to Last Locate After Record", true, returnToLocateAfterRec);
-        m.addItem (kTransLowLatency,             "Low Latency Monitoring Mode", true, lowLatencyMode);
+        m.addItem (kTransReturnToLocateAfterRec, "Return Playhead to Last Locate After Recording", true, returnToLocateAfterRec);
         m.addSeparator();
-
-        auto* metro = TabLogicClick::getOrCreateMetronome (*edit);
-        const auto cs = metro != nullptr ? metro->getSettings() : TabLogicClickSettings::load();
-        m.addItem (kTransClick,         "Metronome Click   K", true, cs.enabled);
-        m.addItem (kTransClickSettings, "Metronome Settings...");
 
         const auto curCi = edit->getCountInMode();
         juce::PopupMenu ciMenu;
-        ciMenu.addItem (kTransCountIn,       "Count-In On/Off   Shift+K", true, curCi != te::Edit::CountIn::none);
+        ciMenu.addItem (kTransCountIn,       "Count-In   Shift+K", true, curCi != te::Edit::CountIn::none);
         ciMenu.addSeparator();
         ciMenu.addItem (kTransCountInOff,    "None",    true, curCi == te::Edit::CountIn::none);
         ciMenu.addItem (kTransCountIn1Beat,  "1 Beat",  true, curCi == te::Edit::CountIn::oneBeat);
@@ -1613,6 +1656,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         ciMenu.addItem (kTransCountIn2Bars,  "2 Bars",  true, curCi == te::Edit::CountIn::twoBar);
         m.addSubMenu ("Count-In", ciMenu);
 
+        auto* metro = TabLogicClick::getOrCreateMetronome (*edit);
+        const auto cs = metro != nullptr ? metro->getSettings() : TabLogicClickSettings::load();
+        m.addItem (kTransClick,         "Metronome Click   K", true, cs.enabled);
+        m.addItem (kTransClickSettings, "Metronome Settings...");
+        m.addSeparator();
+        m.addItem (kTransLowLatency,    "Low Latency Monitoring Mode", true, lowLatencyMode);
         m.addSeparator();
         juce::PopupMenu inMenu;
         inMenu.addItem (kMidiInputBase, "All MIDI Ins", true, selectedMidiInputName == "All MIDI Ins");
@@ -1630,21 +1679,31 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     else if (menuName == "Mix")
     {
         m.addItem (kViewToggleMixer,        "Show Mixer   X", true, activeBottomPane == BottomPane::Mixer);
-        m.addItem (kViewOpenMixerWindow,    "Open Separate Mixer Window (Dual Screen)   Cmd+2");
+        m.addItem (kViewOpenMixerWindow,    "Open Mixer Window (Secondary Screen)   Cmd+2");
         m.addItem (kTrackOpenEq,            "Open Channel EQ   Cmd+E");
+        m.addItem (kViewToggleAutomation,   "Show Automation   A", true, timelineView->isAutomationVisible());
         m.addSeparator();
-        m.addItem (kPlugQuickSearch,        "Quick Search Plug-ins...   Ctrl+Cmd+P");
-        m.addItem (kPlugBrowse,             "Plug-in Browser");
-        m.addItem (kPlugScan,               "Scan AU + VST3 Plug-ins...");
-        m.addItem (kPlugSaveState,          "Save Track Plug-in State (.xml)");
-        m.addItem (kPlugLoadState,          "Load Track Plug-in State (.xml)");
-        m.addSeparator();
-        m.addItem (kTrackSetupCueMix,       "Setup Artist Cue / Headphone Mix (Bus 3)");
-        m.addItem (kTrackToggleMono,        "Control Room: MONO Check", true, ProsodyProStudio::isMasterMono (*edit));
-        m.addItem (kTrackToggleDim,         "Control Room: DIM (-20 dB)", true, ProsodyProStudio::isMasterDim (*edit));
-        m.addItem (kViewLoadReferenceTrack, "Load Reference Track for Master A/B...");
-        m.addItem (kViewToggleReferenceAB,  "Toggle Reference Track A/B", refAudioBuffer.getNumSamples() > 0, refAbActive.load());
-        m.addItem (kViewSpectralClash,      "Spectral Clash Overlay (Track A vs Track B)...");
+        {
+            juce::PopupMenu plugMenu;
+            plugMenu.addItem (kPlugQuickSearch, "Quick Search Plug-ins...   Ctrl+Cmd+P");
+            plugMenu.addItem (kPlugBrowse,      "Plug-in Browser");
+            plugMenu.addItem (kPlugScan,        "Scan AU + VST3 Plug-ins...");
+            plugMenu.addSeparator();
+            plugMenu.addItem (kPlugSaveState,   "Save Track Plug-in State (.xml)");
+            plugMenu.addItem (kPlugLoadState,   "Load Track Plug-in State (.xml)");
+            m.addSubMenu ("Plug-ins", plugMenu);
+        }
+        {
+            juce::PopupMenu crMenu;
+            crMenu.addItem (kTrackToggleMono,        "MONO Check", true, ProsodyProStudio::isMasterMono (*edit));
+            crMenu.addItem (kTrackToggleDim,         "DIM (-20 dB)", true, ProsodyProStudio::isMasterDim (*edit));
+            crMenu.addSeparator();
+            crMenu.addItem (kTrackSetupCueMix,       "Setup Artist Cue / Headphone Mix (Bus 3)");
+            crMenu.addItem (kViewLoadReferenceTrack, "Load Reference Track for Master A/B...");
+            crMenu.addItem (kViewToggleReferenceAB,  "Toggle Reference Track A/B", refAudioBuffer.getNumSamples() > 0, refAbActive.load());
+            crMenu.addItem (kViewSpectralClash,      "Spectral Clash Overlay (Track A vs Track B)...");
+            m.addSubMenu ("Control Room", crMenu);
+        }
         m.addSeparator();
         {
             const auto hwSum = ProsodyAudioHardware::getActiveInterfaceSummary (engine);
@@ -1668,38 +1727,51 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     else if (menuName == "View")
     {
         m.addItem (kViewToggleInspector,     "Show Inspector   I",          true, showInspector);
-        m.addItem (kViewToggleEditor,        "Show Editor   E",             true, activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor);
         m.addItem (kViewToggleSmartControls, "Show Smart Controls   B",     true, activeBottomPane == BottomPane::SmartControls);
+        m.addItem (kViewToggleEditor,        "Show Editors   E",            true, activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor);
+        m.addItem (kViewToggleMixer,         "Show Mixer   X",              true, activeBottomPane == BottomPane::Mixer);
+        m.addSeparator();
         m.addItem (kViewToggleSamples,       "Show Samples & Loops Browser",true, sampleBrowserVisible);
         m.addItem (kViewDrumSequencer,       "Show Drum Step Sequencer...");
-        m.addItem (kViewTogglePlay,          "Show MIDI Keys & Pedals",     true, activeBottomPane == BottomPane::Play);
         m.addItem (kViewToggleAiStudio,      "Show AI Studio & Ozone 12",   true, activeBottomPane == BottomPane::AiStudio);
+        m.addItem (kViewTogglePlay,          "Show MIDI Keys & Pedals",     true, activeBottomPane == BottomPane::Play);
         m.addSeparator();
-        m.addItem (kViewToggleAutomation,    "Show Automation   A",         true, timelineView->isAutomationVisible());
+        {
+            juce::PopupMenu globMenu;
+            globMenu.addItem (kViewToggleTempoTrack, "Show Global Tracks (Markers & Tempo)   G", true, timelineView->isTempoTrackVisible());
+            globMenu.addItem (kViewToggleSigTrack,   "Show Time Signature Track",                true, timelineView->isSignatureTrackVisible());
+            globMenu.addItem (kViewAddMarker,        "Add Marker at Playhead   M");
+            m.addSubMenu ("Global Tracks", globMenu);
+        }
         m.addItem (kViewToggleFlex,          "Show Flex   Cmd+F",           true, timelineView->isFlexViewEnabled());
-        m.addItem (kViewToggleTempoTrack,    "Show Global Tracks   G",      true, timelineView->isTempoTrackVisible());
-        m.addItem (kViewToggleSigTrack,      "Show Time Signature Track",   true, timelineView->isSignatureTrackVisible());
+        m.addItem (kViewToggleAutomation,    "Show Automation   A",         true, timelineView->isAutomationVisible());
         m.addSeparator();
-        m.addItem (kViewZoomInH,             "Zoom In Horizontally   Cmd+Right");
-        m.addItem (kViewZoomOutH,            "Zoom Out Horizontally   Cmd+Left");
-        m.addItem (kViewZoomInV,             "Zoom In Vertically   Cmd+Down");
-        m.addItem (kViewZoomOutV,            "Zoom Out Vertically   Cmd+Up");
+        {
+            juce::PopupMenu zoomMenu;
+            zoomMenu.addItem (kNavZoomToFit, "Zoom to Fit Selection or All   Z");
+            zoomMenu.addSeparator();
+            zoomMenu.addItem (kViewZoomInH,  "Zoom In Horizontally   Cmd+Right");
+            zoomMenu.addItem (kViewZoomOutH, "Zoom Out Horizontally   Cmd+Left");
+            zoomMenu.addItem (kViewZoomInV,  "Zoom In Vertically   Cmd+Down");
+            zoomMenu.addItem (kViewZoomOutV, "Zoom Out Vertically   Cmd+Up");
+            m.addSubMenu ("Zoom", zoomMenu);
+        }
     }
     else if (menuName == "Window")
     {
-        m.addItem (kViewOpenMixerWindow,     "Open Mixer Window (Secondary Screen)   Cmd+2");
+        m.addItem (kViewOpenMixerWindow,     "Open Mixer   Cmd+2");
         m.addItem (kViewToggleMusicalTyping, "Show Musical Typing   Cmd+K", true, musicalTypingEnabled);
-        m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet DAW Mixer)...");
+        m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet Mixer)...");
         m.addSeparator();
-        m.addItem (kFileStudioNotes,         "Studio Session & Track Notes...");
-        m.addItem (kFileAudioPool,           "Audio Pool & Unused Media...");
+        m.addItem (kFileAudioPool,           "Audio Pool...");
+        m.addItem (kFileStudioNotes,         "Project Notes...");
     }
     else if (menuName == "Help")
     {
-        m.addItem (kViewCommandPalette, "Quick Command Palette...   Cmd+Shift+P");
-        m.addItem (kViewShortcuts,      "Keyboard Shortcuts Cheat Sheet...   Cmd+Shift+?");
+        m.addItem (kViewCommandPalette, "Quick Help / Command Palette...   Cmd+Shift+P");
+        m.addItem (kViewShortcuts,      "Logic-Style Key Commands...   Cmd+Shift+?");
         m.addSeparator();
-        m.addItem (kFileWelcomeHub,     "Welcome Hub & Studio Templates...");
+        m.addItem (kFileWelcomeHub,     "Welcome Hub & Templates...");
     }
     return m;
 }
@@ -1951,6 +2023,38 @@ void MainComponent::menuItemSelected (int id, int /*topLevelMenuIndex*/)
         case kEditTransposeDown:    pianoRollView->transposeSelection (-12); break;
 
         case kTrackNew:           showNewTrackDialog(); break;
+        case kTrackNewAudio:
+        {
+            NewTrackSpec sp;
+            sp.kind = NewTrackSpec::Kind::Audio;
+            sp.count = 1;
+            sp.namePrefix = "Audio";
+            TabLogicTrackFactory::createTracks (*edit, sp);
+            auto allTrs = TrackSendsState::getMusicalTracks (*edit);
+            selectTrack (juce::jmax (0, allTrs.size() - 1));
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            timelineView->repaint();
+            syncStatusLabel.setText ("Created New Audio Track (Opt+Cmd+A)", juce::dontSendNotification);
+            break;
+        }
+        case kTrackNewSoftwareInst:
+        {
+            NewTrackSpec sp;
+            sp.kind = NewTrackSpec::Kind::SoftwareInstrument;
+            sp.count = 1;
+            sp.namePrefix = "Software Inst";
+            TabLogicTrackFactory::createTracks (*edit, sp);
+            auto allTrs = TrackSendsState::getMusicalTracks (*edit);
+            selectTrack (juce::jmax (0, allTrs.size() - 1));
+            if (activeBottomPane == BottomPane::Mixer) mixerView->rebuildStrips();
+            timelineView->repaint();
+            syncStatusLabel.setText ("Created New Software Instrument Track (Opt+Cmd+S)", juce::dontSendNotification);
+            break;
+        }
+        case kTrackDuplicate:     duplicateSelectedTrack(); break;
+        case kTrackDelete:        deleteSelectedTrack(); break;
+        case kNavSetLocators:     timelineView->setCycleToSelectedClip(); updateToolbarStates(); break;
+        case kNavZoomToFit:       toggleZoomToFit(); break;
         case kTrackRename:        timelineView->beginRenameTrack (selectedTrackIdx); break;
         case kTrackToggleMute:    if (curTrack) { curTrack->setMute (! curTrack->isMuted (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
         case kTrackToggleSolo:    if (curTrack) { curTrack->setSolo (! curTrack->isSolo (false)); inspectorView->refreshFromEdit(); timelineView->repaint(); } break;
@@ -2417,6 +2521,106 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputC
 
         offset += n;
     }
+}
+
+void MainComponent::duplicateSelectedTrack()
+{
+    if (edit == nullptr) return;
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    if (selectedTrackIdx < 0 || selectedTrackIdx >= tracks.size()) return;
+    auto* src = tracks[selectedTrackIdx];
+    if (src == nullptr) return;
+
+    te::TrackInsertPoint tip (nullptr, src);
+    auto newTr = edit->insertNewAudioTrack (tip, nullptr);
+    if (newTr == nullptr) return;
+
+    newTr->setName (src->getName() + " Copy");
+    for (const auto& prop : { "trackKind", "tabLogicColour", "prosodyIcon" })
+        if (src->state.hasProperty (prop))
+            newTr->state.setProperty (prop, src->state.getProperty (prop), nullptr);
+
+    if (auto* svp = src->getVolumePlugin())
+        if (auto* dvp = newTr->getVolumePlugin())
+        {
+            dvp->setVolumeDb (svp->getVolumeDb());
+            dvp->setPan (svp->getPan());
+        }
+
+    // Clone all external plugins (instrument + Audio FX) with exact state!
+    int insIdx = 0;
+    for (auto* p : src->pluginList)
+    {
+        if (auto* ext = dynamic_cast<te::ExternalPlugin*> (p))
+        {
+            ext->flushPluginStateToValueTree();
+            auto copyTree = ext->state.createCopy();
+            copyTree.removeProperty (te::IDs::id, nullptr);
+            if (auto cloned = edit->getPluginCache().createNewPlugin (copyTree))
+                newTr->pluginList.insertPlugin (cloned, insIdx++, nullptr);
+        }
+    }
+
+    auto updated = TrackSendsState::getMusicalTracks (*edit);
+    const int newIdx = updated.indexOf (newTr.get());
+    if (newIdx >= 0) selectTrack (newIdx);
+    if (activeBottomPane == BottomPane::Mixer && mixerView) mixerView->rebuildStrips();
+    if (inspectorView) inspectorView->refreshFromEdit();
+    if (timelineView) timelineView->repaint();
+    syncStatusLabel.setText ("Duplicated track '" + src->getName() + "' with all plug-in settings (Cmd+D)", juce::dontSendNotification);
+}
+
+void MainComponent::deleteSelectedTrack()
+{
+    if (edit == nullptr) return;
+    auto tracks = TrackSendsState::getMusicalTracks (*edit);
+    if (tracks.size() <= 1 || selectedTrackIdx < 0 || selectedTrackIdx >= tracks.size())
+    {
+        syncStatusLabel.setText ("Cannot delete the last remaining track.", juce::dontSendNotification);
+        return;
+    }
+    auto* tr = tracks[selectedTrackIdx];
+    const auto nm = tr->getName();
+    edit->deleteTrack (tr);
+    selectTrack (juce::jlimit (0, tracks.size() - 2, selectedTrackIdx));
+    if (activeBottomPane == BottomPane::Mixer && mixerView) mixerView->rebuildStrips();
+    if (inspectorView) inspectorView->refreshFromEdit();
+    if (timelineView) timelineView->repaint();
+    syncStatusLabel.setText ("Deleted track '" + nm + "'", juce::dontSendNotification);
+}
+
+void MainComponent::toggleZoomToFit()
+{
+    if (timelineView == nullptr || edit == nullptr) return;
+    if (zoomToFitActive)
+    {
+        timelineView->setVisibleBars (savedZoomVisibleBars);
+        timelineView->setScrollSeconds (savedZoomScrollSec);
+        zoomToFitActive = false;
+        syncStatusLabel.setText ("Restored previous Arrangement zoom (Z)", juce::dontSendNotification);
+        return;
+    }
+
+    savedZoomVisibleBars = timelineView->getVisibleBars();
+    savedZoomScrollSec   = timelineView->getScrollSeconds();
+    const double spb = 4.0 * (60.0 / juce::jmax (20.0, getBpm()));
+
+    if (auto* selClip = timelineView->getSelectedClip())
+    {
+        const double s = selClip->getPosition().getStart().inSeconds();
+        const double lenBars = juce::jlimit (1.0, 64.0, (selClip->getPosition().getLength().inSeconds() / spb) * 1.15);
+        timelineView->setVisibleBars (lenBars);
+        timelineView->setScrollSeconds (juce::jmax (0.0, s - spb * 0.1));
+        syncStatusLabel.setText ("Zoomed to fit selected region '" + selClip->getName() + "' (Z to restore)", juce::dontSendNotification);
+    }
+    else
+    {
+        const double songBars = juce::jlimit (4.0, 128.0, timelineView->getSongLengthBars() + 1.0);
+        timelineView->setVisibleBars (songBars);
+        timelineView->setScrollSeconds (0.0);
+        syncStatusLabel.setText ("Zoomed to fit full project (" + juce::String (songBars, 0) + " bars — Z to restore)", juce::dontSendNotification);
+    }
+    zoomToFitActive = true;
 }
 
 void MainComponent::autoConnectLaunchControlXl()
@@ -4716,6 +4920,26 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             }
             return true;
         }
+        if (c == 'd' && ! key.getModifiers().isShiftDown() && ! key.getModifiers().isAltDown())
+        {
+            duplicateSelectedTrack();
+            return true;
+        }
+        if (c == 'a' && key.getModifiers().isAltDown())
+        {
+            menuItemSelected (kTrackNewAudio, 2);
+            return true;
+        }
+        if (c == 's' && key.getModifiers().isAltDown())
+        {
+            menuItemSelected (kTrackNewSoftwareInst, 2);
+            return true;
+        }
+        if (key.getKeyCode() == juce::KeyPress::backspaceKey)
+        {
+            deleteSelectedTrack();
+            return true;
+        }
         if (c == 'u') { timelineView->setCycleToSelectedClip(); updateToolbarStates(); return true; }
         if (c == 'f') { timelineView->toggleFlexView(); menuItemsChanged(); return true; }
         if (c == 'e') { openEqWindow (selectedTrackIdx); return true; }
@@ -4882,6 +5106,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     {
         auto trs = TrackSendsState::getMusicalTracks (*edit);
         if (! trs.isEmpty()) { selectTrack (juce::jmin (trs.size() - 1, selectedTrackIdx + 1)); return true; }
+    }
+    if (c == 'z' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        toggleZoomToFit();
+        return true;
     }
     if (c == 'm' && ! key.getModifiers().isAnyModifierKeyDown())
     {
