@@ -583,6 +583,24 @@ void TimelineView::paint (juce::Graphics& g)
     {
     juce::Graphics::ScopedSaveState tracksScrollSs (g);
     g.reduceClipRegion (0, static_cast<int> (tracksY), getWidth(), juce::jmax (1, getHeight() - static_cast<int> (tracksY)));
+
+    // Logic Pro 11 subtle alternating 1-bar vertical canvas shading for rich musical spatial depth
+    {
+        const double spBar = juce::jmax (0.25, getSecPerBar());
+        const int firstBar = juce::jmax (0, static_cast<int> (std::floor (scrollSec / spBar)));
+        const int lastBar  = firstBar + static_cast<int> (std::ceil (visibleBars)) + 2;
+        for (int b = firstBar; b <= lastBar; ++b)
+        {
+            if ((b % 2) != 0) continue;
+            const float bx1 = juce::jmax (gridX, timeToX (static_cast<double> (b) * spBar, gridX, gridW));
+            const float bx2 = juce::jmin (gridX + gridW, timeToX (static_cast<double> (b + 1) * spBar, gridX, gridW));
+            if (bx2 > bx1)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.018f));
+                g.fillRect (bx1, tracksY, bx2 - bx1, bounds.getBottom() - tracksY);
+            }
+        }
+    }
     for (int i = 0; i < tracks.size(); ++i)
     {
         auto* track = tracks[i];

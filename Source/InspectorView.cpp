@@ -1657,9 +1657,7 @@ void InspectorView::resized()
     trReadoutRow.removeFromLeft (2);
     trackPeakBtn.setBounds (trReadoutRow);
     leftStrip.removeFromBottom (2);
-    // Generous, longer Console Volume Fader with larger Centered Pan Knob sitting directly above it!
-    if (leftStrip.getHeight() > 364)
-        leftStrip.removeFromTop (leftStrip.getHeight() - 364);
+    // Full-height Logic Pro Inspector Console Fader (no dead gap above faders!)
     trackPanWheel.setBounds (leftStrip.removeFromTop (44));
     leftStrip.removeFromTop (4);
     trackMeter.setBounds (leftStrip.removeFromRight (16).reduced (1, 3));
@@ -1748,14 +1746,8 @@ void InspectorView::resized()
     rightStrip.removeFromBottom (2);
     if (showingAux)
     {
-        if (rightStrip.getHeight() > 364)
-            rightStrip.removeFromTop (rightStrip.getHeight() - 364);
         auxPanWheel.setBounds (rightStrip.removeFromTop (44));
         rightStrip.removeFromTop (4);
-    }
-    else if (rightStrip.getHeight() > 316)
-    {
-        rightStrip.removeFromTop (rightStrip.getHeight() - 316);
     }
     masterMeter.setBounds (rightStrip.removeFromRight (16).reduced (1, 3));
     masterFader.setBounds (rightStrip);

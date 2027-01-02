@@ -228,6 +228,8 @@ MainComponent::MainComponent()
 
     edit = te::createEmptyEdit (engine, editFile);
     edit->tempoSequence.getTempoAt (te::TimePosition::fromSeconds (0.0)).setBpm (120.0);
+    if (auto mv = edit->getMasterVolumePlugin())
+        mv->setVolumeDb (0.0f); // Exact 0.0 dB unity on Stereo Out (matching Logic Pro!)
     {
         NewTrackSpec keysSpec;
         keysSpec.kind = NewTrackSpec::Kind::SoftwareInstrument;
@@ -298,8 +300,9 @@ MainComponent::MainComponent()
     captureMidiBtn.onClick = [this] { captureRecentMidiNotes(); };
     addAndMakeVisible (captureMidiBtn);
 
-    // Always-on background hardware MIDI listener so Capture Recording (Shift+R) captures every keyboard take!
+    // Always-on background hardware MIDI listener so Capture Recording (Shift+R) & Launch Control XL work immediately!
     engine.getDeviceManager().deviceManager.addMidiInputDeviceCallback ({}, this);
+    autoConnectLaunchControlXl();
 
     cycleBtn.onClick = [this] { toggleCycle(); };
     addAndMakeVisible (cycleBtn);
@@ -1036,6 +1039,9 @@ bool MainComponent::openSessionPackage (const juce::File& packageDir)
     const bool hadMacEdit = editFile.existsAsFile();
     edit = hadMacEdit ? te::loadEditFromFile (engine, editFile)
                       : te::createEmptyEdit (engine, editFile);
+    if (! hadMacEdit)
+        if (auto mv = edit->getMasterVolumePlugin())
+            mv->setVolumeDb (0.0f);
 
     if (te::getAudioTracks (*edit).isEmpty())
     {
@@ -1105,6 +1111,8 @@ void MainComponent::newProject (const juce::String& name)
     currentMusicalKey = "C major";
     edit = te::createEmptyEdit (engine, editFile);
     edit->tempoSequence.getTempo (0)->setBpm (120.0);
+    if (auto mv = edit->getMasterVolumePlugin())
+        mv->setVolumeDb (0.0f); // Exact 0.0 dB unity on Stereo Out (matching Logic Pro!)
 
     NewTrackSpec starter;
     starter.kind = NewTrackSpec::Kind::SoftwareInstrument;
@@ -1375,10 +1383,11 @@ void MainComponent::onRevertToSaved()
 }
 
 //==============================================================================
-// Native macOS Menu Bar (File | Edit | Track | MIDI | View | Transport | Plugins)
+// Native macOS Menu Bar — Exact Logic Pro 11 Order:
+// File | Edit | Track | Navigate | Record | Mix | View | Window | Help
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "Track", "MIDI", "View", "Transport", "Plugins" };
+    return { "File", "Edit", "Track", "Navigate", "Record", "Mix", "View", "Window", "Help" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const juce::String& menuName)
@@ -1387,18 +1396,16 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
     if (menuName == "File")
     {
         m.addSectionHeader ("PROJECT");
-        m.addItem (kFileWelcomeHub,    "Welcome Hub / Templates...");
-        m.addItem (kFileNewProject,    "New Project   Shift+Cmd+N");
+        m.addItem (kFileNewProject,    "New   Shift+Cmd+N");
+        m.addItem (kFileWelcomeHub,    "New from Template / Welcome Hub...");
         {
             juce::PopupMenu rigTplMenu;
             rigTplMenu.addItem (kFileTemplateHomeClarett,     "Home Studio - Focusrite Clarett 8PreX (Vox + Guitar + Keys + Bass)");
             rigTplMenu.addItem (kFileTemplateChurchBehringer, "Church Live - Behringer 8-Ch Multi-Track (Inputs 1-8)");
             m.addSubMenu ("New from Studio Rig Template", rigTplMenu);
         }
-        m.addItem (kFileNewTrack,      "New Track...   Cmd+N");
-        m.addItem (kFileOpen,          "Open Project...   Cmd+O");
+        m.addItem (kFileOpen,          "Open...   Cmd+O");
 
-        // Open Recent submenu (populated from MRU + iCloud Drive LukeDAW/*.lukedaw!)
         cachedRecentSessions = getRecentSessions();
         juce::PopupMenu recentMenu;
         if (cachedRecentSessions.empty())
@@ -1432,10 +1439,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addItem (kFileCloseProject,  "Close Project");
 
         m.addSeparator();
-        m.addSectionHeader ("SAVE & SYNC");
         m.addItem (kFileSaveSync,       "Save & Sync   Cmd+S");
         m.addItem (kFileSaveAs,         "Save As...   Shift+Cmd+S");
-        m.addItem (kFileCollectAllSave, "Collect All & Save (Consolidate Audio into Package)...");
+        m.addItem (kFileSaveTemplate,   "Save as Template...");
+        m.addItem (kFileCollectAllSave, "Collect All & Save (Consolidate Audio)...");
 
         juce::PopupMenu revertMenu;
         revertMenu.addItem (kFileRevertSaved, "Saved Revision (Reload from Disk)");
@@ -1448,12 +1455,11 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
             for (int bi = 0; bi < juce::jmin (10, cachedBackups.size()); ++bi)
                 revertMenu.addItem (kFileBackupBase + bi, "Backup: " + cachedBackups[bi].getFileNameWithoutExtension());
         }
-        m.addSubMenu ("Revert To / Restore Backup", revertMenu);
+        m.addSubMenu ("Revert To", revertMenu);
 
         m.addSeparator();
-        m.addSectionHeader ("IMPORT, BOUNCE & STAGE");
         juce::PopupMenu importMenu;
-        importMenu.addItem (kFileAutoMigrateLogic, "1-Click Auto-Migrate Logic Project (Hands-Free Bridge)...");
+        importMenu.addItem (kFileAutoMigrateLogic, "1-Click Auto-Migrate Logic Project (Argus Verified)...");
         importMenu.addItem (kFileImportLogic,      "Logic Pro Project (.logicx / Stems Folder)...");
         importMenu.addItem (kFileMapLogicPlugins,  "Map Extracted Logic Plugins to Tracks...",
                             edit != nullptr && ! LogicChannelStripImporter::listExtractedProjectPresets (*edit).empty());
@@ -1462,136 +1468,38 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         m.addSubMenu ("Import", importMenu);
 
         juce::PopupMenu bounceMenu;
-        bounceMenu.addItem (kFileBounceWav,      "Bounce Stereo Mix (WAV / FLAC / -14 LUFS)...   Cmd+B");
+        bounceMenu.addItem (kFileBounceWav,      "Project or Section (WAV / FLAC / -14 LUFS)...   Cmd+B");
         bounceMenu.addSeparator();
-        bounceMenu.addItem (kFileExportStemsWet, "Export All Tracks as Audio Files (24-bit WAV, With FX)...");
-        bounceMenu.addItem (kFileExportStemsDry, "Export All Tracks as Audio Files (24-bit WAV, Dry / No FX)...");
+        bounceMenu.addItem (kFileExportStemsWet, "All Tracks as Audio Files (24-bit WAV, With FX)...");
+        bounceMenu.addItem (kFileExportStemsDry, "All Tracks as Audio Files (24-bit WAV, Dry)...");
         bounceMenu.addSeparator();
-        bounceMenu.addItem (kFileExportMidiAll,   "Export Full Arrangement as Standard MIDI (.mid)...");
-        bounceMenu.addItem (kFileExportMidiTrack, "Export Selected Track as MIDI (.mid)...");
+        bounceMenu.addItem (kFileExportMidiAll,   "Full Arrangement as MIDI File (.mid)...");
+        bounceMenu.addItem (kFileExportMidiTrack, "Selected Track as MIDI File (.mid)...");
         bounceMenu.addSeparator();
         bounceMenu.addItem (kFileSaveSync,       "Export Package for Prosody Touch (.lukedaw)");
-        m.addSubMenu ("Bounce", bounceMenu);
+        m.addSubMenu ("Bounce / Export", bounceMenu);
 
         m.addItem (kFileSendToLive,    "Send Song to Prosody Stage (Live App)...");
-        m.addItem (kViewLoadReferenceTrack, "Load Reference Track for Master A/B...");
-
         m.addSeparator();
-        {
-            const auto hwSum = ProsodyAudioHardware::getActiveInterfaceSummary (engine);
-            juce::PopupMenu rigMenu;
-            rigMenu.addSectionHeader ("ACTIVE: " + hwSum.toShortBadge());
-            rigMenu.addItem (kFileRigAuto,            "Auto-Detect Active Interface");
-            rigMenu.addItem (kFileRigHomeClarett,     "Home Studio: Focusrite Clarett 8PreX (48k / 128)",
-                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX);
-            rigMenu.addItem (kFileRigChurchBehringer, "Church Live/Rec: Behringer 8-Ch (48k / 128)",
-                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch);
-            rigMenu.addItem (kFileRigBuiltIn,         "MacBook Built-In (Portable)",
-                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::PortableBuiltIn);
-            rigMenu.addSeparator();
-            rigMenu.addItem (kFileInputsMono,         "Configure Inputs: Individual Mono Preamps (Ch 1-8+)");
-            rigMenu.addItem (kFileInputsStereo,       "Configure Inputs: Stereo Pairs (1-2, 3-4, 5-6, 7-8)");
-            rigMenu.addItem (kFileRemapInputs,        "Auto-Remap Track Inputs (Ch 1-8) to Active Rig");
-            m.addSubMenu ("Audio Interface Rig", rigMenu);
-        }
-        m.addItem (kFileStudioNotes,   "Studio Session & Track Notes...");
-        m.addItem (kFileAudioPool,     "Audio Pool & Unused Media Cleanup...");
-        m.addItem (kFileSaveTemplate,  "Save Current Session as Studio Template...");
         m.addItem (kFileRevealSync,    "Reveal Project Folder in Finder");
-        m.addItem (kFileAudioSettings, "Audio / MIDI Settings...   Cmd+,");
     }
     else if (menuName == "Edit")
     {
-        m.addSectionHeader ("HISTORY");
         m.addItem (kEditUndo,            "Undo   Cmd+Z",         edit->getUndoManager().canUndo());
         m.addItem (kEditRedo,            "Redo   Cmd+Shift+Z",   edit->getUndoManager().canRedo());
         m.addItem (kEditUndoHistory,     "Undo History...");
         m.addSeparator();
-        m.addSectionHeader ("CLIPS & NOTES");
         m.addItem (kEditSelectAllNotes,  "Select All Notes in Editor   Cmd+A");
-        m.addItem (kEditTabTransient,    "Tab to Next Audio Transient   Tab");
-        m.addItem (kEditNormalizeClip,   "Normalize Selected Audio Clip (-1.0 dB Peak)");
-        m.addItem (kEditSplitAtPlayhead, "Split Clip at Playhead   Cmd+T");
-        m.addItem (kEditGlueClips,       "Glue Track MIDI Clips   Cmd+J");
-        m.addItem (kEditStripSilence,    "Smart Strip Silence (Auto-Trim Bleed on Selected Audio)");
+        m.addItem (kTrackDuplicateClip,  "Duplicate Selected Region");
+        m.addItem (kTrackDeleteClip,     "Delete Selected Region   Backspace");
         m.addSeparator();
-        m.addSectionHeader ("QUANTIZE & TRANSFORM");
-        m.addItem (kEditTimeQuantize,    "Quantize Notes   Q");
-        m.addItem (kEditForceLegato,     "Force Legato (Connect Notes)");
-        m.addItem (kEditHumanizeVelocity,"Humanize Note Velocities");
-        m.addItem (kEditTransposeUp,     "Transpose +1 Octave   Cmd+Shift+Up");
-        m.addItem (kEditTransposeDown,   "Transpose -1 Octave   Cmd+Shift+Down");
-    }
-    else if (menuName == "Track")
-    {
-        m.addSectionHeader ("TRACKS");
-        m.addItem (kTrackNew,           "New Audio / Software Track...   Cmd+N");
-        m.addItem (kTrackRename,        "Rename Track...   Shift+Return");
-        m.addItem (kTrackToggleMute,    "Toggle Mute");
-        m.addItem (kTrackToggleSolo,    "Toggle Solo");
-        m.addItem (kTrackFreezeToggle,  "Freeze / Unfreeze Track (Save CPU)");
-        m.addItem (kTrackBounceInPlace, "Bounce Track in Place (With FX)   Ctrl+B");
-        m.addItem (kTrackCrossfadeAudio,"Apply Equal-Power Crossfades on Track");
-        m.addItem (kTrackCreateStack,   "Create Track Stack (Route to Group Bus)");
-
-        juce::PopupMenu verSub;
-        verSub.addItem (kTrackVersionNewEmpty,  "New Empty Track Version (Blank Take)");
-        verSub.addItem (kTrackVersionDuplicate, "Duplicate Current Track Version");
-        m.addSubMenu ("Track Versions (Playlists)", verSub);
-
-        juce::PopupMenu modSub;
-        modSub.addItem (kTrackModDuck,    "1/4 Sidechain Pump (Ducking)");
-        modSub.addItem (kTrackModBreathe, "Slow Breathe LFO (2-Bar Swell)");
-        modSub.addItem (kTrackModPulse,   "1/8 Rhythmic Pulse");
-        modSub.addSeparator();
-        modSub.addItem (kTrackModRemove,  "Remove Modulator from Track");
-        m.addSubMenu ("Drop-In Modulator (Cubase / Bitwig)", modSub);
+        m.addItem (kEditSplitAtPlayhead, "Split Regions at Playhead   Cmd+T");
+        m.addItem (kEditGlueClips,       "Join / Glue MIDI Regions   Cmd+J");
+        m.addItem (kTrackLoopClip,       "Loop Selected Region   L");
+        m.addItem (kEditNormalizeClip,   "Normalize Region Gain (-1.0 dB Peak)");
+        m.addItem (kEditStripSilence,    "Remove Silence from Audio Region");
+        m.addItem (kEditTabTransient,    "Move to Next Transient   Tab");
         m.addSeparator();
-        m.addSectionHeader ("REGIONS & TAKES");
-        m.addItem (kTrackLoopClip,      "Loop Selected Region   L");
-        m.addItem (kTrackDuplicateClip, "Duplicate Selected Region");
-        m.addItem (kTrackDeleteClip,    "Delete Selected Region   Backspace");
-        m.addItem (kTrackPackTakes,     "Pack Overlapping Clips into Take Folder");
-        m.addSeparator();
-        m.addSectionHeader ("CHANNEL STRIP & PLUGINS");
-        ProsodyPluginRacks::addRacksSubMenu (m, kTrackRackBase, true);
-        m.addItem (kTrackOpenEq,        "Open Channel EQ...");
-        m.addItem (kTrackOpenPluginGui, "Open Active Plugin GUI");
-        m.addItem (kTrackSavePreset,       "Save Channel Strip Preset As...");
-        m.addItem (kTrackLoadPreset,       "Open Channel Strip Preset (.tlcst)...");
-        m.addItem (kTrackImportLogicStrip, "Import Logic Pro Channel Strip (.cst / .patch / .aupreset)...");
-        m.addItem (kTrackClearPlugins,     "Remove External Plugins on Track");
-    }
-    else if (menuName == "MIDI")
-    {
-        // MIDI Input Device Selector
-        juce::PopupMenu inMenu;
-        inMenu.addItem (kMidiInputBase, "All MIDI Ins", true, selectedMidiInputName == "All MIDI Ins");
-        int devIdx = 1;
-        for (auto* inInst : edit->getAllInputDevices())
-        {
-            if (inInst->getInputDevice().isMidi())
-            {
-                const auto nm = inInst->getInputDevice().getName();
-                if (nm != "All MIDI Ins")
-                    inMenu.addItem (kMidiInputBase + devIdx++, nm, true, selectedMidiInputName == nm);
-            }
-        }
-        m.addSubMenu ("MIDI Input Device", inMenu);
-
-        // Live Track MIDI FX
-        juce::PopupMenu fxMenu;
-        fxMenu.addItem (kMidiFxArp8,       "Arpeggiator (1/8 Up)");
-        fxMenu.addItem (kMidiFxArp16,      "Arpeggiator (1/16 Up)");
-        fxMenu.addItem (kMidiFxChordMaj,   "Chord Trigger (Major Triad)");
-        fxMenu.addItem (kMidiFxChordMin,   "Chord Trigger (Minor Triad)");
-        fxMenu.addItem (kMidiFxTranspUp,   "Transposer (+1 Octave)");
-        fxMenu.addItem (kMidiFxTranspDown, "Transposer (-1 Octave)");
-        fxMenu.addSeparator();
-        fxMenu.addItem (kMidiFxRemove,     "Remove Track MIDI FX");
-        m.addSubMenu ("Track MIDI FX (Live)", fxMenu);
-
-        // Logic Pro MIDI Transform Suite
         juce::PopupMenu xform;
         xform.addItem (kEditTimeQuantize,     "Quantize Timing   Q");
         xform.addItem (kEditScaleQuantize,    "Snap to Scale");
@@ -1609,110 +1517,189 @@ juce::PopupMenu MainComponent::getMenuForIndex (int /*topLevelMenuIndex*/, const
         xform.addItem (kEditTransposeUp,      "Transpose +1 Octave   Cmd+Shift+Up");
         xform.addItem (kEditTransposeDown,    "Transpose -1 Octave   Cmd+Shift+Down");
         m.addSubMenu ("MIDI Transform", xform);
+    }
+    else if (menuName == "Track")
+    {
+        m.addItem (kTrackNew,           "New Tracks...   Cmd+N");
+        m.addItem (kTrackRename,        "Rename Track...   Shift+Return");
+        m.addSeparator();
+        m.addItem (kTrackToggleMute,    "Mute Track   M");
+        m.addItem (kTrackToggleSolo,    "Solo Track   S");
+        m.addItem (kTrackFreezeToggle,  "Freeze / Unfreeze Track");
+        m.addItem (kTrackBounceInPlace, "Bounce Track in Place...   Ctrl+B");
+        m.addItem (kTrackCreateStack,   "Create Summing Stack (Group Bus)");
+        m.addItem (kTrackPackTakes,     "Pack Take Folder");
+        m.addItem (kTrackCrossfadeAudio,"Apply Equal-Power Crossfades");
+        m.addSeparator();
+
+        juce::PopupMenu verSub;
+        verSub.addItem (kTrackVersionNewEmpty,  "New Empty Track Alternative");
+        verSub.addItem (kTrackVersionDuplicate, "Duplicate Track Alternative");
+        m.addSubMenu ("Track Alternatives", verSub);
+
+        juce::PopupMenu fxMenu;
+        fxMenu.addItem (kMidiFxArp8,       "Arpeggiator (1/8 Up)");
+        fxMenu.addItem (kMidiFxArp16,      "Arpeggiator (1/16 Up)");
+        fxMenu.addItem (kMidiFxChordMaj,   "Chord Trigger (Major Triad)");
+        fxMenu.addItem (kMidiFxChordMin,   "Chord Trigger (Minor Triad)");
+        fxMenu.addItem (kMidiFxTranspUp,   "Transposer (+1 Octave)");
+        fxMenu.addItem (kMidiFxTranspDown, "Transposer (-1 Octave)");
+        fxMenu.addSeparator();
+        fxMenu.addItem (kMidiFxRemove,     "Remove Track MIDI FX");
+        m.addSubMenu ("MIDI FX", fxMenu);
+
+        juce::PopupMenu modSub;
+        modSub.addItem (kTrackModDuck,    "1/4 Sidechain Pump (Ducking)");
+        modSub.addItem (kTrackModBreathe, "Slow Breathe LFO (2-Bar Swell)");
+        modSub.addItem (kTrackModPulse,   "1/8 Rhythmic Pulse");
+        modSub.addSeparator();
+        modSub.addItem (kTrackModRemove,  "Remove Modulator");
+        m.addSubMenu ("Modulator", modSub);
 
         m.addSeparator();
-        m.addItem (kMidiCaptureLast,  "Capture Last Recording   Shift+R");
-        m.addItem (kMidiToggleTyping, "Musical Typing Keyboard   Cmd+K", true, musicalTypingEnabled);
-        m.addSeparator();
-        m.addItem (kMidiPanic,        "MIDI Panic (All Notes Off)   Cmd+.");
+        ProsodyPluginRacks::addRacksSubMenu (m, kTrackRackBase, true);
+        m.addItem (kTrackSavePreset,       "Save Channel Strip Setting...");
+        m.addItem (kTrackLoadPreset,       "Load Channel Strip Setting...");
+        m.addItem (kTrackImportLogicStrip, "Import Logic Channel Strip (.cst / .patch)...");
+        m.addItem (kTrackClearPlugins,     "Reset Channel Strip (Remove Plugins)");
     }
-    else if (menuName == "View")
+    else if (menuName == "Navigate")
     {
-        m.addSectionHeader ("WINDOWS & PANES");
-        m.addItem (kViewToggleInspector,     "Show Inspector   I",                 true, showInspector);
-        m.addItem (kViewToggleEditor,        "Show Editor   E",                    true, activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor);
-        m.addItem (kViewToggleSmartControls, "Show Smart Controls   B",            true, activeBottomPane == BottomPane::SmartControls);
-        m.addItem (kViewToggleMixer,         "Show Mixer Console   X",             true, activeBottomPane == BottomPane::Mixer);
-        m.addItem (kViewOpenMixerWindow,     "Open Separate Mixer Window (Dual Screen)   Cmd+2");
-        m.addItem (kViewTogglePlay,          "Show MIDI Keys, Pedals & Learn",     true, activeBottomPane == BottomPane::Play);
-        m.addItem (kViewTogglePlugins,       "Show Plugin Browser",                true, activeBottomPane == BottomPane::Plugins);
-        m.addItem (kViewToggleAiStudio,      "Show AI Assistant & Ozone 12",       true, activeBottomPane == BottomPane::AiStudio);
-        m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet DAW Mixer & Editor)...");
-        m.addItem (kViewCommandPalette,      "Quick Command Palette...   Cmd+Shift+P");
-        m.addItem (kViewShortcuts,           "Keyboard Shortcuts Cheat Sheet...   Cmd+Shift+?");
-        m.addItem (kFileStudioNotes,         "Studio Session & Track Notes...");
-        m.addItem (kTrackSetupCueMix,        "Setup Artist Cue / Headphone Mix (Pre-Fader Bus 3)");
-        m.addItem (kTrackToggleMono,         "Control Room: MONO Check",             true, ProsodyProStudio::isMasterMono (*edit));
-        m.addItem (kTrackToggleDim,          "Control Room: DIM (-20 dB)",           true, ProsodyProStudio::isMasterDim (*edit));
-        m.addItem (kViewToggleSamples,       "Show Samples & Loops Browser",         true, sampleBrowserVisible);
-        m.addItem (kViewSpectralClash,       "Spectral Clash Overlay (Track A vs Track B)...");
-        m.addItem (kViewDrumSequencer,       "Drum Step Sequencer & Pad Rack...");
-        m.addItem (kViewQuickTrackJump,      "Quick Track Jump...   Cmd+J");
-        m.addItem (kViewToggleReferenceAB,   "Toggle Reference Track A/B",         refAudioBuffer.getNumSamples() > 0, refAbActive.load());
+        m.addItem (kTransPlayStop,          "Play / Stop   Space");
+        m.addItem (kTransRewind,            "Go to Beginning (Bar 1)   Return");
+        m.addItem (kTransCycle,             "Cycle Mode   C", true, edit->getTransport().looping.get());
         m.addSeparator();
-        m.addSectionHeader ("ARRANGEMENT & OVERLAYS");
-        m.addItem (kViewToggleAutomation,    "Show Track Automation   A",          true, timelineView->isAutomationVisible());
-        m.addItem (kViewToggleFlex,          "Show Flex Rhythm on Audio Tracks   Cmd+F", true, timelineView->isFlexViewEnabled());
-        m.addItem (kViewToggleTempoTrack,    "Show Global Tempo Track   G",        true, timelineView->isTempoTrackVisible());
-        m.addItem (kViewToggleSigTrack,      "Show Global Time Signature Track",   true, timelineView->isSignatureTrackVisible());
-        m.addItem (kViewAddMarker,           "Add Arrangement Marker at Playhead   M");
-        m.addItem (kViewToggleMusicalTyping, "Musical Typing Keyboard   Cmd+K",    true, musicalTypingEnabled);
-        m.addItem (kViewToggleCatchPlayhead, "Catch Playhead in Editor",           true, pianoRollView->isCatchEnabled());
+        m.addItem (kViewQuickTrackJump,     "Go to Track...   Cmd+J");
+        m.addItem (kViewAddMarker,          "Create Marker at Playhead   M");
+        m.addItem (kViewToggleCatchPlayhead,"Catch Playhead Position", true, pianoRollView->isCatchEnabled());
         m.addSeparator();
-        m.addSectionHeader ("ZOOM");
-        m.addItem (kViewZoomInH,             "Zoom In Horizontally   Cmd+Right");
-        m.addItem (kViewZoomOutH,            "Zoom Out Horizontally   Cmd+Left");
-        m.addItem (kViewZoomInV,             "Zoom In Vertically   Cmd+Up");
-        m.addItem (kViewZoomOutV,            "Zoom Out Vertically   Cmd+Down");
+        m.addItem (kTransBpmUp,             "Increase Tempo (+1 BPM)");
+        m.addItem (kTransBpmDown,           "Decrease Tempo (-1 BPM)");
     }
-    else if (menuName == "Transport")
+    else if (menuName == "Record")
     {
-        m.addSectionHeader ("PLAYBACK & RECORDING");
-        m.addItem (kTransPlayStop,   "Play / Stop   Space");
         m.addItem (kTransRecord,     "Record   R");
-        m.addItem (kMidiCaptureLast, "Capture Recent MIDI   Shift+R");
-        m.addItem (kTransRewind,     "Return to Bar 1   Return");
+        m.addItem (kMidiCaptureLast, "Capture Recording (MIDI)   Shift+R");
         m.addSeparator();
-        m.addSectionHeader ("CYCLE, CLICK & LATENCY");
-        m.addItem (kTransCycle,      "Cycle / Loop   C",                  true, edit->getTransport().looping.get());
-        auto* metro = TabLogicClick::getOrCreateMetronome (*edit);
-        const auto cs = metro != nullptr ? metro->getSettings() : TabLogicClickSettings::load();
-        m.addItem (kTransClick,         "Metronome Click   K",              true, cs.enabled);
-        m.addItem (kTransClickSettings, "Metronome / Click Settings...");
-
-        const auto curCi = edit->getCountInMode();
-        juce::PopupMenu ciMenu;
-        ciMenu.addItem (kTransCountIn,       "Toggle Count-In   Shift+K", true, curCi != te::Edit::CountIn::none);
-        ciMenu.addSeparator();
-        ciMenu.addItem (kTransCountInOff,    "Off",                       true, curCi == te::Edit::CountIn::none);
-        ciMenu.addItem (kTransCountIn1Beat,  "1 Beat",                    true, curCi == te::Edit::CountIn::oneBeat);
-        ciMenu.addItem (kTransCountIn2Beats, "2 Beats",                   true, curCi == te::Edit::CountIn::twoBeat);
-        ciMenu.addItem (kTransCountIn1Bar,   "1 Bar  (Default)",          true, curCi == te::Edit::CountIn::oneBar);
-        ciMenu.addItem (kTransCountIn2Bars,  "2 Bars",                    true, curCi == te::Edit::CountIn::twoBar);
-        m.addSubMenu ("Count-In", ciMenu);
-
         {
             const auto ov = TabLogicAudioRecording::getAudioOverlapMode (*edit);
             juce::PopupMenu ovMenu;
-            ovMenu.addSectionHeader ("LOGIC PRO AUDIO RECORDING / LAYERING");
-            ovMenu.addItem (kTransOverlapTakeFolder,  "Create Take Folder (Quick-Swipe Comp)  [Logic Default]",
+            ovMenu.addItem (kTransOverlapTakeFolder,  "Create Take Folder (Quick-Swipe Comp)",
                             true, ov == TabLogicAudioRecording::AudioOverlapMode::CreateTakeFolder);
-            ovMenu.addItem (kTransOverlapLayerTracks, "Layer to Parallel Tracks (Vocal Doubles / Harmonies)",
+            ovMenu.addItem (kTransOverlapLayerTracks, "Create Track Alternatives / Layer Tracks",
                             true, ov == TabLogicAudioRecording::AudioOverlapMode::LayerToParallelTracks);
             ovMenu.addItem (kTransOverlapReplace,     "Replace / Punch-In",
                             true, ov == TabLogicAudioRecording::AudioOverlapMode::Replace);
-            m.addSubMenu ("Overlapping Audio Recording", ovMenu);
+            m.addSubMenu ("Overlapping Audio Recordings", ovMenu);
         }
+        m.addItem (kTransAutoPunch,              "Auto-Punch Mode   Cmd+Opt+P", true, edit->recordingPunchInOut.get());
+        m.addItem (kTransReturnToLocateAfterRec, "Return Playhead to Last Locate After Record", true, returnToLocateAfterRec);
+        m.addItem (kTransLowLatency,             "Low Latency Monitoring Mode", true, lowLatencyMode);
+        m.addSeparator();
 
-        m.addItem (kTransReturnToLocateAfterRec, "Return Playhead to Last Start After Recording",
-                   true, returnToLocateAfterRec);
-        m.addItem (kTransAutoPunch, "Auto-Punch In/Out (Record Only Inside Cycle Bar)",
-                   true, edit->recordingPunchInOut.get());
-        m.addItem (kTransLowLatency, "Low-Latency Monitoring Mode",       true, lowLatencyMode);
+        auto* metro = TabLogicClick::getOrCreateMetronome (*edit);
+        const auto cs = metro != nullptr ? metro->getSettings() : TabLogicClickSettings::load();
+        m.addItem (kTransClick,         "Metronome Click   K", true, cs.enabled);
+        m.addItem (kTransClickSettings, "Metronome Settings...");
+
+        const auto curCi = edit->getCountInMode();
+        juce::PopupMenu ciMenu;
+        ciMenu.addItem (kTransCountIn,       "Count-In On/Off   Shift+K", true, curCi != te::Edit::CountIn::none);
+        ciMenu.addSeparator();
+        ciMenu.addItem (kTransCountInOff,    "None",    true, curCi == te::Edit::CountIn::none);
+        ciMenu.addItem (kTransCountIn1Beat,  "1 Beat",  true, curCi == te::Edit::CountIn::oneBeat);
+        ciMenu.addItem (kTransCountIn2Beats, "2 Beats", true, curCi == te::Edit::CountIn::twoBeat);
+        ciMenu.addItem (kTransCountIn1Bar,   "1 Bar",   true, curCi == te::Edit::CountIn::oneBar);
+        ciMenu.addItem (kTransCountIn2Bars,  "2 Bars",  true, curCi == te::Edit::CountIn::twoBar);
+        m.addSubMenu ("Count-In", ciMenu);
+
         m.addSeparator();
-        m.addSectionHeader ("TEMPO");
-        m.addItem (kTransBpmUp,    "Tempo +1 BPM");
-        m.addItem (kTransBpmDown,  "Tempo -1 BPM");
+        juce::PopupMenu inMenu;
+        inMenu.addItem (kMidiInputBase, "All MIDI Ins", true, selectedMidiInputName == "All MIDI Ins");
+        int devIdx = 1;
+        for (auto* inInst : edit->getAllInputDevices())
+            if (inInst->getInputDevice().isMidi())
+            {
+                const auto nm = inInst->getInputDevice().getName();
+                if (nm != "All MIDI Ins")
+                    inMenu.addItem (kMidiInputBase + devIdx++, nm, true, selectedMidiInputName == nm);
+            }
+        m.addSubMenu ("MIDI Input Device", inMenu);
+        m.addItem (kMidiPanic, "MIDI Panic (All Notes Off)   Cmd+.");
     }
-    else if (menuName == "Plugins")
+    else if (menuName == "Mix")
     {
-        m.addItem (kPlugQuickSearch, "Quick Search Plug-ins...   Ctrl+Cmd+P");
-        m.addItem (kPlugBrowse,      "Open AU / VST3 Plugin Browser");
-        m.addItem (kPlugScan,        "Scan AU + VST3 Plugins...");
+        m.addItem (kViewToggleMixer,        "Show Mixer   X", true, activeBottomPane == BottomPane::Mixer);
+        m.addItem (kViewOpenMixerWindow,    "Open Separate Mixer Window (Dual Screen)   Cmd+2");
+        m.addItem (kTrackOpenEq,            "Open Channel EQ   Cmd+E");
         m.addSeparator();
-        m.addItem (kPlugOpenGui,     "Open Track Plugin GUI");
-        m.addItem (kPlugSaveState,   "Save Track Plugin State (.xml)");
-        m.addItem (kPlugLoadState,   "Load Track Plugin State (.xml)");
+        m.addItem (kPlugQuickSearch,        "Quick Search Plug-ins...   Ctrl+Cmd+P");
+        m.addItem (kPlugBrowse,             "Plug-in Browser");
+        m.addItem (kPlugScan,               "Scan AU + VST3 Plug-ins...");
+        m.addItem (kPlugSaveState,          "Save Track Plug-in State (.xml)");
+        m.addItem (kPlugLoadState,          "Load Track Plug-in State (.xml)");
+        m.addSeparator();
+        m.addItem (kTrackSetupCueMix,       "Setup Artist Cue / Headphone Mix (Bus 3)");
+        m.addItem (kTrackToggleMono,        "Control Room: MONO Check", true, ProsodyProStudio::isMasterMono (*edit));
+        m.addItem (kTrackToggleDim,         "Control Room: DIM (-20 dB)", true, ProsodyProStudio::isMasterDim (*edit));
+        m.addItem (kViewLoadReferenceTrack, "Load Reference Track for Master A/B...");
+        m.addItem (kViewToggleReferenceAB,  "Toggle Reference Track A/B", refAudioBuffer.getNumSamples() > 0, refAbActive.load());
+        m.addItem (kViewSpectralClash,      "Spectral Clash Overlay (Track A vs Track B)...");
+        m.addSeparator();
+        {
+            const auto hwSum = ProsodyAudioHardware::getActiveInterfaceSummary (engine);
+            juce::PopupMenu rigMenu;
+            rigMenu.addSectionHeader ("ACTIVE: " + hwSum.toShortBadge());
+            rigMenu.addItem (kFileRigAuto,            "Auto-Detect Active Interface");
+            rigMenu.addItem (kFileRigHomeClarett,     "Home Studio: Focusrite Clarett 8PreX (48k / 128)",
+                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::HomeFocusriteClarett8PreX);
+            rigMenu.addItem (kFileRigChurchBehringer, "Church Live/Rec: Behringer 8-Ch (48k / 128)",
+                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::ChurchBehringer8Ch);
+            rigMenu.addItem (kFileRigBuiltIn,         "MacBook Built-In (Portable)",
+                             true, hwSum.detectedRig == ProsodyAudioHardware::RigProfile::PortableBuiltIn);
+            rigMenu.addSeparator();
+            rigMenu.addItem (kFileInputsMono,         "Inputs: Individual Mono Preamps (Ch 1-8+)");
+            rigMenu.addItem (kFileInputsStereo,       "Inputs: Stereo Pairs (1-2, 3-4...)");
+            rigMenu.addItem (kFileRemapInputs,        "Auto-Remap Track Inputs (Ch 1-8)");
+            m.addSubMenu ("Audio Interface Rig", rigMenu);
+        }
+        m.addItem (kFileAudioSettings,      "Audio / MIDI Settings...   Cmd+,");
+    }
+    else if (menuName == "View")
+    {
+        m.addItem (kViewToggleInspector,     "Show Inspector   I",          true, showInspector);
+        m.addItem (kViewToggleEditor,        "Show Editor   E",             true, activeBottomPane == BottomPane::PianoRoll || activeBottomPane == BottomPane::AudioEditor);
+        m.addItem (kViewToggleSmartControls, "Show Smart Controls   B",     true, activeBottomPane == BottomPane::SmartControls);
+        m.addItem (kViewToggleSamples,       "Show Samples & Loops Browser",true, sampleBrowserVisible);
+        m.addItem (kViewDrumSequencer,       "Show Drum Step Sequencer...");
+        m.addItem (kViewTogglePlay,          "Show MIDI Keys & Pedals",     true, activeBottomPane == BottomPane::Play);
+        m.addItem (kViewToggleAiStudio,      "Show AI Studio & Ozone 12",   true, activeBottomPane == BottomPane::AiStudio);
+        m.addSeparator();
+        m.addItem (kViewToggleAutomation,    "Show Automation   A",         true, timelineView->isAutomationVisible());
+        m.addItem (kViewToggleFlex,          "Show Flex   Cmd+F",           true, timelineView->isFlexViewEnabled());
+        m.addItem (kViewToggleTempoTrack,    "Show Global Tracks   G",      true, timelineView->isTempoTrackVisible());
+        m.addItem (kViewToggleSigTrack,      "Show Time Signature Track",   true, timelineView->isSignatureTrackVisible());
+        m.addSeparator();
+        m.addItem (kViewZoomInH,             "Zoom In Horizontally   Cmd+Right");
+        m.addItem (kViewZoomOutH,            "Zoom Out Horizontally   Cmd+Left");
+        m.addItem (kViewZoomInV,             "Zoom In Vertically   Cmd+Down");
+        m.addItem (kViewZoomOutV,            "Zoom Out Vertically   Cmd+Up");
+    }
+    else if (menuName == "Window")
+    {
+        m.addItem (kViewOpenMixerWindow,     "Open Mixer Window (Secondary Screen)   Cmd+2");
+        m.addItem (kViewToggleMusicalTyping, "Show Musical Typing   Cmd+K", true, musicalTypingEnabled);
+        m.addItem (kViewStudioRemoteInfo,    "Prosody Remote (Tablet DAW Mixer)...");
+        m.addSeparator();
+        m.addItem (kFileStudioNotes,         "Studio Session & Track Notes...");
+        m.addItem (kFileAudioPool,           "Audio Pool & Unused Media...");
+    }
+    else if (menuName == "Help")
+    {
+        m.addItem (kViewCommandPalette, "Quick Command Palette...   Cmd+Shift+P");
+        m.addItem (kViewShortcuts,      "Keyboard Shortcuts Cheat Sheet...   Cmd+Shift+?");
+        m.addSeparator();
+        m.addItem (kFileWelcomeHub,     "Welcome Hub & Studio Templates...");
     }
     return m;
 }
@@ -2432,8 +2419,47 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputC
     }
 }
 
-void MainComponent::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
+void MainComponent::autoConnectLaunchControlXl()
 {
+    auto& dm = engine.getDeviceManager().deviceManager;
+    for (const auto& dev : juce::MidiInput::getAvailableDevices())
+    {
+        const auto nm = dev.name.toLowerCase();
+        if (nm.contains ("launch control") || nm.contains ("lcxl") || nm.contains ("novation"))
+        {
+            if (! dm.isMidiInputDeviceEnabled (dev.identifier))
+                dm.setMidiInputDeviceEnabled (dev.identifier, true);
+        }
+    }
+}
+
+void MainComponent::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message)
+{
+    if (message.isController() && source != nullptr)
+    {
+        const auto srcName = source->getName().toLowerCase();
+        if (srcName.contains ("launch control") || srcName.contains ("lcxl") || srcName.contains ("novation"))
+        {
+            const int cc = message.getControllerNumber();
+            const int val = message.getControllerValue();
+            int trackIdx = -1;
+            int kind = -1;
+            if (cc >= 77 && cc <= 84)      { trackIdx = cc - 77; kind = 0; } // Faders 1-8 -> Track 1-8 Volume!
+            else if (cc >= 49 && cc <= 56) { trackIdx = cc - 49; kind = 1; } // Bottom Knobs 1-8 -> Track 1-8 Pan!
+            else if (cc >= 13 && cc <= 20) { trackIdx = cc - 13; kind = 2; } // Top Knobs 1-8 -> Bus 1 Send!
+            else if (cc >= 29 && cc <= 36) { trackIdx = cc - 29; kind = 3; } // Mid Knobs 1-8 -> Bus 2 Send!
+
+            if (trackIdx >= 0 && kind >= 0)
+            {
+                const juce::SpinLock::ScopedLockType sl (hwMixerCcLock);
+                hwMixerCcPending.push_back ({ trackIdx, kind, val });
+                if (hwMixerCcPending.size() > 128)
+                    hwMixerCcPending.erase (hwMixerCcPending.begin());
+                return;
+            }
+        }
+    }
+
     if (message.isNoteOnOrOff())
     {
         const bool isOn = message.isNoteOn() && message.getVelocity() > 0;
@@ -2945,6 +2971,72 @@ void MainComponent::timerCallback()
         {
             autoBackupTickCounter = 0;
             ProsodyAutoBackup::saveRollingBackup (*edit, currentSongName, 10);
+        }
+    }
+
+    // Drain Novation Launch Control XL hardware fader/knob CC events straight onto Track 1-8 faders, pan & sends!
+    {
+        std::vector<HwMixerCcEvent> ccBatch;
+        {
+            const juce::SpinLock::ScopedLockType sl (hwMixerCcLock);
+            if (! hwMixerCcPending.empty())
+                ccBatch.swap (hwMixerCcPending);
+        }
+        if (! ccBatch.empty() && edit != nullptr)
+        {
+            auto tracks = TrackSendsState::getMusicalTracks (*edit);
+            bool touchedMix = false;
+            for (const auto& ev : ccBatch)
+            {
+                if (ev.trackIdx < 0 || ev.trackIdx >= tracks.size()) continue;
+                auto* tr = tracks[ev.trackIdx];
+                if (tr == nullptr) continue;
+
+                if (ev.kind == 0) // Volume Fader (0 = -60dB, ~100 = 0.0 dB unity detent, 127 = +6 dB)
+                {
+                    float db = -60.0f;
+                    if (ev.value <= 0) db = -60.0f;
+                    else if (ev.value >= 99 && ev.value <= 101) db = 0.0f;
+                    else if (ev.value < 100)
+                        db = -60.0f * (1.0f - std::pow (static_cast<float> (ev.value) / 100.0f, 0.58f));
+                    else
+                        db = 6.0f * (static_cast<float> (ev.value - 100) / 27.0f);
+
+                    if (auto* vp = tr->getVolumePlugin())
+                    {
+                        vp->setVolumeDb (juce::jlimit (-60.0f, 6.0f, db));
+                        touchedMix = true;
+                    }
+                }
+                else if (ev.kind == 1) // Pan Knob (-1..+1, center snap at 62..65)
+                {
+                    const float pan = (ev.value >= 62 && ev.value <= 65)
+                                          ? 0.0f
+                                          : juce::jlimit (-1.0f, 1.0f, (static_cast<float> (ev.value) / 127.0f) * 2.0f - 1.0f);
+                    if (auto* vp = tr->getVolumePlugin())
+                    {
+                        vp->setPan (pan);
+                        touchedMix = true;
+                    }
+                }
+                else if (ev.kind == 2 || ev.kind == 3) // Bus 1 / Bus 2 Send
+                {
+                    const int busSlot = (ev.kind == 2) ? 0 : 1;
+                    const double sDb = (ev.value <= 1) ? -60.0 : (-48.0 + (static_cast<double> (ev.value) / 127.0) * 48.0);
+                    auto st = TrackSendsState::loadFromTrack (*tr);
+                    st.slots[static_cast<size_t> (busSlot)].busIndex = busSlot;
+                    st.slots[static_cast<size_t> (busSlot)].enabled  = (ev.value > 1);
+                    st.slots[static_cast<size_t> (busSlot)].gainDb   = sDb;
+                    TrackSendsState::saveToTrack (*tr, st);
+                    touchedMix = true;
+                }
+            }
+            if (touchedMix)
+            {
+                if (inspectorView) inspectorView->refreshFromEdit();
+                if (timelineView) timelineView->repaint();
+                if (mixerView && activeBottomPane == BottomPane::Mixer) mixerView->repaint();
+            }
         }
     }
 
@@ -5003,13 +5095,13 @@ void MainComponent::paint (juce::Graphics& g)
         g.drawVerticalLine (bpmZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
         g.drawVerticalLine (keyZone.getX(), lb.getY() + 5.0f, lb.getBottom() - 5.0f);
 
-        // Zone 1: BAR • BEAT + Time (plus crisp active Loop In/Out Range like DarkStudio II!)
+        // Zone 1: BAR • BEAT + Time (Logic Pro 11 bold flagship LCD numerals!)
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
-        g.setFont (TabLogicTheme::uiFont (7.2f, true));
+        g.setFont (TabLogicTheme::uiFont (7.0f, true));
         g.drawText ("BAR / BEAT", posZone.withHeight (10).reduced (4, 0), juce::Justification::centredLeft);
         g.setColour (TabLogicTheme::kLcdText);
-        g.setFont (TabLogicTheme::lcdFont (13.5f));
-        g.drawText (barStr, posZone.withTrimmedTop (8).withHeight (17).reduced (4, 0), juce::Justification::centredLeft);
+        g.setFont (TabLogicTheme::lcdFont (16.5f));
+        g.drawText (barStr, posZone.withTrimmedTop (7).withHeight (19).reduced (4, 0), juce::Justification::centredLeft);
 
         juce::String loopBadge;
         if (edit != nullptr && edit->getTransport().looping.get())
@@ -5030,11 +5122,11 @@ void MainComponent::paint (juce::Graphics& g)
 
         // Zone 2: TEMPO (drag / scroll / double-click!)
         g.setColour (TabLogicTheme::kMutedCream.withAlpha (0.65f));
-        g.setFont (TabLogicTheme::uiFont (7.2f, true));
+        g.setFont (TabLogicTheme::uiFont (7.0f, true));
         g.drawText ("TEMPO", bpmZone.withHeight (10), juce::Justification::centred);
         g.setColour (TabLogicTheme::kLcdText);
-        g.setFont (TabLogicTheme::lcdFont (14.0f));
-        g.drawText (juce::String (bpm, 1), bpmZone.withTrimmedTop (9).withHeight (18), juce::Justification::centred);
+        g.setFont (TabLogicTheme::lcdFont (17.0f));
+        g.drawText (juce::String (bpm, 1), bpmZone.withTrimmedTop (7).withHeight (19), juce::Justification::centred);
         g.setColour (TabLogicTheme::kAmberTape.withAlpha (0.80f));
         g.setFont (TabLogicTheme::uiFont (7.8f, true));
         g.drawText ("BPM", bpmZone.withTrimmedTop (25), juce::Justification::centred);

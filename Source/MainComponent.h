@@ -502,6 +502,7 @@ private:
 
     // Musical Typing & Always-On Hardware Capture Recording state (Logic Pro Cmd+K & Shift+R)
     struct CapturedMidiNote { int note; int velocity; double timeSec; bool isNoteOn = true; };
+    struct HwMixerCcEvent   { int trackIdx = 0; int kind = 0; int value = 0; }; // kind: 0=Vol, 1=Pan, 2=Send1, 3=Send2
     bool musicalTypingEnabled = false;
     int  musicalTypingOctave = 4; // C4 = MIDI 60
     int  musicalTypingVelocity = 104;
@@ -509,6 +510,9 @@ private:
     std::vector<CapturedMidiNote> recentLiveNotes;
     juce::SpinLock hwCaptureLock;
     std::vector<CapturedMidiNote> hwCapturePending;
+    juce::SpinLock hwMixerCcLock;
+    std::vector<HwMixerCcEvent> hwMixerCcPending;
+    void autoConnectLaunchControlXl();
     te::MPESourceID typingMidiSourceId = te::createUniqueMPESourceID();
     juce::String selectedMidiInputName = "All MIDI Ins";
     std::unique_ptr<MusicalTypingWindow> musicalTypingWindow;
